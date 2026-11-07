@@ -555,7 +555,7 @@ describe("viewBoxes", () => {
 
 describe("isVolunteer", () => {
   it("counts the kinds people run", () => {
-    for (const s of ["udp:24dfc99708ff", "station:ed25519:abc", "http:ed25519:abc", "v1:abc", "mmsi:367430440"]) {
+    for (const s of ["udp:24dfc99708ff", "station:ed25519:abc", "http:ed25519:abc", "v1:abc", "mmsi:367430440", "peer:mldsa44:N"]) {
       expect(isVolunteer(s)).toBe(true);
     }
   });
@@ -573,6 +573,11 @@ describe("stationTitles", () => {
     expect(stationTitle({ station: "udp:ec7cca876017" })).toBe("Anonymous …6017");
     expect(stationTitle({ station: "station:ed25519:mFbn0k5uAk_PRO8CpX7H/n2k" })).toBe("Anonymous …pX7H");
     expect(stationTitle({ station: "somefeed" })).toBe("somefeed");
+    // A node's receiver and its relayed UDP sender at the hub, and the hub's station as a node files it.
+    expect(stationTitle({ station: "station:mldsa44:N/station:ed25519:mFbn0k5uAk_PRO8CpX7H" })).toBe("Anonymous …pX7H");
+    expect(stationTitle({ station: "peer:mldsa44:N/udp:ec7cca876017" })).toBe("Anonymous …6017");
+    expect(stationTitle({ station: "peer:mldsa44:Nabc" })).toBe("Anonymous …Nabc");
+    expect(stationTitle({ station: "peer:openwaters/station:mldsa44:N/station:ed25519:mFbn0k5uAk_PRO8CpX7H" })).toBe("Anonymous …pX7H");
     expect(stationName({ station: "udp:ec7cca876017" })).toEqual({ title: "Anonymous", suffix: "…6017" });
   });
   it("tells apart stations that would read the same", () => {
@@ -589,6 +594,48 @@ describe("stationTitles", () => {
       { title: "CERULEAN", suffix: "…:xyz" },
       { title: "CERULEAN", suffix: "n2k" },
       { title: "AISHub" },
+    ]);
+  });
+  it("tells a receiver heard through a node by the node", () => {
+    const titles = stationTitles([
+      { station: "station:ed25519:abcd" },
+      { station: "station:mldsa44:N1/station:ed25519:abcd" },
+      { station: "station:mldsa44:N2/station:ed25519:abcd" },
+      { station: "peer:mldsa44:N3/udp:9abcd" },
+    ]);
+    expect([...titles.values()]).toEqual([
+      { title: "Anonymous", suffix: "…abcd" },
+      { title: "Anonymous", suffix: "…abcd via …4:N1" },
+      { title: "Anonymous", suffix: "…abcd via …4:N2" },
+      { title: "Anonymous", suffix: "…abcd via …4:N3" },
+    ]);
+  });
+  it("tells apart labelled receivers one node relays, and one receiver a hub relays through two nodes", () => {
+    const titles = stationTitles([
+      { station: "peer:mldsa44:N/udp:aaaa1111", near: "Oslo" },
+      { station: "peer:mldsa44:N/udp:bbbb2222", near: "Oslo" },
+      { station: "peer:openwaters/station:mldsa44:N1/station:ed25519:abcd" },
+      { station: "peer:openwaters/station:mldsa44:N2/station:ed25519:abcd" },
+      { station: "peer:openwaters/station:ed25519:abcd" },
+    ]);
+    expect([...titles.values()]).toEqual([
+      { title: "Near Oslo", suffix: "…1111 via …44:N" },
+      { title: "Near Oslo", suffix: "…2222 via …44:N" },
+      { title: "Anonymous", suffix: "…abcd via …4:N1" },
+      { title: "Anonymous", suffix: "…abcd via …4:N2" },
+      { title: "Anonymous", suffix: "…abcd via openwaters" },
+    ]);
+  });
+  it("gives rows that still read the same their whole id", () => {
+    const titles = stationTitles([
+      { station: "station:mldsa44:Nabc" },
+      { station: "peer:mldsa44:Nabc" },
+      { station: "udp:5555" },
+    ]);
+    expect([...titles.values()]).toEqual([
+      { title: "Anonymous", suffix: "station:mldsa44:Nabc" },
+      { title: "Anonymous", suffix: "peer:mldsa44:Nabc" },
+      { title: "Anonymous", suffix: "…5555" },
     ]);
   });
 });
@@ -612,6 +659,11 @@ describe("volunteerReceiver", () => {
     expect(volunteerReceiver("barentswatch/terra")).toBeUndefined();
     expect(volunteerReceiver("station:mmsi:368168720")).toBeUndefined();
     expect(volunteerReceiver("station:mldsa44:N/station:ed25519:x")).toBeUndefined();
+  });
+  it("keeps a station relayed by a peer whole", () => {
+    expect(volunteerReceiver("peer:mldsa44:N/udp:ab12")).toBeUndefined();
+    expect(volunteerReceiver("peer:mldsa44:N/mmsi:368168720")).toBeUndefined();
+    expect(volunteerReceiver("peer:openwaters/station:mldsa44:N/station:ed25519:x")).toBeUndefined();
   });
 });
 

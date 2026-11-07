@@ -673,12 +673,26 @@ export function centerBoxes([lat, lon]: [number, number], cap: number): Array<[n
 
 // The source kinds people run: a receiver sending over UDP, HTTP or the stream with a token,
 // or identified by its own vessel's MMSI. Everything else is a government feed or a partner
-// aggregate, named by its upstream.
-const VOLUNTEER_KINDS = new Set(["udp", "http", "v1", "mmsi", "station"]);
+// aggregate, named by its upstream. A peer is a volunteer's receiver relayed by another server: a node's
+// UDP sender, or a hub's volunteer.
+const VOLUNTEER_KINDS = new Set(["udp", "http", "v1", "mmsi", "station", "peer"]);
 
 /** Whether a `source`, such as `udp:24dfc99708ff` or `aishub`, is a volunteer's receiver. */
 export function isVolunteer(source: string | undefined): boolean {
   return source != null && VOLUNTEER_KINDS.has(source.split(":")[0]!);
+}
+
+/**
+ * The receiver behind a volunteer's station id, the server that relayed it, and any path inside it. A node's
+ * receiver, `station:mldsa44:N/station:ed25519:x`, and a peer's, `peer:mldsa44:N/udp:ab12`, are the last volunteer id
+ * in theirs, via the part before it. A path, `n2k` in `station:mmsi:368168720/n2k`, follows the receiver. Undefined for
+ * a feed's.
+ */
+function receiverOf(id: string): { receiver: string; via?: string; path?: string } | undefined {
+  const parts = id.split("/");
+  const i = parts.map((p) => isVolunteer(p)).lastIndexOf(true);
+  if (i < 0) return undefined;
+  return { receiver: parts[i]!, via: i > 0 ? parts[i - 1] : undefined, path: parts.slice(i + 1).join("/") || undefined };
 }
 
 // Feeds are stations named by their upstream's id, which reads as code. BarentsWatch splits into
@@ -714,8 +728,8 @@ export function stationName(st: { station: string; name?: string; near?: string 
   if (st.near) return { title: `Near ${st.near}` };
   const feed = feedName(st.station);
   if (feed) return { title: feed };
-  const base = st.station.split("/", 1)[0]!;
-  return isVolunteer(base) ? { title: "Anonymous", suffix: `…${base.slice(-4)}` } : { title: st.station };
+  const r = receiverOf(st.station);
+  return r ? { title: "Anonymous", suffix: `…${r.receiver.slice(-4)}` } : { title: st.station };
 }
 
 /**
@@ -762,20 +776,32 @@ export function stationStatus(lastAgeS: number): StationStatus {
 
 /**
  * Names for a list of stations, keyed by id. Where two would read the same, each gets its receiver's
- * tag (`n2k`) or the end of its id, so the list never shows two identical rows.
+ * tag (`n2k`), the end of its id, or the server that relayed it, and any that still match get their whole id, so the
+ * list never shows two identical rows.
  */
 export function stationTitles(sts: Array<{ station: string; name?: string; near?: string }>): Map<string, StationName> {
-  const count = new Map<string, number>();
-  for (const st of sts) count.set(stationTitle(st), (count.get(stationTitle(st)) ?? 0) + 1);
-  return new Map(
-    sts.map((st) => {
-      const name = stationName(st);
-      if (count.get(stationTitle(st))! < 2 || name.title === st.station) return [st.station, name];
-      const [base, tag] = st.station.split("/", 2) as [string, string | undefined];
-      const tell = tag ?? `…${base.slice(-4)}`;
-      return [st.station, { title: name.title, suffix: name.suffix ? `${name.suffix} ${tell}` : tell }];
-    }),
-  );
+  const text = (n: StationName) => (n.suffix ? `${n.title} ${n.suffix}` : n.title);
+  const tally = (names: StationName[]) => {
+    const count = new Map<string, number>();
+    for (const n of names) count.set(text(n), (count.get(text(n)) ?? 0) + 1);
+    return count;
+  };
+  const count = tally(sts.map(stationName));
+  const named = sts.map((st): [string, StationName] => {
+    const name = stationName(st);
+    if (count.get(text(name))! < 2 || name.title === st.station) return [st.station, name];
+    // A receiver relayed by another server is told apart by that server too, from the same one heard directly or
+    // relayed by another. A node is a key, told by its end; a hub, peer:openwaters, by its name.
+    const r = receiverOf(st.station);
+    const [base, path] = r ? [r.receiver, r.path] : (st.station.split("/", 2) as [string, string | undefined]);
+    const own = path ?? `…${base.slice(-4)}`;
+    const via = r?.via && (r.via.split(":").length > 2 ? `via …${r.via.slice(-4)}` : `via ${r.via.slice(r.via.indexOf(":") + 1)}`);
+    const tell = [name.suffix === own ? undefined : own, via].filter(Boolean).join(" ");
+    if (!tell) return [st.station, name];
+    return [st.station, { title: name.title, suffix: name.suffix ? `${name.suffix} ${tell}` : tell }];
+  });
+  const still = tally(named.map(([, n]) => n));
+  return new Map(named.map(([id, n]) => (still.get(text(n))! < 2 ? [id, n] : [id, { title: n.title, suffix: id }])));
 }
 
 /** One class of vessel a station heard: how many, and how many of them no other station heard. */
