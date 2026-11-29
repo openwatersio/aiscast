@@ -33,7 +33,7 @@ Manual deploy: `server/deploy/deploy.sh root@2.29.0.215`. Logs: `ssh root@2.29.0
 
 ## Replacing the server
 
-`/var/lib/aiscast` is disposable: the archive is in R2 and everything else rebuilds from live traffic. `aiscast.db`, the vessel record, rebuilds too, but only from the vessels heard after the move, so the rest lose their last known position unless it is copied. Copying it also brings the live map across, which otherwise refills over a few minutes. ClickHouse's `/var/lib/clickhouse` does not rebuild: it holds every track, or the local metadata of the parts on R2, so it is copied too. If the old box is gone, restore from the backup instead ([Restoring ClickHouse](#restoring-clickhouse)). So a replacement is:
+`aiscast.db` holds the vessel record, station names, signed-request state, and staff rename audit. Copy it when replacing the box. Without a copy, the map refills from live traffic, and station names and their audit history require a SQLite backup. R2 archives do not contain that state. Copy ClickHouse's `/var/lib/clickhouse` to preserve tracks and local metadata for its R2 parts. If the old box is gone, restore it from [the ClickHouse backup](#restoring-clickhouse).
 
 1. Create the server with the Hetzner API (`HCLOUD_TOKEN` from the repo's `.env`; no `hcloud` CLI needed), reusing the existing firewall and ssh keys — include the CI deploy public key in `ssh_keys`:
 

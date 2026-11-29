@@ -14,10 +14,7 @@ import (
 	"unicode"
 )
 
-// Station names. A station shows the first of these that exists: the name its operator chose when minting
-// its token, the vessel name the Signal K plugin sent, its own vessel's name from !AIVDO, then "near" plus its
-// coverage label. All of it is kept by base station id (the part before any "/"), in memory and, when the
-// vessel record is attached, in its stations table, so names survive deploys.
+// A station shows its staff-applied name, operator name, plugin vessel name, own vessel name, or coverage label, in that order.
 
 const (
 	ownSettle      = time.Hour // two own MMSIs this close together name nothing until one has had the hour alone
@@ -32,6 +29,7 @@ type stationMeta struct {
 	Near       string // coverage label: the town or region nearest the traffic it hears
 	Own        uint32 // its own vessel, decided from its !AIVDO; 0 = none, or two in the last ownSettle
 	Name       string // chosen by the operator at mint
+	StaffName  string // set by staff until cleared or the operator next sets a name
 	VesselName string // the boat's name, sent by the Signal K plugin at mint
 	SignedTS   int64  // ts of the last accepted signed mint: a signed request is never accepted twice
 	SignedAt   int64  // first signed mint, unix seconds: unsigned mints for the key are refused from then on
@@ -45,7 +43,7 @@ type stationNames struct {
 	m       map[string]*stationMeta
 	dirty   map[string]bool
 	store   *store          // nil without the vessel record: names then live only as long as the process
-	locked  map[string]bool // LOCKED_STATIONS: no operator or vessel name, and no signed name changes
+	locked  map[string]bool // LOCKED_STATIONS hides display names and prevents signed name changes
 	changes map[string][]int64
 }
 
@@ -70,7 +68,7 @@ func (n *stationNames) meta(id string) *stationMeta {
 
 // attach loads the stations table and writes later changes there.
 func (n *stationNames) attach(s *store) error {
-	rows, err := s.db.Query(`SELECT id, near, own, name, vessel_name, signed_ts, signed_at FROM stations`)
+	rows, err := s.db.Query(`SELECT id, near, own, name, staff_name, vessel_name, signed_ts, signed_at FROM stations`)
 	if err != nil {
 		return err
 	}
@@ -80,7 +78,7 @@ func (n *stationNames) attach(s *store) error {
 	for rows.Next() {
 		var id string
 		m := &stationMeta{}
-		if err := rows.Scan(&id, &m.Near, &m.Own, &m.Name, &m.VesselName, &m.SignedTS, &m.SignedAt); err != nil {
+		if err := rows.Scan(&id, &m.Near, &m.Own, &m.Name, &m.StaffName, &m.VesselName, &m.SignedTS, &m.SignedAt); err != nil {
 			return err
 		}
 		n.m[id] = m
@@ -125,10 +123,11 @@ func (n *stationNames) write(ids []string) error {
 	n.mu.Unlock()
 	var errs []error
 	for _, r := range rows {
-		_, err := db.Exec(`INSERT INTO stations (id, near, own, name, vessel_name, signed_ts, signed_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		_, err := db.Exec(`INSERT INTO stations (id, near, own, name, staff_name, vessel_name, signed_ts, signed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET near=excluded.near, own=excluded.own, name=excluded.name, vessel_name=excluded.vessel_name,
+			staff_name=excluded.staff_name, staff_write_marker=1-stations.staff_write_marker,
 			signed_ts=excluded.signed_ts, signed_at=excluded.signed_at`,
-			r.id, r.m.Near, r.m.Own, r.m.Name, r.m.VesselName, r.m.SignedTS, r.m.SignedAt)
+			r.id, r.m.Near, r.m.Own, r.m.Name, r.m.StaffName, r.m.VesselName, r.m.SignedTS, r.m.SignedAt)
 		if err != nil {
 			errs = append(errs, err)
 			n.mu.Lock()
@@ -152,14 +151,21 @@ func (n *stationNames) decorate(r *stationRow) {
 	if n.locked[id] {
 		return
 	}
+	r.Name, r.NameFrom = m.displayName()
+}
+
+func (m *stationMeta) displayName() (string, string) {
 	switch {
+	case m.StaffName != "":
+		return m.StaffName, "staff"
 	case m.Name != "":
-		r.Name, r.NameFrom = m.Name, "operator"
+		return m.Name, "operator"
 	case m.VesselName != "":
-		r.Name, r.NameFrom = m.VesselName, "vessel"
+		return m.VesselName, "vessel"
 	case m.ownName != "":
-		r.Name, r.NameFrom = m.ownName, "vessel"
+		return m.ownName, "vessel"
 	}
+	return "", ""
 }
 
 // decideOwn picks a station's own vessel from the MMSIs it sent as !AIVDO and when it last sent each. Only
@@ -391,6 +397,15 @@ func deref(s *string) string {
 	return *s
 }
 
+func (n *stationNames) nameTaken(name string, mine map[string]bool) bool {
+	for id, m := range n.m {
+		if !mine[id] && (strings.EqualFold(m.Name, name) || strings.EqualFold(m.StaffName, name)) {
+			return true
+		}
+	}
+	return false
+}
+
 // applyNames stores a signed mint's names on its stations: the token's own, and the UDP station of the
 // requester's address when it binds it. A name that breaks a rule is skipped and the reason returned; the
 // mint still goes ahead, because a refused name must never stop a station sharing data.
@@ -406,6 +421,8 @@ func (n *stationNames) applyNames(ids []string, req mintRequest, now time.Time) 
 	if err != nil {
 		return err.Error()
 	}
+	n.wmu.Lock()
+	defer n.wmu.Unlock()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, id := range ids {
@@ -418,10 +435,8 @@ func (n *stationNames) applyNames(ids []string, req mintRequest, now time.Time) 
 		for _, id := range ids {
 			mine[id] = true
 		}
-		for id, m := range n.m { // unique among chosen names, so the top station's name cannot be copied
-			if !mine[id] && strings.EqualFold(m.Name, name) {
-				return "another station already has that name"
-			}
+		if n.nameTaken(name, mine) {
+			return "another station already has that name"
 		}
 	}
 	day := now.Add(-24 * time.Hour).Unix()
@@ -439,8 +454,9 @@ func (n *stationNames) applyNames(ids []string, req mintRequest, now time.Time) 
 	n.changes[key] = append(recent, now.Unix())
 	for _, id := range ids {
 		m := n.meta(id)
-		if req.Name != nil {
+		if req.Name != nil && m.Name != name {
 			m.Name = name
+			m.StaffName = ""
 		}
 		if req.VesselName != nil {
 			m.VesselName = vessel
@@ -457,6 +473,8 @@ CREATE TABLE IF NOT EXISTS stations (
 	near        TEXT    NOT NULL DEFAULT '',   -- coverage label
 	own         INTEGER NOT NULL DEFAULT 0,    -- own vessel's MMSI, from its !AIVDO
 	name        TEXT    NOT NULL DEFAULT '',   -- chosen by the operator
+	staff_name  TEXT    NOT NULL DEFAULT '',   -- applied by staff
+	staff_write_marker INTEGER NOT NULL DEFAULT 0, -- flips on writes that know about staff_name
 	vessel_name TEXT    NOT NULL DEFAULT '',   -- sent by the Signal K plugin
 	signed_ts   INTEGER NOT NULL DEFAULT 0,    -- ts of the last accepted signed mint
 	signed_at   INTEGER NOT NULL DEFAULT 0     -- first signed mint, unix seconds; unsigned mints refused after

@@ -282,6 +282,8 @@ func routes(p *Pipeline) map[string]http.HandlerFunc {
 		"/robots.txt":                    serveRobots,
 		"/sitemap/vessels":               p.api(corsHeaders, p.serveVesselSitemap),
 		"/openapi.json":                  p.api(corsHeaders, serveOpenAPI),
+
+		"/v1/admin/stations/{station_id}/name": p.serveStationRename,
 	}
 }
 

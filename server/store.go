@@ -338,7 +338,17 @@ func openStore(path string) (*store, error) {
 	// Each connection holds its own page cache, and the pool is otherwise unlimited, so a burst of public
 	// lookups and searches could open as many as it liked.
 	db.SetMaxOpenConns(storeConns)
-	if _, err := db.Exec(storeSchema + stationsSchema); err != nil {
+	if _, err := db.Exec(storeSchema + stationsSchema + stationRenameSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, col := range []string{"staff_name TEXT NOT NULL DEFAULT ''", "staff_write_marker INTEGER NOT NULL DEFAULT 0"} {
+		if _, err := db.Exec("ALTER TABLE stations ADD COLUMN " + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if _, err := db.Exec(stationNameRollbackTrigger); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
