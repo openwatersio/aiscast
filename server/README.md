@@ -25,7 +25,8 @@ Environment:
 - `ISSUER_PUBKEYS` (`kid:base64url-pubkey,...`): the issuers whose tokens aiscast accepts.
 - `PERSONAL_ISSUER_KEY` (`kid:base64url-seed`): lets `POST /v1/keys` mint personal-tier tokens.
 - `REVOKED_SUBS` (comma list).
-- `LOCKED_STATIONS` (comma list of station ids): moderation. A locked station shows no operator or vessel name and refuses new names, and keeps publishing.
+- `LOCKED_STATIONS` (comma list of station ids) hides station names and prevents name changes while those stations continue publishing.
+- `AISCAST_STATION_NAME_PUBLIC_KEY` enables staff station naming with a dedicated 32-byte Ed25519 public key encoded as unpadded base64url. Leave it unset to disable staff naming.
 - `ALLOW_ANON=1`: no tokens needed, local development only.
 - `USAGE` (`vessels-usage.json`): the rolling 24 h/7 d counters behind `/v1/stats`, written every minute and on shutdown, and restored on boot.
 - `STORE` (`aiscast.db`): the vessel record, in SQLite. The vessel cache is restored from it on boot. `off` runs without it, and a restart starts with an empty map. It also holds the `stations` table: names, coverage labels, and which keys must sign their token requests. A signed request is saved there before its token is issued, so without the record those locks last only as long as the process. See [Vessel record](#vessel-record).
@@ -77,6 +78,16 @@ Sources:
 Volunteer stations feed over `/v1/stream` as MQTT (a socket that negotiates the `mqtt` subprotocol gets a receive-only MQTT 3.1.1 session: the token is the CONNECT password or the request's, each PUBLISH payload is newline-separated NMEA on any topic, QoS 0 to 2 acknowledged, SUBSCRIBE refused), `/v1/receive` (AIS-catcher HTTP output), or `/v1/stream` publish frames. All three name the station by the token's `sub` alone, `station:<sub>`, so a feeder can switch transports without changing identity. UDP senders are `udp:<hash>`, or `mmsi:<n>` once their own `!AIVDO` names the vessel.
 
 Archive layout: `<license>/<source>/YYYY/MM/DD/HH.gz`, one record per line: receive time, station, body as received. A station followed by ` buffered` marks a sender's offline backlog, which live withheld from the stream when stale and replay withholds the same way. A station followed by ` published` marks a line published over `/v1/stream`, which replay feeds to the NMEA parser rather than trying as an AIS-catcher envelope. A record can carry both marks, ` published` first.
+
+## Staff station naming
+
+`PATCH /v1/admin/stations/{station_id}/name` takes `{"name":"Harbor Station"}` for a volunteer station listed by `GET /v1/stations`. Use `{"name":""}` to clear an existing staff name even when the station disappears from the list. Operator name changes through self-service replace the staff name wherever that station supports operator naming. Token regeneration with an unchanged name keeps the staff name. Names use the same validation and reserved words as self-service.
+
+A staff name labels the exact public station ID. An anonymous receiver can change IDs when its IP changes or it starts sending its own MMSI. An MMSI reported over UDP is self-declared. Check the public station record before naming it. The API reflects a successful change on the next read. Station pages can cache the previous name for 60 seconds, vessel views for five minutes, and station share cards for an hour.
+
+The dedicated signing key can authorize only this operation. Install the public key on the server and keep the private key with the dispatch workflow. Send the Unix millisecond timestamp in `X-AIScast-Timestamp` and the unpadded base64url signature as `Authorization: AIScast-Station-Name <signature>`. Sign five UTF-8 lines joined with LF and no trailing LF. The lines are `aiscast-station-name-v1`, `PATCH`, the decoded station ID, the timestamp header value, and the lowercase hex SHA-256 of the exact request body.
+
+The server accepts timestamps within five minutes of its clock and processes each key's timestamps in increasing order, including validation errors. Sign each retry with a fresh timestamp. The endpoint allows 30 requests per minute per IP and 10 verified requests per minute for the signing key. SQLite commits the station name and its audit record together. The server logs the outcome of every attempt.
 
 ## Vector tiles
 

@@ -155,6 +155,7 @@ type Pipeline struct {
 	requests     requestMetrics
 	fanout       struct{ v0, v1, sse, nmea fanoutCounter }
 	names        *stationNames
+	renameAuth   stationRenameAuth
 	stats        struct {
 		keysSigned, keysUnsigned                                                                                                                      atomic.Int64 // personal-token mints, by whether the key signed the request
 		parseErr, decodeFail, dup, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, uncorroborated, pingTimeouts, invalidMMSI atomic.Int64
@@ -177,6 +178,8 @@ func newPipeline(arch *archive) *Pipeline {
 		vessels: map[uint32]*vessel{},
 		cells:   map[cellKey]map[uint32]*vessel{},
 		subs:    map[*subscriber]struct{}{},
+
+		renameAuth: newStationRenameAuth(),
 	}
 	p.mcp = newMCPService(p)
 	return p
