@@ -20,13 +20,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // accessLine is one request. Stream routes log once, when the stream closes, so ms is how long it stayed open.
 type accessLine struct {
 	T       string  `json:"t"`            // when the response finished, UTC
-	ID      string  `json:"id,omitempty"` // Caddy's request id, also in its access log
+	ID      string  `json:"id,omitempty"` // Caddy's request id, or the id generated for subscription telemetry
 	Method  string  `json:"method"`
 	Route   string  `json:"route"`           // the mux pattern; "other" when none matched
 	Path    string  `json:"path"`            // canonical: the route with numeric path values, a deep tile as its z12 ancestor
@@ -45,7 +46,11 @@ type accessLine struct {
 }
 
 // accessNote collects what the handler learns about a request's caller, for its access line.
-type accessNote struct{ sub, role string }
+type accessNote struct {
+	claims atomic.Pointer[Claims]
+	id     string
+	start  time.Time
+}
 
 type accessNoteKey struct{}
 
@@ -55,7 +60,7 @@ func noteClaims(r *http.Request, c *Claims) {
 		return
 	}
 	if n, ok := r.Context().Value(accessNoteKey{}).(*accessNote); ok {
-		n.sub, n.role = c.Sub, c.Role
+		n.claims.Store(c)
 	}
 }
 
@@ -81,14 +86,19 @@ func accessLineFor(r *http.Request, n *accessNote, route string, status int, byt
 	}
 	l := accessLine{
 		T: end.UTC().Format(time.RFC3339Nano), Method: r.Method, Route: route, Path: r.URL.Path, Query: vals.Encode(),
-		Status: status, Ms: float64(end.Sub(start).Microseconds()) / 1000, Bytes: bytes, Sub: n.sub, Role: n.role,
+		Status: status, Ms: float64(end.Sub(start).Microseconds()) / 1000, Bytes: bytes,
 		UA: r.Header.Get("User-Agent"), Origin: r.Header.Get("Origin"), Referer: stripQuery(r.Header.Get("Referer")),
 	}
 	l.Path, l.Z = canonicalPath(r, route)
 	for _, s := range []*string{&l.Path, &l.Query, &l.UA, &l.Origin, &l.Referer} {
 		*s = tokenPattern.ReplaceAllString(*s, tokenPrefix+"REDACTED")
 	}
-	if viaProxy(r) {
+	if c := n.claims.Load(); c != nil {
+		l.Sub, l.Role = c.Sub, c.Role
+	}
+	if n.id != "" {
+		l.ID = n.id
+	} else if viaProxy(r) {
 		l.ID = r.Header.Get("X-Request-Id")
 	}
 	l.Net, l.Client = clientNet(clientIP(r))

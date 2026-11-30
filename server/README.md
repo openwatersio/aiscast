@@ -27,6 +27,7 @@ Environment:
 - `REVOKED_SUBS` (comma list).
 - `LOCKED_STATIONS` (comma list of station ids) hides station names and prevents name changes while those stations continue publishing.
 - `AISCAST_STATION_NAME_PUBLIC_KEY` enables staff station naming with a dedicated 32-byte Ed25519 public key encoded as unpadded base64url. Leave it unset to disable staff naming.
+- `SUBSCRIPTION_CUSTOMERS_FILE`: enables private subscription collection with the customer mapping at this path. See [subscription demand](deploy/grafana/subscriptions.md) for Loki setup and the collection metrics.
 - `ALLOW_ANON=1`: no tokens needed, local development only.
 - `USAGE` (`vessels-usage.json`): the rolling 24 h/7 d counters behind `/v1/stats`, written every minute and on shutdown, and restored on boot.
 - `STORE` (`aiscast.db`): the vessel record, in SQLite. The vessel cache is restored from it on boot. `off` runs without it, and a restart starts with an empty map. It also holds the `stations` table: names, coverage labels, and which keys must sign their token requests. A signed request is saved there before its token is issued, so without the record those locks last only as long as the process. See [Vessel record](#vessel-record).
@@ -207,7 +208,7 @@ Every HTTP request is one JSON line in the access log, written when the response
 A line holds:
 
 - `t`: when the response finished, UTC.
-- `id`: Caddy's request id, which its own access log on the box records too.
+- `id`: Caddy's request id when available, or the id generated for subscription telemetry.
 - `method`, `route` (the mux pattern, or `other`), `path`, and `query`. The path is canonical: the route with its path values filled in only where they are plain numbers or `IMO` and a number (`x` otherwise), and only the first segment of a path no route matched. The query keeps only the parameters the server reads, so a token sent under any other name is dropped. Any token left in these or in the user agent, origin, or referer is redacted. Coordinates in `around` (a search ranked from the visitor's own position) and `bbox` (the view) are rounded to 0.1°, and a tile deeper than z12 is logged as the z12 tile holding it, with the requested zoom in `z`: about 10 km either way, so a line shows where load falls without placing a home or a berth.
 - `status`, `ms`, and `bytes` of body as aiscast wrote it: tiles count their own gzip when the client accepts it, and everything else counts bytes before Caddy compresses them. A WebSocket's frames bypass the writer, so a socket logs its handshake bytes only.
 - `net`: the client's /24 or /48. `client`: a keyed hash of its address, from `STATION_SALT` under a label of its own, so the hash cannot be matched against UDP station ids. The key is stable, so one client's requests group across days and weeks for following abuse. Whoever holds the key can recover an address from its /24, so the lines are personal data, kept 90 days.

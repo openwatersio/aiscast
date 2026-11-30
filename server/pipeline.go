@@ -71,6 +71,7 @@ type Pipeline struct {
 	access        *archive
 	accessDropped atomic.Int64 // lines dropped because the writer fell behind
 	codec         *ais.Codec
+	subscriptions *subscriptionTelemetry
 
 	mu      sync.Mutex         // ponytail: one lock around parse+dedupe; shard per station if it shows up in profiles
 	encoder *aisnmea.NMEACodec // for synthesized events; has its own sequence counter

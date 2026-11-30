@@ -50,6 +50,7 @@ func init() {
 }
 
 type tileFilter struct {
+	requested subscriptionFilters
 	ageRules
 	mmsi map[uint32]bool
 }
@@ -72,7 +73,7 @@ func (p *Pipeline) parseTileFilter(vals url.Values, cl *Claims) (*tileFilter, in
 	if msg != "" {
 		return nil, http.StatusBadRequest, msg
 	}
-	return &tileFilter{ageRules: *rules, mmsi: s.mmsi}, 0, ""
+	return &tileFilter{ageRules: *rules, mmsi: s.mmsi, requested: s.requested}, 0, ""
 }
 
 // match: a tile given mmsi or imo shows only those vessels, and they are named ones.
@@ -120,6 +121,11 @@ func (p *Pipeline) serveVesselTile(w http.ResponseWriter, r *http.Request) {
 	cache := "public, max-age=10"
 	if vals.Has("imo") { // the gate answers by the caller's token, which a shared cache does not key on
 		cache = "private, max-age=10"
+	}
+	if p.subscriptions != nil && authenticatedSubscription(cl) {
+		f.requested.worldwide = false
+		f.requested.boxes = []bbox{tileBox(z, x, y)}
+		p.noteRESTSubscription(r, cl, f.requested)
 	}
 	writeTile(w, r, b, cache)
 }

@@ -230,6 +230,15 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	metricHead(w, "aiscast_access_dropped_total", "counter", "access log lines dropped because the writer fell behind the requests")
 	fmt.Fprintf(w, "aiscast_access_dropped_total %d\n", p.accessDropped.Load())
+	subscriptionsEnabled, subscriptionsDropped := 0, int64(0)
+	if p.subscriptions != nil {
+		subscriptionsEnabled = 1
+		subscriptionsDropped = p.subscriptions.dropped.Load()
+	}
+	metricHead(w, "aiscast_subscription_enabled", "gauge", "1 when the private subscription mapping was loaded and collection is enabled")
+	fmt.Fprintf(w, "aiscast_subscription_enabled %d\n", subscriptionsEnabled)
+	metricHead(w, "aiscast_subscription_dropped_total", "counter", "subscription events dropped from the queue or not fully accepted by Loki")
+	fmt.Fprintf(w, "aiscast_subscription_dropped_total %d\n", subscriptionsDropped)
 	metricHead(w, "aiscast_archive_staged_bytes", "gauge", "archive bytes on local disk at the last hourly sweep, not yet reclaimed after upload")
 	for _, a := range archives {
 		fmt.Fprintf(w, "aiscast_archive_staged_bytes{archive=%q} %d\n", a.name, a.a.staged.Load())

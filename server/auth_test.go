@@ -207,6 +207,7 @@ func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 func registerConn(t *testing.T, keysPerMin int) (*Pipeline, func(string), func() map[string]any) {
 	t.Helper()
 	p := testPipeline(t)
+	p.subscriptions = &subscriptionTelemetry{queue: make(chan subscriptionEvent, 8)}
 	allowAnon = false
 	t.Cleanup(func() { allowAnon = true })
 	pub, seed := newIssuerKey()
@@ -250,6 +251,7 @@ func registerConn(t *testing.T, keysPerMin int) (*Pipeline, func(string), func()
 func TestV1Register(t *testing.T) {
 	p, write, read := registerConn(t, keysPerMinute)
 	devPub, _ := newIssuerKey()
+	write(`{"type":"subscribe","bbox":[[49,0,50,1]]}`)
 
 	write(`{"type":"register","pubkey":"nope"}`)
 	if m := read(); m["error"] != "pubkey must be a base64url ed25519 public key" {
@@ -272,6 +274,14 @@ func TestV1Register(t *testing.T) {
 	w := read()
 	if w["type"] != "welcome" || w["role"] != "personal" || w["sub"] != "ed25519:"+devPub {
 		t.Errorf("second welcome: %v", w)
+	}
+	select {
+	case e := <-p.subscriptions.queue:
+		if e.Sub != "ed25519:"+devPub || !e.sessionStart || len(e.filters.boxes) != 1 || e.filters.boxes[0] != (bbox{49, 0, 50, 1}) {
+			t.Fatalf("wrong subscription after registration: %+v", e)
+		}
+	default:
+		t.Fatal("registration did not record the existing subscription")
 	}
 	if lim, _ := w["limits"].(map[string]any); lim["publish"] != true || lim["rate"] != float64(personalRate) {
 		t.Errorf("second welcome limits: %v", w["limits"])

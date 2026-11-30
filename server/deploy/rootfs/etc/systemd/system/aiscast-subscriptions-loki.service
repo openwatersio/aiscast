@@ -1,0 +1,18 @@
+[Unit]
+Description=AISCast private subscription telemetry
+After=network.target
+RequiresMountsFor=/var/lib/private/aiscast-subscriptions-loki
+AssertPathIsMountPoint=/var/lib/private/aiscast-subscriptions-loki
+
+[Service]
+DynamicUser=true
+StateDirectory=aiscast-subscriptions-loki
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/loki -config.file=/etc/aiscast/subscriptions-loki.yaml
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+CPUWeight=25
+
+[Install]
+WantedBy=multi-user.target

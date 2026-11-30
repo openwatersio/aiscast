@@ -238,6 +238,9 @@ func (p *Pipeline) countRequests(h http.Handler) http.Handler {
 		}
 		start, sw := time.Now(), &statusWriter{ResponseWriter: w}
 		r, note := withAccessNote(r)
+		if p.subscriptions != nil {
+			note.start = start
+		}
 		h.ServeHTTP(sw, r)
 		end := time.Now()
 		route := r.Pattern // set by the mux as it routes; empty for a path no route matched
