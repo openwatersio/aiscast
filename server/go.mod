@@ -9,11 +9,11 @@ require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.51.0
 	github.com/adrianmo/go-nmea v1.11.0
 	github.com/coder/websocket v1.8.15
-	github.com/eclipse/paho.mqtt.golang v1.5.1
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/eclipse/paho.mqtt.golang v1.5.2
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
-	modernc.org/sqlite v1.62.0
+	modernc.org/sqlite v1.63.0
 )
 
 require (
