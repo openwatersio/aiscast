@@ -18,6 +18,6 @@ permissions:
 
 jobs:
   plugin-ci:
-    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@19f564f46a70c3ab3e2479b05d4847f9885abd20 # master
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@db5c8403bacb624a098612d7d35a15a92e5c150b # master
     with:
       working-directory: signalk-plugin

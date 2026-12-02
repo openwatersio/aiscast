@@ -25,6 +25,8 @@ Environment:
 - `ISSUER_PUBKEYS` (`kid:base64url-pubkey,...`): the issuers whose tokens aiscast accepts.
 - `PERSONAL_ISSUER_KEY` (`kid:base64url-seed`): lets `POST /v1/keys` mint personal-tier tokens.
 - `REVOKED_SUBS` (comma list).
+- `ACCOUNT_ISSUER_PUBKEY` (`kid:base64url-pubkey`), `ENTITLEMENTS_URL`, and `ENTITLEMENTS_TOKEN` enable Stripe subscriber tokens. Use a dedicated issuer key, a distinct key ID, and an HTTPS feed URL. Keep the account issuer out of `ISSUER_PUBKEYS` so an older binary cannot accept its tokens on rollback. The issuer can only authenticate `acct:` subjects with the partner role and no token expiry. Limits come from the feed. Enabling the account issuer reserves the `acct:` namespace. Replace legacy tokens using that prefix before enabling it.
+- The feed accepts a bearer token and returns `{"complete":true,"subs":{"acct:example":{"conns":5,"area":-1,"mmsis":500,"access_until":1800000000}}}` on success. `access_until` is Unix seconds. Return the complete authoritative snapshot with exactly the fields shown above. Return an error if the snapshot is incomplete. An empty `subs` object means no active subscriptions. The [poll interval and maximum snapshot age](entitlements.go) bound how long aiscast can serve access from a failing feed. Open streams close when an entitlement ends or its limits change.
 - `LOCKED_STATIONS` (comma list of station ids) hides station names and prevents name changes while those stations continue publishing.
 - `AISCAST_STATION_NAME_PUBLIC_KEY` enables staff station naming with a dedicated 32-byte Ed25519 public key encoded as unpadded base64url. Leave it unset to disable staff naming.
 - `ALLOW_ANON=1`: no tokens needed, local development only. It also keeps the node from dialing its peers.

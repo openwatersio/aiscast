@@ -400,6 +400,9 @@ func TestLimitsClaims(t *testing.T) {
 	if !c.allowsArea([]bbox{{50, 0, 60, 20}}) || c.allowsArea([]bbox{{-90, -180, 90, 180}}) || !c.allowsArea([]bbox{{0, 0, 10, 10}, {20, 20, 30, 30}}) {
 		t.Error("area claim")
 	}
+	if (&Claims{Area: 100}).allowsArea([]bbox{{20, 20, 0, 10}}) {
+		t.Error("reversed edges changed the area charged against the limit")
+	}
 	if !(&Claims{}).allowsArea([]bbox{{-90, -180, 90, 180}}) {
 		t.Error("unlimited area")
 	}

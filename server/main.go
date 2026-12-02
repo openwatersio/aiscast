@@ -45,6 +45,7 @@ func main() {
 	arch := newArchive(env("ARCHIVE_DIR", "archive"), s3FromEnv())
 	go arch.sweepLoop() // reclaim what the bucket already has; slow, so it must not hold up ingest
 	p := newPipeline(arch)
+	go p.auth.pollEntitlements()
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
 	go p.access.sweepLoop()
 

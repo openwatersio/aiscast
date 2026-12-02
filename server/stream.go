@@ -139,7 +139,7 @@ func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, strin
 	if !c.may("subscribe") || !c.allowsIP(ip) {
 		return nil, nil, errBadKey
 	}
-	if len(s.BoundingBoxes) == 0 || (len(s.FiltersShipMMSI) > 50 && c.MMSIs <= 50) { // aisstream caps the list at 50 unless the token's mmsis claim raises it
+	if len(s.BoundingBoxes) == 0 || (len(s.FiltersShipMMSI) > 50 && c.MMSIs <= 50 && !p.auth.isAccountToken(c)) { // aisstream caps the list at 50 unless the token's mmsis claim raises it
 		return nil, nil, errMalformed
 	}
 	f := &v0Filter{}
@@ -267,6 +267,11 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		f, cl, msg := p.parseV0Sub(data, ip)
+		if msg == "" && owner != nil &&
+			(p.auth.isAccountToken(owner) || p.auth.isAccountToken(cl)) &&
+			(owner.Sub != cl.Sub || owner.Conns != cl.Conns || owner.Area != cl.Area || owner.MMSIs != cl.MMSIs) {
+			msg = errBadKey
+		}
 		if msg == "" {
 			noteClaims(r, cl)
 		}
@@ -278,6 +283,7 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 				untrack, rel := p.streams.open("v0", cl), release
 				release = func() { rel(); untrack() }
 				owner = cl
+				p.auth.watchEntitlement(ctx, cancel, owner)
 			}
 			pace.n = cl.Rate
 		}
@@ -447,6 +453,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cl = p.orAnonymous(cl, r)
+	p.auth.watchEntitlement(ctx, cancel, cl)
 	ip := clientIP(r)
 	// Another aiscast node, proving its key. An approved one exchanges receptions on this socket; any other
 	// is logged, so a new node is seen the moment it starts, and served as the client it otherwise is.
@@ -887,6 +894,9 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cl = p.orAnonymous(cl, r)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	p.auth.watchEntitlement(ctx, cancel, cl)
 	// Parsed and checked before any slot or subscription is taken, so a rejected request is cheap.
 	s, status, msg := p.parseSSESub(r, cl)
 	if msg != "" {
@@ -966,7 +976,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 			// socket avoids this by replaying on its reader goroutine while the writer drains; SSE
 			// writes from one goroutine, so the two interleave here instead.
 			select {
-			case <-r.Context().Done():
+			case <-ctx.Done():
 				return
 			case ev := <-fan.ch:
 				if !deliver(ev) {
@@ -981,7 +991,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-keep.C:
 			if write(":", nil) != nil { // comment frame: keeps idle proxies from closing the stream
