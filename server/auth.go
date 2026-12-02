@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -63,7 +64,7 @@ func (c *Claims) allowsArea(boxes []bbox) bool {
 	}
 	total := 0.0
 	for _, b := range boxes {
-		total += (b[2] - b[0]) * (b[3] - b[1])
+		total += math.Abs((b[2] - b[0]) * (b[3] - b[1]))
 	}
 	return total <= c.Area
 }
@@ -169,8 +170,10 @@ func signToken(priv ed25519.PrivateKey, c Claims) (string, error) {
 
 // verifier holds the trusted issuer public keys by kid and the revocation list.
 type verifier struct {
-	keys    map[string]ed25519.PublicKey
-	revoked map[string]bool
+	keys          map[string]ed25519.PublicKey
+	revoked       map[string]bool
+	accountIssuer string
+	entitlements  *entitlementCache
 }
 
 // verifierFromEnv: ISSUER_PUBKEYS="kid:base64pub,kid:base64pub"; REVOKED_SUBS="sub,sub".
@@ -182,6 +185,27 @@ func verifierFromEnv() *verifier {
 				v.keys[kid] = ed25519.PublicKey(b)
 			} else {
 				log.Printf("ISSUER_PUBKEYS: bad key for kid %q", kid)
+			}
+		}
+	}
+	if key := os.Getenv("ACCOUNT_ISSUER_PUBKEY"); key != "" {
+		kid, pub, ok := strings.Cut(key, ":")
+		b, err := base64.RawURLEncoding.DecodeString(pub)
+		if !ok || kid == "" || err != nil || len(b) != ed25519.PublicKeySize {
+			log.Print("ACCOUNT_ISSUER_PUBKEY: invalid key")
+		} else {
+			pubKey := ed25519.PublicKey(b)
+			_, personalKey := personalIssuer()
+			collision := kid == personalKid() || (personalKey != nil && personalKey.Public().(ed25519.PublicKey).Equal(pubKey))
+			for legacyKid, legacyKey := range v.keys {
+				collision = collision || legacyKid == kid || legacyKey.Equal(pubKey)
+			}
+			if collision {
+				log.Print("ACCOUNT_ISSUER_PUBKEY: use a key and kid distinct from existing issuers")
+			} else {
+				v.keys[kid] = pubKey
+				v.accountIssuer = kid
+				v.entitlements = &entitlementCache{}
 			}
 		}
 	}
@@ -234,6 +258,22 @@ func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
 	}
 	if v.revoked[c.Sub] {
 		return nil, errors.New("token revoked")
+	}
+	if c.Kid == v.accountIssuer && v.accountIssuer != "" {
+		if !accountSubject(c.Sub) || c.Role != "partner" || c.Exp != 0 {
+			return nil, errBadToken
+		}
+		e, ok := v.entitlements.lookup(c.Sub, now)
+		if !ok {
+			return nil, errInactiveEntitlement
+		}
+		return &Claims{
+			Kid: c.Kid, Sub: c.Sub, Role: c.Role, Iat: c.Iat, Exp: c.Exp,
+			Conns: e.Conns, Area: e.Area, MMSIs: e.MMSIs,
+		}, nil
+	}
+	if v.accountIssuer != "" && strings.HasPrefix(c.Sub, "acct:") {
+		return nil, errBadToken
 	}
 	return &c, nil
 }
