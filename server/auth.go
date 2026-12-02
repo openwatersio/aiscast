@@ -195,7 +195,8 @@ func verifierFromEnv() *verifier {
 			log.Print("ACCOUNT_ISSUER_PUBKEY: invalid key")
 		} else {
 			pubKey := ed25519.PublicKey(b)
-			collision := kid == personalKid()
+			_, personalKey := personalIssuer()
+			collision := kid == personalKid() || (personalKey != nil && personalKey.Public().(ed25519.PublicKey).Equal(pubKey))
 			for legacyKid, legacyKey := range v.keys {
 				collision = collision || legacyKid == kid || legacyKey.Equal(pubKey)
 			}

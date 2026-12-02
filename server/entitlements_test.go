@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func TestAccountIssuerEntitlements(t *testing.T) {
@@ -165,5 +167,140 @@ func TestAccountEntitlementClosesSSE(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"type":"welcome"`) {
 		t.Fatalf("unexpected response: %s", body)
+	}
+}
+
+func TestAccountIssuerRejectsPersonalIssuerCollisions(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	t.Setenv("ISSUER_PUBKEYS", "")
+	t.Setenv("PERSONAL_ISSUER_KEY", "personal:"+encode(key.Seed()))
+	t.Setenv("ACCOUNT_ISSUER_PUBKEY", "billing:"+encode(pub))
+	v := verifierFromEnv()
+	if v.accountIssuer != "" || v.keys["billing"] != nil {
+		t.Fatal("accepted the personal signing key under another key ID")
+	}
+	t.Setenv("PERSONAL_ISSUER_KEY", "personal:invalid-seed")
+	t.Setenv("ACCOUNT_ISSUER_PUBKEY", "personal:"+encode(pub))
+	if v := verifierFromEnv(); v.accountIssuer != "" || v.keys["personal"] != nil {
+		t.Fatal("accepted the reserved personal key ID")
+	}
+}
+
+func TestAccountEntitlementClosesWebSockets(t *testing.T) {
+	for _, route := range []struct {
+		path, limit string
+	}{
+		{"/v0/stream", "connections"},
+		{"/v1/stream", "MMSIs"},
+		{"/v1/nmea", "area"},
+	} {
+		path := route.path
+		t.Run(path, func(t *testing.T) {
+			for _, change := range []string{"expiry", route.limit} {
+				t.Run(change, func(t *testing.T) {
+					p := testPipeline(t)
+					allowAnon = false
+					defer func() { allowAnon = true }()
+					kid, key := testIssuer(t, p)
+					p.auth.accountIssuer = kid
+					p.auth.entitlements = &entitlementCache{}
+					const subject = "acct:websocket-test"
+					validUntil := time.Now().Add(time.Minute)
+					setEntitlement := func(plan entitlement) {
+						p.auth.entitlements.snapshot.Store(&entitlementSnapshot{
+							entries:    map[string]entitlement{subject: plan},
+							validUntil: validUntil,
+						})
+					}
+					plan := entitlement{Conns: 5, Area: 100, MMSIs: 500, AccessUntil: validUntil.Unix()}
+					setEntitlement(plan)
+					token, err := signToken(key, Claims{Kid: kid, Sub: subject, Role: "partner"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					srv := httptest.NewServer(httpHandler(p))
+					defer srv.Close()
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					endpoint := "ws" + strings.TrimPrefix(srv.URL, "http") + path
+					if path == "/v1/nmea" {
+						endpoint += "?bbox=49,0,50,1"
+					}
+					options := &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}}
+					c, _, err := websocket.Dial(ctx, endpoint, options)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer c.CloseNow()
+					ingest := func() {
+						p.Ingest(Reception{Source: "station:t", Station: "t", RecvTime: time.Now(),
+							Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})
+					}
+					switch path {
+					case "/v0/stream":
+						subscribe := fmt.Sprintf(`{"APIKey":%q,"BoundingBoxes":[[[49,0],[50,1]]]}`, token)
+						if err := c.Write(ctx, websocket.MessageText, []byte(subscribe)); err != nil {
+							t.Fatal(err)
+						}
+						_, frame, err := c.Read(ctx)
+						if err != nil || !strings.Contains(string(frame), "SubscriptionConfirmation") {
+							t.Fatalf("subscription confirmation: %s, %v", frame, err)
+						}
+					case "/v1/stream":
+						_, frame, err := c.Read(ctx)
+						if err != nil || !strings.Contains(string(frame), `"type":"welcome"`) {
+							t.Fatalf("welcome frame: %s, %v", frame, err)
+						}
+						ingest()
+						if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"subscribe","mmsi":[227006760],"snapshot":true}`)); err != nil {
+							t.Fatal(err)
+						}
+						_, frame, err = c.Read(ctx)
+						if err != nil || !strings.Contains(string(frame), `"type":"event"`) {
+							t.Fatalf("subscribed event: %s, %v", frame, err)
+						}
+					case "/v1/nmea":
+						ready := time.NewTicker(10 * time.Millisecond)
+						defer ready.Stop()
+						for {
+							p.smu.RLock()
+							subscribed := len(p.subs) > 0
+							p.smu.RUnlock()
+							if subscribed {
+								break
+							}
+							select {
+							case <-ready.C:
+							case <-ctx.Done():
+								t.Fatal("NMEA subscriber did not start")
+							}
+						}
+						ingest()
+						_, frame, err := c.Read(ctx)
+						if err != nil || !strings.Contains(string(frame), "!AIVDM") {
+							t.Fatalf("NMEA frame: %s, %v", frame, err)
+						}
+					}
+					switch change {
+					case "expiry":
+						plan.AccessUntil = time.Now().Unix()
+					case "connections":
+						plan.Conns--
+					case "MMSIs":
+						plan.MMSIs--
+					case "area":
+						plan.Area--
+					}
+					setEntitlement(plan)
+					if _, _, err := c.Read(ctx); err == nil || ctx.Err() != nil {
+						t.Fatalf("server did not close after entitlement %s: %v", change, err)
+					}
+				})
+			}
+		})
 	}
 }
