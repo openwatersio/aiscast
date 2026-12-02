@@ -1,0 +1,3 @@
+# The ops account cannot reach ClickHouse. It may run this one fixed report as the aiscast user;
+# the command itself uses a read-only ClickHouse connection and accepts no arguments.
+ops ALL=(aiscast) NOPASSWD: /opt/aiscast/aiscast source-overlap

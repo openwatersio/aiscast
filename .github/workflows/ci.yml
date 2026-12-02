@@ -13,6 +13,18 @@ jobs:
   test:
     # The box's release: the cgo build links the runner's glibc, which must not be newer than the box's.
     runs-on: ubuntu-24.04
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8
+        env:
+          CLICKHOUSE_PASSWORD: test
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "clickhouse-client --password test --query 'SELECT 1'"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     defaults:
       run:
         working-directory: server
@@ -25,6 +37,10 @@ jobs:
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test ./...
+      - run: go test . -run '^TestSourceOverlapQuery$' -count=1
+        env:
+          CLICKHOUSE_TEST_URL: clickhouse://default:test@127.0.0.1:9000
+      - run: sudo visudo -cf deploy/aiscast-ops.sudoers
       - run: npx --yes @redocly/cli@2.56.1 lint openapi.json
       # The runner is linux/amd64 like the box, so the build is native.
       - run: go build -trimpath -o aiscast-linux .

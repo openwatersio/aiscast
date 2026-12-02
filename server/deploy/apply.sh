@@ -41,6 +41,9 @@ fi
 if ! command -v clickhouse-server >/dev/null; then
 	apt-get install -yq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold clickhouse-client clickhouse-server
 fi
+command -v visudo >/dev/null || apt-get install -yq sudo
+# Validate the narrowly scoped ops rule before it can replace the installed copy.
+visudo -cf aiscast-ops.sudoers >/dev/null
 
 id aiscast >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin aiscast
 # ops reads the journal for investigating alerts and changes nothing; its keys are in rootfs/etc/ssh/authorized_keys.d/ops.
@@ -64,7 +67,8 @@ if ! sshd -t; then
 	exit 1
 fi
 rm -f "$drop.bak"
-# ops reaches only /metrics and pprof (ops-egress.nft), loaded before sshd lets it in.
+# ops reaches only /metrics and pprof directly (ops-egress.nft). Its exact sudo rule runs one
+# fixed, read-only source-overlap report as aiscast; it does not open ClickHouse to ops.
 command -v nft >/dev/null || apt-get install -yq nftables
 systemctl daemon-reload
 systemctl enable ops-egress.service
@@ -159,6 +163,11 @@ fi
 if [ -f aiscast-linux ]; then
 	install -m 755 aiscast-linux /opt/aiscast/aiscast.new
 	mv /opt/aiscast/aiscast.new /opt/aiscast/aiscast
+	# Install the privilege only after the binary that implements it is in place. A dot in the temporary
+	# name keeps sudo from reading it before validation and the final rename is atomic.
+	install -m 440 aiscast-ops.sudoers /etc/sudoers.d/aiscast-ops.new
+	visudo -cf /etc/sudoers.d/aiscast-ops.new >/dev/null
+	mv /etc/sudoers.d/aiscast-ops.new /etc/sudoers.d/aiscast-ops
 fi
 systemctl restart aiscast
 # Station vessel counts read from ClickHouse. A server from before that wrote the file that kept them as it stopped,
