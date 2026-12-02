@@ -22,4 +22,4 @@ This repository contains the [Go server](server/), [web client](client/), and [S
 
 The software is [AGPL-3.0](LICENSE), except for the [Signal K plugin](signalk-plugin/), which is [MIT](signalk-plugin/LICENSE). Copyright Open Water Software, LLC and contributors. Code contributors sign the [Contributor License Agreement](CLA.md).
 
-Data keeps its source’s terms; the software license does not cover it. See the [Open Waters AIS licensing and attribution guidance](https://openwaters.io/ais/) for per-source licenses and credits. Preserve the attribution supplied with the data when displaying or redistributing it. The [data policy](docs/policy.md) covers licensing, privacy, and funding in more detail.
+Data keeps its source’s terms; the software license does not cover it. See the [Open Waters AIS licensing and attribution guidance](https://openwaters.io/ais/#license) for per-source licenses and credits. Preserve the attribution supplied with the data when displaying or redistributing it. The [data policy](docs/policy.md) covers licensing, privacy, and funding in more detail.
