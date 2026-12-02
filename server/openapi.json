@@ -3,7 +3,7 @@
   "info": {
     "title": "aiscast API",
     "version": "1.0.0",
-    "description": "Live AIS data from openwaters.io: current vessel positions, receiving stations, usage stats, self-serve tokens, and HTTP ingest for feeders. Successful responses are JSON; errors and `/health` are plain text. CORS is open, times are UTC, and JSON is compressed (zstd or gzip) when the request sends `Accept-Encoding`.\n\nThe streams are documented separately: `/v0/stream` (WebSocket, aisstream.io-compatible), `/v1/stream` (WebSocket JSON frames, MQTT over WebSocket for feeders, or Server-Sent Events), `/v1/nmea` (WebSocket, raw NMEA), and raw NMEA ingest on UDP port 10110. `/mcp` is the MCP (Model Context Protocol) endpoint for AI assistants: Streamable HTTP, no sign-in, the same tiers as `/v1/vessels`. See [openwaters.io/api/ais](https://openwaters.io/api/ais/).",
+    "description": "Live AIS data from openwaters.io: current vessel positions, receiving stations, usage stats, self-serve tokens, and HTTP ingest for feeders. Successful responses are JSON; errors and `/health` are plain text. CORS is open, times are UTC, and JSON is compressed (zstd or gzip) when the request sends `Accept-Encoding`.\n\nThe streams are documented separately: `/v0/stream` (WebSocket, aisstream.io-compatible), `/v1/stream` (WebSocket JSON frames, MQTT over WebSocket for feeders, or Server-Sent Events), `/v1/nmea` (WebSocket, raw NMEA), and raw NMEA ingest on UDP port 10110. `/mcp` is the MCP (Model Context Protocol) endpoint for AI assistants: Streamable HTTP, no sign-in, the same tiers as `/v1/vessels`. See [openwaters.io/api/ais](https://openwaters.io/api/ais/).\n\nAll requests require a valid `User-Agent` header that names your app, version, and a URL or email address, such as `my-app/1.2 (you@example.org)`. See the [User-Agent policy](https://openwaters.io/api/user-agent/).",
     "contact": {
       "name": "aiscast",
       "url": "https://github.com/openwatersio/aiscast"
@@ -301,6 +301,51 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/IMOTier" },
           "429": { "$ref": "#/components/responses/RateLimited" }
+        }
+      }
+    },
+    "/v1/admin/stations/{station_id}/name": {
+      "patch": {
+        "operationId": "renameVolunteerStation",
+        "tags": ["Stations"],
+        "summary": "Set or clear a staff-applied station name",
+        "description": "Requires the dedicated Ed25519 station naming key. An empty string clears the staff-applied name even if the station is offline and restores any previous operator or vessel name. A successful write is visible on the next station read.",
+        "security": [{ "stationRenameSignature": [] }],
+        "parameters": [
+          { "name": "station_id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Public volunteer station id, URL-encoded as one path segment." },
+          { "name": "X-AIScast-Timestamp", "in": "header", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "Unix milliseconds within five minutes of the server clock and later than the last recorded timestamp for the key. Validation failures also consume a timestamp. Sign retries with a fresh timestamp." }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "required": ["name"], "additionalProperties": false,
+                "properties": { "name": { "type": "string", "description": "A name of 1–40 characters after whitespace normalization, or an empty string to clear." } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The station's effective public name.",
+            "content": { "application/json": { "schema": {
+              "type": "object", "required": ["station_id", "name"],
+              "properties": {
+                "station_id": { "type": "string" },
+                "name": { "type": "string" },
+                "name_from": { "type": "string", "enum": ["staff", "operator", "vessel"] }
+              }
+            } } }
+          },
+          "400": { "description": "Invalid request body or name." },
+          "401": { "description": "Invalid or expired signature." },
+          "404": { "description": "Unknown volunteer station." },
+          "405": { "description": "This path accepts PATCH." },
+          "409": { "description": "Name already used, station name locked, or timestamp already used or superseded." },
+          "429": { "description": "Rename rate limit exceeded." },
+          "500": { "description": "The write could not be saved." },
+          "503": { "description": "Renaming disabled, station list loading, or station name store unavailable." }
         }
       }
     },
@@ -706,6 +751,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "An aiscast claim token (`ak1....`), created by `POST /v1/keys` or issued by the operator. Besides `Authorization: Bearer`, the token is accepted as an HTTP Basic password (`anything:<token>`, which is what AIS-catcher's USERPWD sends) or as `?key=<token>` on the URL. A token that is present but invalid, expired, revoked, used outside its `cidr`, or lacking the role for the action is refused; it never degrades to anonymous access."
+      },
+      "stationRenameSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "AIScast-Station-Name followed by an unpadded base64url Ed25519 signature. Sign five UTF-8 lines joined with LF, with no trailing LF: aiscast-station-name-v1, PATCH, decoded station id, the exact X-AIScast-Timestamp header, and the lowercase hex SHA-256 of the request body."
       }
     },
     "parameters": {
@@ -909,8 +960,8 @@
           "vessels_24h": { "type": "integer", "description": "Distinct MMSIs whose positions the station heard in the last 24 hours, its own vessel left out. Up to about 7 minutes behind." },
           "vessels_exclusive_24h": { "type": "integer", "description": "Of `vessels_24h`, the vessels no other station heard. A vessel counts whether this station delivered a message first or as a duplicate, and an aggregator's late copy of a report another station already delivered does not count as hearing it." },
           "uptime_7d": { "type": ["number", "null"], "description": "Share of hours with a position reception, from 0 to 1, over the last 7 days or since the station's first hour if later. The current hour counts once it has one. Null without ClickHouse, until the series' hourly totals have the station, while the totals are over 3 hours old, and while ClickHouse has not answered for 10 minutes." },
-          "name": { "type": "string", "description": "What to call the station: the name its operator chose when minting its token, else the name of the boat it is on. Absent when it has neither, or when moderation has locked it." },
-          "name_from": { "type": "string", "enum": ["operator", "vessel"], "description": "Where `name` came from." },
+          "name": { "type": "string", "description": "The staff-applied name, the name its operator chose, or the name of the boat it is on, in that order. Absent when none is set or when moderation has locked it." },
+          "name_from": { "type": "string", "enum": ["staff", "operator", "vessel"], "description": "Where `name` came from." },
           "mmsi": { "type": "integer", "description": "The station's own vessel, from the `!AIVDO` sentences it sends." },
           "near": { "type": "string", "description": "The town or region nearest the traffic the station hears, such as `Santa Monica, CA` or `Munster, Ireland`. Volunteer stations only. Place names from GeoNames, CC BY 4.0." },
           "positions": { "type": "integer", "description": "Position messages the station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },

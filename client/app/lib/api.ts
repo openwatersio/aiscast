@@ -153,7 +153,7 @@ export interface Station {
   last_age_s: number;
   bbox?: [number, number, number, number];
   name?: string;
-  name_from?: "operator" | "vessel";
+  name_from?: "staff" | "operator" | "vessel";
   mmsi?: number; // the station's own vessel
   near?: string; // the town or region nearest the traffic it hears
   uptime_7d?: number | null; // share of the last 7 days' hours it sent in, 0 to 1; null while unknown
