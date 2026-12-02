@@ -282,7 +282,7 @@ type stationRow struct {
 	Types     map[string][2]int `json:"types,omitempty"`      // the station's own page only: 24 h vessels by ITU ship type or kind, as [vessels, unique]
 
 	Name     string `json:"name,omitempty"`      // see stationNames.decorate for the order names are chosen in
-	NameFrom string `json:"name_from,omitempty"` // "operator" or "vessel"
+	NameFrom string `json:"name_from,omitempty"` // "staff", "operator", or "vessel"
 	MMSI     uint32 `json:"mmsi,omitempty"`      // the station's own vessel, from its !AIVDO
 	Near     string `json:"near,omitempty"`      // coverage label: the town or region nearest the traffic it hears
 }

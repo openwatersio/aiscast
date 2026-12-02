@@ -399,6 +399,9 @@ func (p *Pipeline) mintPersonal(ip string, req mintRequest) (token string, c Cla
 	if derr != nil || len(pk) != ed25519.PublicKeySize {
 		return "", Claims{}, "", &mintError{http.StatusBadRequest, "pubkey must be a base64url ed25519 public key"}
 	}
+	if p.renameAuth.key.Equal(ed25519.PublicKey(pk)) {
+		return "", Claims{}, "", &mintError{http.StatusForbidden, "this key is reserved for staff station names"}
+	}
 	now := time.Now()
 	if cerr := p.names.checkMint(req, now); cerr != nil {
 		return "", Claims{}, "", &mintError{http.StatusForbidden, cerr.Error()}
