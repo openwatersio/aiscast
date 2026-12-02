@@ -79,6 +79,8 @@ GRAFANA_URL=https://<stack>.grafana.net GRAFANA_TOKEN=<token> ALERT_EMAIL=<addre
 
 `grep -v '^namespace:' server/deploy/grafana/rules.yaml | promtool check rules` checks the rules locally.
 
+See [subscription demand](grafana/subscriptions.md) for the private Grafana dashboard and its loopback-only Loki data source.
+
 ## Access logs
 
 Two logs record every request, and the request id joins them.

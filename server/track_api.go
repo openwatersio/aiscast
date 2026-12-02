@@ -322,6 +322,7 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 	for _, src := range pointSources(s.points) {
 		noteAttribution(attribution, src)
 	}
+	p.noteVesselSubscription(r, cl)
 	setContentLocation(w, location)
 	if format == "gpx" {
 		w.Header().Set("Content-Type", "application/gpx+xml")

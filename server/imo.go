@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -158,6 +159,12 @@ func soleVessel(recs []record, now time.Time) (record, bool) {
 // followIMOs adds the vessels reporting imos to s, and keeps the IMOs so the stream can follow a vessel that
 // first reports one after the subscription is made.
 func (p *Pipeline) followIMOs(s *v1Sub, imos []uint32) error {
+	if p.subscriptions != nil {
+		s.requested = subscriptionFilters{boxes: s.boxes, mmsis: s.mmsi, imos: imos, worldwide: s.everything}
+		if len(imos) > 0 {
+			s.mmsi = maps.Clone(s.mmsi)
+		}
+	}
 	if len(imos) == 0 {
 		return nil
 	}

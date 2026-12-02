@@ -98,6 +98,26 @@ type v0Sub struct {
 
 type bbox [4]float64 // minLat, minLon, maxLat, maxLon
 
+func parseBBoxQuery(text string) (bbox, bool) {
+	var box bbox
+	parts := strings.SplitN(text, ",", 5)
+	if len(parts) != len(box) {
+		return bbox{}, false
+	}
+	for i, part := range parts {
+		n, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+		if err != nil {
+			return bbox{}, false
+		}
+		box[i] = n
+	}
+	return box, true
+}
+
+func (b bbox) valid() bool {
+	return b[0] >= -90 && b[2] <= 90 && b[1] >= -180 && b[3] <= 180 && b[0] <= b[2] && b[1] <= b[3]
+}
+
 func (b bbox) contains(lat, lon float64) bool {
 	return lat >= b[0] && lat <= b[2] && lon >= b[1] && lon <= b[3]
 }
@@ -241,17 +261,27 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 	confirm, _ := json.Marshal(map[string]any{"MessageType": "SubscriptionConfirmation",
 		"Message": map[string]bool{"CompressionEnabled": strings.Contains(w.Header().Get("Sec-WebSocket-Extensions"), "permessage-deflate")}})
 
+	telemetry := p.newSubscriptionSession(r, "v0-ws")
+	defer telemetry.close()
 	var filter atomic.Pointer[v0Filter]
-	var pace pacer
-	var release func()
-	var owner *Claims   // set with release, on the first subscription, before the resend reader starts
+	var pace atomic.Pointer[pacer]
+	var slotMu sync.Mutex
+	var closed bool
+	var relSub, relAddr, untrack func()
+	var owner *Claims
 	var sub *subscriber // registered on the first subscription, before it is confirmed
 	defer func() {
+		slotMu.Lock()
+		defer slotMu.Unlock()
+		closed = true
 		if sub != nil {
+			p.noteSlow(sub, "v0", owner, r)
 			p.unsubscribe(sub)
 		}
-		if release != nil {
-			release()
+		if owner != nil {
+			relSub()
+			relAddr()
+			untrack()
 		}
 	}()
 	ip := clientIP(r)
@@ -267,29 +297,47 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		f, cl, msg := p.parseV0Sub(data, ip)
+		slotMu.Lock()
+		if closed {
+			slotMu.Unlock()
+			return false
+		}
 		if msg == "" {
 			noteClaims(r, cl)
-		}
-		if msg == "" && release == nil {
-			var err error
-			if release, err = acquireStream(cl, ip); err != nil {
-				msg = "concurrent connections per user exceeded" // aisstream's wording
-			} else {
-				untrack, rel := p.streams.open("v0", cl), release
-				release = func() { rel(); untrack() }
-				owner = cl
+			switch {
+			case owner == nil:
+				rSub, rAddr, err := acquireStreamSlots(cl, ip)
+				if err == nil {
+					relSub, relAddr, untrack = rSub, rAddr, p.streams.open("v0", cl)
+				} else {
+					msg = "concurrent connections per user exceeded" // aisstream's wording
+				}
+			case owner.Sub != cl.Sub:
+				if rel, ok := conns.acquire(cl.Sub, cl.Conns); ok {
+					relSub()
+					untrack()
+					relSub, untrack = rel, p.streams.open("v0", cl)
+				} else {
+					msg = "concurrent connections per user exceeded"
+				}
 			}
-			pace.n = cl.Rate
 		}
 		if msg != "" {
+			slotMu.Unlock()
 			wsWriteJSON(ctx, c, map[string]string{"error": msg})
 			c.Close(websocket.StatusPolicyViolation, msg)
 			return false
 		}
+		if owner == nil || owner.Sub != cl.Sub || owner.Rate != cl.Rate {
+			pace.Store(&pacer{n: cl.Rate})
+		}
+		owner = cl
 		filter.Store(f) // resend replaces the subscription
 		if sub == nil {
 			sub = p.subscribe() // before the confirmation, so nothing after it is missed
 		}
+		telemetry.subscribe(cl, subscriptionFilters{boxes: f.boxes, mmsis: f.mmsi})
+		slotMu.Unlock()
 		return wsWrite(ctx, c, confirm) == nil // aisstream confirms every accepted subscription, whatever its type filter
 	}
 	if !readSub(3 * time.Second) { // aisstream's subscribe deadline
@@ -301,7 +349,6 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	defer func() { p.noteSlow(sub, "v0", owner, r) }() // owner read at exit, not when deferred
 	for {
 		select {
 		case <-ctx.Done():
@@ -315,7 +362,7 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 			if !filter.Load().match(ev) {
 				continue
 			}
-			if !pace.allow(time.Now()) {
+			if !pace.Load().allow(time.Now()) {
 				p.stats.thinned.Add(1)
 				continue
 			}
@@ -331,9 +378,32 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 // ---- /v1/stream: one socket, both directions. Peers, feeders, and chart clients all speak this. ----
 // ponytail: minimal envelope of our own; revisit against NIP-01 before any second implementation exists.
 
+type v1Boxes []bbox
+
+func (boxes *v1Boxes) UnmarshalJSON(data []byte) error {
+	var raw [][]*float64
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	out := make(v1Boxes, len(raw))
+	for i, parts := range raw {
+		if len(parts) != len(bbox{}) {
+			return errors.New("bbox needs four coordinates")
+		}
+		for j, v := range parts {
+			if v == nil {
+				return errors.New("bbox coordinates must be numbers")
+			}
+			out[i][j] = *v
+		}
+	}
+	*boxes = out
+	return nil
+}
+
 type v1Frame struct {
 	Type     string   `json:"type"`               // "subscribe" | "unsubscribe" | "publish" | "register"
-	BBox     []bbox   `json:"bbox,omitempty"`     // subscribe: [minLat,minLon,maxLat,maxLon]...; empty = everything
+	BBox     v1Boxes  `json:"bbox,omitempty"`     // subscribe: [minLat,minLon,maxLat,maxLon]...; empty = everything
 	MMSI     []uint32 `json:"mmsi,omitempty"`     // subscribe: vessels to follow wherever they are (ORed with bbox)
 	IMO      []uint32 `json:"imo,omitempty"`      // subscribe: vessels to follow by IMO number, for the tiers mayRaw admits
 	NMEA     []string `json:"nmea,omitempty"`     // publish: tagged or bare sentences
@@ -475,6 +545,8 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	}
 	var pace atomic.Pointer[pacer] // pointer, not value: register swaps it from the reader while the writer paces
 	pace.Store(&pacer{n: cl.Rate})
+	telemetry := p.newSubscriptionSession(r, "v1-ws")
+	defer telemetry.close()
 	var subscription atomic.Pointer[v1Sub] // nil = not subscribed
 	// Register with the fan-out before frames are read: an event broadcast between a snapshot replay
 	// and a later registration would be in neither.
@@ -498,7 +570,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				everything := len(b) == 0 && len(f.MMSI) == 0 && len(f.IMO) == 0
 				denied := (everything && cl.Area != 0) || (len(b) > 0 && !cl.allowsArea(b))
 				for _, x := range b {
-					if !cl.allowsBox(x) {
+					if !x.valid() || !cl.allowsBox(x) {
 						denied = true
 					}
 				}
@@ -543,6 +615,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				subscription.Store(s)
+				telemetry.subscribe(cl, s.requested)
 				if f.Snapshot { // replay after storing the live sub: a duplicate is possible, a gap is not
 					for _, ev := range p.snapshotEvents(s) { // unpaced; bounded by the area claim like /v1/vessels
 						if wsWrite(ctx, c, ev.renderV1JSON()) != nil {
@@ -552,6 +625,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 			case "unsubscribe":
 				subscription.Store(nil)
+				telemetry.unsubscribe()
 			case "publish":
 				if !canPublish {
 					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": "publish requires a token"})
@@ -608,6 +682,9 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				slotMu.Unlock()
 				cl, canPublish = ncl, ncl.may("publish")
 				pace.Store(&pacer{n: cl.Rate})
+				if active := subscription.Load(); active != nil {
+					telemetry.subscribe(cl, active.requested)
+				}
 				key := map[string]any{"type": "key", "token": tok, "claims": nc}
 				if f.Sig != "" { // verified, as on /v1/keys
 					key["signed"] = true
@@ -656,6 +733,7 @@ func init() { log.SetFlags(log.LstdFlags | log.Lmicroseconds) }
 
 // v1Sub is one socket's subscription: everything, a set of boxes, a set of MMSIs, or boxes OR MMSIs.
 type v1Sub struct {
+	requested  subscriptionFilters
 	everything bool
 	boxes      []bbox
 	mmsi       map[uint32]bool
@@ -761,14 +839,14 @@ func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Su
 	bad := func(msg string) (*v1Sub, int, string) { return nil, http.StatusBadRequest, msg }
 	s := &v1Sub{}
 	for _, q := range vals["bbox"] {
-		var v [4]float64
-		if n, _ := fmt.Sscanf(q, "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]); n != 4 {
+		v, ok := parseBBoxQuery(q)
+		if !ok {
 			return bad("bbox=minLat,minLon,maxLat,maxLon")
 		}
 		// Corners are normalised, as /v0 normalises them: an inverted box has negative area and would
 		// otherwise subtract from the total the area claim is checked against.
 		b := bbox{min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])}
-		if b[0] < -90 || b[2] > 90 || b[1] < -180 || b[3] > 180 {
+		if !b.valid() {
 			return bad("bbox out of range")
 		}
 		if !cl.allowsBox(b) {
@@ -846,6 +924,9 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { relSub(); relAddr() }()
 	defer p.streams.open("sse", cl)()
+	telemetry := p.newSubscriptionSession(r, "v1-sse")
+	defer telemetry.close()
+	telemetry.subscribe(cl, s.requested)
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")

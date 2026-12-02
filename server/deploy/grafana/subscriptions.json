@@ -1,0 +1,824 @@
+{
+  "uid": "aiscast-subscriptions",
+  "title": "AISCast subscription demand",
+  "tags": [
+    "aiscast"
+  ],
+  "timezone": "utc",
+  "editable": true,
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {
+    "hidden": true
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "window",
+        "label": "Lookback",
+        "type": "custom",
+        "query": "1d : 1440,7d : 10080,30d : 43200",
+        "current": {
+          "text": "7d",
+          "value": "10080"
+        },
+        "includeAll": false
+      },
+      {
+        "name": "customer",
+        "label": "Customer ID",
+        "type": "textbox",
+        "description": "Enter a customer ID or a regular expression. .* selects all.",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
+      },
+      {
+        "name": "subject",
+        "label": "Token subject",
+        "type": "textbox",
+        "description": "Enter an authenticated subject or a regular expression. .* selects all.",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
+      },
+      {
+        "name": "segment",
+        "label": "Segment",
+        "type": "custom",
+        "query": "paid,trial,free,contributor,internal,unclassified",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "plan",
+        "label": "Plan",
+        "type": "custom",
+        "query": "fleet,region,world,negotiated,none",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "protocol",
+        "label": "Protocol",
+        "type": "custom",
+        "query": "v0-ws,v1-ws,v1-sse,rest",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "includeAll": true,
+        "allValue": ".*"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Active accounts",
+      "description": "Distinct customer IDs with accepted activity in this window.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "count(sum by (customer) (count_over_time({job=\"aiscast-subscriptions\", kind=\"activity\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, action | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` | action=~\"subscribe|replace\" [${window:raw}m]))) or vector(0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Streams started",
+      "description": "First authenticated subscription per session.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "sum(count_over_time({job=\"aiscast-subscriptions\", kind=\"activity\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, session_start | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` | session_start=\"true\" [${window:raw}m])) or vector(0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "REST requests",
+      "description": "Accepted vessel data requests.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "sum(count_over_time({job=\"aiscast-subscriptions\", kind=\"activity\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, action | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` | protocol=\"rest\" | action=\"subscribe\" [${window:raw}m])) or vector(0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Collection coverage",
+      "description": "Share of minutes with a heartbeat stored in Loki. Check aiscast_subscription_dropped_total for missing activity even at full heartbeat coverage.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "sum(count_over_time({job=\"aiscast-subscriptions\", kind=\"heartbeat\"}[${window:raw}m])) / ${window:raw} or vector(0)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Latest activity",
+      "description": "Most recent accepted subscription, replacement, or REST request by subject, with event-time segment and plan.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, max_over_time({job=\"aiscast-subscriptions\", kind=\"activity\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, action, unix_ms | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` | action=~\"subscribe|replace\" | unwrap unix_ms | __error__=\"\" [${window:raw}m]) by (customer, customer_name, sub, segment, plan))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsIso"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Last activity"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Last activity",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Streams by customer and protocol",
+      "description": "First authenticated subscription on each stream.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, sum by (customer, customer_name, protocol) (count_over_time({job=\"aiscast-subscriptions\", kind=\"activity\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, session_start | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` | session_start=\"true\" [${window:raw}m])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Streams"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Streams",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Completed stream duration",
+      "description": "Time from first authenticated subscription until disconnect, attributed to the window in which the stream ended.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, sum by (customer, customer_name, protocol) (sum_over_time({job=\"aiscast-subscriptions\", kind=\"activity\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, action, duration_ms | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` | action=\"disconnect\" | unwrap duration_ms | __error__=\"\" [${window:raw}m])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Duration"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Duration",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Accepted activity by protocol",
+      "description": "Counts accepted REST requests, stream subscriptions, and replacements.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, sum by (customer, customer_name, protocol) (count_over_time({job=\"aiscast-subscriptions\", kind=\"activity\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, action | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` | action=~\"subscribe|replace\" [${window:raw}m])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Requests"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Most requested MMSIs",
+      "description": "Distinct MMSIs ranked by accepted requests carrying them.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, sum by (target) (count_over_time({job=\"aiscast-subscriptions\", kind=\"mmsi\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, target | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` [${window:raw}m])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Requests"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Most requested IMOs",
+      "description": "Distinct IMOs ranked by accepted requests carrying them.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, sum by (target) (count_over_time({job=\"aiscast-subscriptions\", kind=\"imo\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, target | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` [${window:raw}m])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Requests"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Requested bounding boxes",
+      "description": "Distinct boxes rounded to 0.1°. The target is south, west, north, east.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, sum by (target) (count_over_time({job=\"aiscast-subscriptions\", kind=\"bbox\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, target | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` [${window:raw}m])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Requests"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Geographic clusters",
+      "description": "Requests per 5° cell, identified by its southwest corner. Boxes wider than 30° on either axis are grouped as wide area. Unfiltered stream or vessel list requests are worldwide.",
+      "datasource": {
+        "type": "loki",
+        "uid": "aiscast-subscriptions"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "aiscast-subscriptions"
+          },
+          "queryType": "instant",
+          "editorMode": "code",
+          "expr": "topk(100, sum by (target) (count_over_time({job=\"aiscast-subscriptions\", kind=\"cluster\", segment=~\"${segment:regex}\", plan=~\"${plan:regex}\", protocol=~\"${protocol:regex}\"} | json customer, customer_name, sub, target | __error__=\"\" | customer=~`${customer:raw}` | sub=~`${subject:raw}` [${window:raw}m])))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "customer": "Customer ID",
+              "customer_name": "Customer",
+              "sub": "Subject",
+              "segment": "Segment",
+              "plan": "Plan",
+              "protocol": "Protocol",
+              "target": "Target",
+              "Value": "Requests"
+            }
+          }
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Requests",
+            "desc": true
+          }
+        ]
+      }
+    }
+  ]
+}

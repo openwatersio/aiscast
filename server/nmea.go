@@ -36,8 +36,8 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	}
 	var boxes []bbox
 	for _, q := range r.URL.Query()["bbox"] {
-		var b bbox
-		if n, _ := fmt.Sscanf(q, "%f,%f,%f,%f", &b[0], &b[1], &b[2], &b[3]); n != 4 || !cl.allowsBox(b) {
+		b, ok := parseBBoxQuery(q)
+		if !ok || !b.valid() || !cl.allowsBox(b) {
 			http.Error(w, "bbox=minLat,minLon,maxLat,maxLon (inside your token's bbox)", http.StatusBadRequest)
 			return
 		}

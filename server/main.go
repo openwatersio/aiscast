@@ -47,6 +47,7 @@ func main() {
 	p := newPipeline(arch)
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
 	go p.access.sweepLoop()
+	p.subscriptions = startSubscriptionTelemetry(os.Getenv("SUBSCRIPTION_CUSTOMERS_FILE"))
 
 	// The record restores the vessel cache, so a restart resumes the map the last process left. A record
 	// that will not open costs the restored map and the lookups it serves, never live ingest or the stream:
@@ -242,6 +243,17 @@ func main() {
 		}
 		if err := p.drainClickHouse(); err != nil {
 			log.Printf("clickhouse: %v", err)
+		}
+		if s := p.subscriptions; s != nil {
+			if !s.stop(2 * time.Second) {
+				log.Printf("subscription telemetry: shutdown drain timed out with %d queued events and %d unconfirmed disconnects", len(s.queue), s.pendingFinal.Load())
+			}
+			if failed := s.failedFinal.Load(); failed > 0 {
+				log.Printf("subscription telemetry: Loki did not accept %d shutdown disconnects", failed)
+			}
+			if dropped := s.dropped.Load(); dropped > 0 {
+				log.Printf("subscription telemetry: %d events dropped since startup", dropped)
+			}
 		}
 		os.Exit(0)
 	}()

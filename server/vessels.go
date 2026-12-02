@@ -554,7 +554,7 @@ func (p *Pipeline) serveVessels(w http.ResponseWriter, r *http.Request) {
 	}
 	vals := r.URL.Query()
 	if vals.Has("q") {
-		p.serveVesselSearch(w, vals, cl)
+		p.serveVesselSearch(w, r, vals, cl)
 		return
 	}
 	s, status, msg := p.parseSub(vals, cl, true)
@@ -625,6 +625,7 @@ func (p *Pipeline) serveVessels(w http.ResponseWriter, r *http.Request) {
 		p.vmu.RUnlock()
 		truncated = truncated || more
 	}
+	p.noteRESTSubscription(r, cl, s.requested)
 	w.Header().Set("Content-Type", "application/geo+json")
 	w.Write(append(featureCollection(features, attribution, truncated), '\n'))
 }
@@ -703,7 +704,7 @@ func init() {
 // and max_age narrow it, and around=lat,lon orders it nearest first. For the tiers mayRaw admits, q of
 // "IMO 9241061" finds the vessels reporting that IMO, and a bare seven-digit q finds them ahead of its MMSI
 // prefix matches.
-func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl *Claims) {
+func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, r *http.Request, vals url.Values, cl *Claims) {
 	for k := range vals {
 		if !searchParams[k] {
 			http.Error(w, "unknown parameter "+k, http.StatusBadRequest)
@@ -838,6 +839,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		features = append(features, f)
 		noteAttribution(attribution, h.source)
 	}
+	p.noteSearchSubscription(r, cl, s.requested, text, imo)
 	w.Header().Set("Content-Type", "application/geo+json")
 	w.Write(append(featureCollection(features, attribution, truncated), '\n'))
 }
@@ -934,6 +936,7 @@ func (p *Pipeline) serveVessel(w http.ResponseWriter, r *http.Request) {
 		out.Properties.Near = nearLabel(f.Geometry.Coordinates[1], f.Geometry.Coordinates[0])
 	}
 	noteAttribution(out.Attribution, cur.Source)
+	p.noteVesselSubscription(r, cl)
 	setContentLocation(w, location)
 	w.Header().Set("Content-Type", "application/geo+json")
 	json.NewEncoder(w).Encode(out)
