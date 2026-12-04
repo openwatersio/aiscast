@@ -81,22 +81,6 @@ groups:
           summary: '{{ $value | humanize1024 }}B of memory available on {{ $labels.host }}'
           description: The OOM killer is next. Stop any replay, then restart whichever of aiscast or ClickHouse has grown.
 
-      # MQTT sockets only publish, so they carry no fan-out cost.
-      - alert: AiscastStreamsHigh
-        expr: sum(aiscast_streams{protocol!="mqtt"}) > 600
-        for: 10m
-        labels: {severity: warning}
-        annotations:
-          summary: '{{ $value }} open streams'
-          description: Approaching the fan-out CPU ceiling for this box.
-      - alert: AiscastStreamsCritical
-        expr: sum(aiscast_streams{protocol!="mqtt"}) > 900
-        for: 10m
-        labels: {severity: critical}
-        annotations:
-          summary: '{{ $value }} open streams'
-          description: At the fan-out CPU ceiling for this box.
-
       - alert: VesselsLatencyHigh
         expr: histogram_quantile(0.99, sum by (le) (rate(aiscast_http_request_duration_seconds_bucket{route="/v1/vessels"}[5m]))) > 0.1
         for: 10m

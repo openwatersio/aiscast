@@ -1,0 +1,16 @@
+#!/bin/sh
+# Run read-only AIS history queries from stdin. sudoers fixes this command to the clickhouse Unix user, and the
+# ClickHouse profile fixes its database grants and resource limits; accepting no arguments keeps both identities
+# out of the caller's control.
+set -eu
+if [ "$#" -ne 0 ]; then
+	echo 'usage: aiscast-clickhouse-read < query.sql' >&2
+	exit 2
+fi
+exec /usr/bin/clickhouse-client \
+	--host 127.0.0.1 \
+	--port 9000 \
+	--user ops_readonly \
+	--database aiscast \
+	--multiquery \
+	--receive_timeout 1800
