@@ -37,6 +37,9 @@ func main() {
 		case "rebuild-positions-1m":
 			runRebuildPositions1m(os.Args[2:])
 			return
+		case "source-overlap":
+			runSourceOverlap(os.Args[2:])
+			return
 		case "sweep":
 			runSweep()
 			return
