@@ -71,7 +71,9 @@ The push URL and token live in `/etc/alloy.env` (0600, root), which a systemd dr
 1. In the stack's Prometheus details, copy the remote write URL and the numeric user. The remote write URL ends in `/api/prom/push`; the query URL beside it ends in `/api/prom` and answers pushes with 404. Create an access policy token with the `metrics:write` scope.
 2. Fill in `/etc/alloy.env` on the box, then rerun the deploy or run `systemctl enable --now alloy`.
 
-The alert rules are [`grafana/rules.yaml`](grafana/rules.yaml), in Prometheus rule format, and the dashboard is [`grafana/capacity.json`](grafana/capacity.json). [`grafana/push.sh`](grafana/push.sh) applies both. It imports the rules as Grafana-managed rules in the `aiscast` folder, routes them to an `aiscast email` contact point, deletes rules that left the file, and uploads the dashboard. Rerun it after changing either file. Grafana Cloud emails only members of its organization, so `ALERT_EMAIL` must belong to one. It needs `curl`, `jq`, `mimirtool`, and a service account token with the Admin role:
+The alert rules are [`grafana/rules.yaml`](grafana/rules.yaml), in Prometheus rule format, and the dashboard is [`grafana/capacity.json`](grafana/capacity.json). [`grafana/push.sh`](grafana/push.sh) applies both. It imports the rules as Grafana-managed rules in the `aiscast` folder, routes them to an `aiscast email` contact point, deletes rules that left the file, and uploads the dashboard. Grafana Cloud emails only members of its organization, so `ALERT_EMAIL` must belong to one.
+
+A push to `main` that changes `server/deploy/grafana/` deploys the rules and dashboard through the `grafana` GitHub environment. That environment holds `GRAFANA_URL`, `GRAFANA_TOKEN`, and `ALERT_EMAIL` as secrets; the token is a Grafana service account token with the Admin role. To run the same deployment locally, install `curl`, `jq`, and `mimirtool`, then run:
 
 ```sh
 GRAFANA_URL=https://<stack>.grafana.net GRAFANA_TOKEN=<token> ALERT_EMAIL=<address> server/deploy/grafana/push.sh
