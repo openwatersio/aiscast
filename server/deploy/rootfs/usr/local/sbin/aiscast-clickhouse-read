@@ -12,5 +12,4 @@ exec /usr/bin/clickhouse-client \
 	--port 9000 \
 	--user ops_readonly \
 	--database aiscast \
-	--multiquery \
-	--receive_timeout 1800
+	--multiquery
