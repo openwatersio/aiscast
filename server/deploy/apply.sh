@@ -41,6 +41,10 @@ fi
 if ! command -v clickhouse-server >/dev/null; then
 	apt-get install -yq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold clickhouse-client clickhouse-server
 fi
+# The ops account gets one exact sudo command below. Validate it before rootfs is copied, so a malformed rule can
+# never replace the working sudoers configuration on the box.
+command -v visudo >/dev/null || apt-get install -yq sudo
+visudo -cf rootfs/etc/sudoers.d/aiscast-clickhouse-read >/dev/null
 
 id aiscast >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin aiscast
 # ops reads the journal for investigating alerts and changes nothing; its keys are in rootfs/etc/ssh/authorized_keys.d/ops.
@@ -54,6 +58,9 @@ if [ -f "$drop" ]; then
 	cp "$drop" "$drop.bak"
 fi
 cp -R rootfs/. /
+chown root:root /etc/sudoers.d/aiscast-clickhouse-read /usr/local/sbin/aiscast-clickhouse-read
+chmod 0440 /etc/sudoers.d/aiscast-clickhouse-read
+chmod 0755 /usr/local/sbin/aiscast-clickhouse-read
 if ! sshd -t; then
 	if [ -f "$drop.bak" ]; then
 		mv "$drop.bak" "$drop"
@@ -119,7 +126,9 @@ systemctl enable aiscast caddy clickhouse-server fail2ban
 # never fails the deploy;
 # --no-block keeps a slow start from holding it up.
 ch_sum=$(cat /etc/clickhouse-server/config.d/aiscast.xml /etc/systemd/system/clickhouse-server.service.d/10-aiscast.conf \
-	/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/config.d/r2.xml /etc/clickhouse-server/r2.env 2>/dev/null | md5sum)
+	/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/users.d/loader.xml \
+	/etc/clickhouse-server/users.d/ops-readonly.xml /etc/clickhouse-server/config.d/r2.xml \
+	/etc/clickhouse-server/r2.env 2>/dev/null | md5sum)
 ch_stamp=/var/lib/aiscast/clickhouse-config.md5
 if [ "$ch_sum" != "$(cat "$ch_stamp" 2>/dev/null)" ]; then
 	if systemctl --no-block restart clickhouse-server; then
