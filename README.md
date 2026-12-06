@@ -10,6 +10,8 @@ The software behind [Open Waters AIS](https://openwaters.io/ais/), a live vessel
 - [Sources and coverage](https://openwaters.io/ais/network) — see active sources, stations, and current delays.
 - [Service status](https://status.openwaters.io) — availability and uptime history.
 
+Anonymous and Personal access are free for non-commercial use. [Get a free personal token](https://openwaters.io/ais/token/) for higher limits. Qualifying receiver contributors can use the service commercially within contributor limits at no cost. For other commercial use, [compare plans and start a trial](https://openwaters.io/ais/pricing/).
+
 ## Contribute data
 
 Run an AIS receiver? [Connect it to Open Waters](https://openwaters.io/ais/contribute/) using AIS-catcher, Signal K, docker-shipfeeder, or another NMEA forwarder. The guide covers setup, checking reception, and contributor access. Read the [contributor agreement](docs/contributor-agreement.md) before sharing data.
