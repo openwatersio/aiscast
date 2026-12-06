@@ -319,7 +319,13 @@ export async function getStation(
 
 export interface Stats {
   time: string;
-  stations: { total: number; active: number; by_source: Record<string, number> };
+  stations: {
+    total: number;
+    active: number;
+    volunteer_total: number;
+    volunteer_active: number;
+    by_source: Record<string, number>;
+  };
   vessels: {
     total: number; // every vessel the network has heard
     active: number; // heard in the last 30 minutes; with_position and by_kind describe these

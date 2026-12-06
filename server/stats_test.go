@@ -34,8 +34,10 @@ func TestStats(t *testing.T) {
 	res, _ := http.Get(srv.URL + "/v1/stats")
 	var out struct {
 		Stations struct {
-			Total, Active int
-			BySource      map[string]int `json:"by_source"`
+			Total, Active   int
+			VolunteerTotal  int            `json:"volunteer_total"`
+			VolunteerActive int            `json:"volunteer_active"`
+			BySource        map[string]int `json:"by_source"`
 		}
 		Vessels struct {
 			Total, Active int
@@ -61,7 +63,7 @@ func TestStats(t *testing.T) {
 		}
 	}
 	json.NewDecoder(res.Body).Decode(&out)
-	if out.Stations.Total != 3 || out.Stations.Active != 3 || out.Stations.BySource["udp"] != 1 || out.Stations.BySource["kystverket"] != 1 {
+	if out.Stations.Total != 3 || out.Stations.Active != 3 || out.Stations.VolunteerTotal != 1 || out.Stations.VolunteerActive != 1 || out.Stations.BySource["udp"] != 1 || out.Stations.BySource["kystverket"] != 1 {
 		t.Errorf("stations: %+v", out.Stations)
 	}
 	if out.Vessels.Active != 2 || out.Vessels.Last24h != nil { // without a record, total is the cache and there are no windows

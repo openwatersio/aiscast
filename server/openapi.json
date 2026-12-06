@@ -1015,6 +1015,8 @@
             "properties": {
               "total": { "type": "integer", "description": "Stations heard in the last 30 days; only those heard since the server started in the first minute after a start, or while the history is unavailable." },
               "active": { "type": "integer", "description": "Stations heard in the last 5 minutes." },
+              "volunteer_total": { "type": "integer", "description": "Volunteer receiver stations heard in the last 30 days, excluding government feeds and partner networks." },
+              "volunteer_active": { "type": "integer", "description": "Volunteer receiver stations heard in the last 5 minutes, excluding government feeds and partner networks." },
               "by_source": {
                 "type": "object",
                 "description": "Station counts grouped by source kind: `station` (authenticated contributors), `udp`, `mmsi`, or the upstream name.",
