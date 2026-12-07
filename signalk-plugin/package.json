@@ -55,9 +55,9 @@
   },
   "dependencies": {
     "@canboat/ts-pgns": "^5.0.0",
-    "@signalk/nmea0183-signalk": "^3.22.2",
-    "ggencoder": "^1.0.13",
-    "ws": "^8.23.0"
+    "@signalk/nmea0183-signalk": "^3.22.3",
+    "ggencoder": "^1.0.14",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@signalk/server-api": "^2.38.0",
