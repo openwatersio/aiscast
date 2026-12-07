@@ -1,31 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// workers-og answers at once and renders into the body. This one takes a few milliseconds and
-// counts the renders in progress. It can fail partway, as a render can, or never finish, as one
-// whose request was canceled does not.
-const og = vi.hoisted(() => ({ fail: false, hang: false, active: 0, most: 0 }));
-vi.mock("workers-og", () => ({
-  ImageResponse: class extends Response {
-    constructor() {
-      const hang = og.hang;
-      og.hang = false;
-      og.most = Math.max(og.most, ++og.active);
-      super(
-        new ReadableStream({
-          pull: async (c) => {
-            if (hang) return new Promise(() => {});
-            await new Promise((r) => setTimeout(r, 5));
-            og.active--;
-            if (og.fail) return c.error(new Error("render failed"));
-            c.enqueue(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
-            c.close();
-          },
-        }),
-        { headers: { "content-type": "image/png" } },
-      );
-    }
-  },
-}));
+const og = vi.hoisted(() => ({ fetch: vi.fn<typeof fetch>() }));
+vi.mock("cloudflare:workers", () => ({ env: { OG: og } }));
 import { stationCardPath } from "./ais";
 import { getStation, type Station, type Stats, type VesselProps } from "./api";
 import { coverPhoto, getFleet, vesselCount } from "./fleets.server";
@@ -38,7 +14,6 @@ import {
   fleetCover,
   networkCard,
   networkCardProps,
-  RENDER_WAIT_MS,
   serveCard,
   shareCard,
   stationCard,
@@ -64,10 +39,12 @@ const station = (over: Partial<Station>): Station => ({
   ...over,
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  Object.assign(og, { fail: false, hang: false, active: 0, most: 0 });
+afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => {
+  og.fetch.mockReset().mockImplementation(async () => new Response(
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    { headers: { "Content-Type": "image/png" } },
+  ));
 });
 
 describe("station cards", () => {
@@ -144,30 +121,20 @@ describe("station cards", () => {
     // A dot inside a segment is not one.
     expect(stationCardId("/ais/stations/a..b.png")).toBe("a..b");
   });
-  it("fail when the render fails, rather than answer 200 with a broken image", async () => {
-    og.fail = true;
-    await expect(shareCard({ title: "Harbor Light", stats: [] })).rejects.toThrow("render failed");
+  it("sends card metadata to the shared Worker", async () => {
+    const props = { title: "Harbor Light", stats: [{ value: "12", label: "messages" }] };
+    expect((await shareCard(props)).status).toBe(200);
+    expect(og.fetch).toHaveBeenCalledExactlyOnceWith(
+      "https://og.internal/render",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ ...props, layout: "ais" }) }),
+    );
   });
 
-  it("render one at a time, since overlapping renders can corrupt each other's layout", async () => {
-    const first = shareCard({ title: "a", stats: [] });
-    // Started a moment apart, as requests are, rather than in the same tick.
-    await new Promise((r) => setTimeout(r, 1));
-    const cards = await Promise.all([first, shareCard({ title: "b", stats: [] }), shareCard({ title: "c", stats: [] })]);
-    expect(cards.map((c) => c.status)).toEqual([200, 200, 200]);
-    expect(og.most).toBe(1);
-  });
-
-  it("wait for a render that never finishes only so long", async () => {
-    vi.useFakeTimers();
-    og.hang = true;
-    void shareCard({ title: "canceled", stats: [] });
-    await vi.advanceTimersByTimeAsync(1);
-    const next = shareCard({ title: "next", stats: [] });
-    await vi.advanceTimersByTimeAsync(RENDER_WAIT_MS - 100);
-    expect(og.active).toBe(1); // still waiting its turn
-    await vi.advanceTimersByTimeAsync(200);
-    expect((await next).status).toBe(200);
+  it("answers with a non-cacheable 503 when the renderer fails", async () => {
+    og.fetch.mockResolvedValueOnce(new Response("failure", { status: 500 }));
+    const res = await shareCard({ title: "Harbor Light", stats: [] });
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 });
 
@@ -484,6 +451,14 @@ describe("fleet cards", () => {
     const res = await fleetShareCard("cruise-ships/royal-caribbean", "https://openwaters.io/ais/fleets/x.png");
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBeNull();
+    const [, outgoing] = og.fetch.mock.calls.at(-1)!;
+    const payload = JSON.parse(String(outgoing?.body));
+    expect(payload.background).toBe(cover?.data);
+    expect(payload.credit).toEqual({
+      artist: "flickr.com/photos/navin75",
+      license: "CC BY-SA 4.0",
+      licenseUrl: "creativecommons.org/licenses/by-sa/4.0",
+    });
   });
 
   it("fall back to the cover vessel's photo when the named photo's image does not come", async () => {
