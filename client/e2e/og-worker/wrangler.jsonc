@@ -1,0 +1,9 @@
+{
+  "name": "openwaters-og",
+  "main": "worker.ts",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": false,
+  "env": {
+    "e2e": { "name": "openwaters-og" }
+  }
+}
