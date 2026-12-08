@@ -91,7 +91,12 @@ export default function Network({ loaderData }: Route.ComponentProps) {
               stats={[
                 { label: "Messages/s", value: Math.round(stats.events.per_second).toString() },
                 { label: "Vessels", value: n(stats.vessels.active) },
-                { label: "Stations", value: `${stats.stations.active}/${stats.stations.total}` },
+                {
+                  label: "Stations",
+                  value: `${stats.stations.volunteer_active ?? stats.stations.active}/${
+                    stats.stations.volunteer_total ?? stats.stations.total
+                  }`,
+                },
               ]}
             />
           </div>
