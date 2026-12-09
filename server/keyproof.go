@@ -211,15 +211,13 @@ func newUsedProofs(max int) *usedProofs {
 	return &usedProofs{byMinute: map[int64]map[[32]byte]bool{}, max: max}
 }
 
-// has is whether a proof was already accepted, without recording it.
-func (u *usedProofs) has(sig []byte, ms int64) bool {
-	k := sha256.Sum256(sig)
-	u.Lock()
-	defer u.Unlock()
-	return u.byMinute[ms/60_000][k]
+func (u *usedProofs) use(sig []byte, ms int64, now time.Time) error {
+	return u.useCharged(sig, ms, now, nil)
 }
 
-func (u *usedProofs) use(sig []byte, ms int64, now time.Time) error {
+// useCharged records a proof as used. charge, when set, runs once the proof is known to be new and while it is
+// being recorded; if it refuses, the proof is not recorded and the error is errKeyRate.
+func (u *usedProofs) useCharged(sig []byte, ms int64, now time.Time, charge func() bool) error {
 	k := sha256.Sum256(sig)
 	minute := ms / 60_000
 	u.Lock()
@@ -237,6 +235,9 @@ func (u *usedProofs) use(sig []byte, ms int64, now time.Time) error {
 	}
 	if u.closed || u.n >= u.max {
 		return errKeyBusy
+	}
+	if charge != nil && !charge() {
+		return errKeyRate
 	}
 	if set == nil {
 		set = map[[32]byte]bool{}
@@ -258,7 +259,7 @@ func requestKeyProof(r *http.Request) (string, bool) {
 
 // warnKeyProofHosts says once at startup when key proofs trust the Host header.
 func warnKeyProofHosts() {
-	if personalKid() != "" && len(keyProofHosts) == 0 {
+	if personalEnabled() && len(keyProofHosts) == 0 {
 		log.Printf("PUBLIC_HOSTS unset: key proofs are checked against the request's Host header, so only a proxy that routes this server's names alone keeps a proof made for another server from working here")
 	}
 }
@@ -268,7 +269,7 @@ func warnKeyProofHosts() {
 // mint: it is charged to the address's mint limit, and the key is locked to signed requests, saved before
 // access is granted, so nobody can later mint an unsigned token for it.
 func (p *Pipeline) keyClaims(r *http.Request, proof string) (*Claims, error) {
-	if personalKid() == "" {
+	if !personalEnabled() {
 		return nil, errKeyDisabled
 	}
 	ip := clientIP(r)
@@ -295,14 +296,12 @@ func (p *Pipeline) keyClaims(r *http.Request, proof string) (*Claims, error) {
 	if err := k.check(r.Host, now); err != nil {
 		return nil, err
 	}
-	if keyProofs.has(k.sig, k.ms) { // before the key's limit, so replaying a captured proof spends nothing of the key's
-		return nil, errKeyUsed
-	}
-	if !keyUseLimit.allow(sub) {
-		p.stats.rateLimited.Add(1)
-		return nil, errKeyRate
-	}
-	if err := keyProofs.use(k.sig, k.ms, now); err != nil {
+	// The key's limit is charged only once the proof is known to be new, in the same step that records it, so
+	// replaying a captured proof spends nothing of the key's allowance however many copies arrive at once.
+	if err := keyProofs.useCharged(k.sig, k.ms, now, func() bool { return keyUseLimit.allow(sub) }); err != nil {
+		if err == errKeyRate {
+			p.stats.rateLimited.Add(1)
+		}
 		return nil, err
 	}
 	if p.auth != nil && p.auth.revoked[sub] {

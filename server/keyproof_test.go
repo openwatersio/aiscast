@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -348,14 +349,17 @@ func TestKeyProofLocksKey(t *testing.T) {
 }
 
 func TestKeyProofDisabled(t *testing.T) {
-	freshProofs(t)
-	t.Setenv("PERSONAL_ISSUER_KEY", "")
-	p := testPipeline(t)
 	seed, _ := testSeeds()
-	r := httptest.NewRequest("GET", "http://h/v1/stats", nil)
-	r.Header.Set("Authorization", "Key "+signProof(t, algEd25519, seed, "h", time.Now().UnixMilli()))
-	if _, err := p.socketClaims(r); err != errKeyDisabled {
-		t.Errorf("without personal tokens: %v", err)
+	// unset, and set to keys that mint no personal token
+	for _, v := range []string{"", "p:not-base64!", "p:AAAA", "p"} {
+		freshProofs(t)
+		t.Setenv("PERSONAL_ISSUER_KEY", v)
+		p := testPipeline(t)
+		r := httptest.NewRequest("GET", "http://h/v1/stats", nil)
+		r.Header.Set("Authorization", "Key "+signProof(t, algEd25519, seed, "h", time.Now().UnixMilli()))
+		if _, err := p.socketClaims(r); err != errKeyDisabled {
+			t.Errorf("PERSONAL_ISSUER_KEY=%q: %v", v, err)
+		}
 	}
 }
 
@@ -466,5 +470,31 @@ func TestKeyProofReplaySpendsNothing(t *testing.T) {
 	}
 	if _, err := p.socketClaims(req(signProof(t, algEd25519, seed, "h", now+1), 999)); err != nil {
 		t.Errorf("the key's own next proof after replays: %v", err)
+	}
+}
+
+// TestKeyProofReplayBurst: copies of one proof arriving together spend at most one of the key's allowance.
+func TestKeyProofReplayBurst(t *testing.T) {
+	freshProofs(t)
+	keyUseLimit = newLimiter(2)
+	seed, _ := testSeeds()
+	now := time.Now()
+	captured := signProof(t, algEd25519, seed, "h", now.UnixMilli())
+	k, err := parseKeyProof(captured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := k.sub()
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			keyProofs.useCharged(k.sig, k.ms, now, func() bool { return keyUseLimit.allow(sub) })
+		}()
+	}
+	wg.Wait()
+	if !keyUseLimit.allow(sub) {
+		t.Error("a burst of one proof spent more than one of the key's allowance")
 	}
 }

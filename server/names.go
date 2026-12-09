@@ -366,7 +366,7 @@ func (n *stationNames) checkMint(req mintRequest, now time.Time) error {
 			return errors.New("a name needs a signed request")
 		}
 		if m != nil && m.SignedAt != 0 {
-			return errors.New("this key signs its requests: update the client so it signs this one too")
+			return errSignedKey
 		}
 		return nil
 	}
@@ -389,6 +389,8 @@ func (n *stationNames) checkMint(req mintRequest, now time.Time) error {
 	n.dirty[id] = true
 	return nil
 }
+
+var errSignedKey = errors.New("this key signs its requests: update the client so it signs this one too")
 
 // signed is whether the key behind station id has signed a mint or a key proof, which refuses unsigned mints.
 func (n *stationNames) signed(id string) bool {

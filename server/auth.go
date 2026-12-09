@@ -419,6 +419,13 @@ func personalKid() string {
 	return kid
 }
 
+// personalEnabled is whether PERSONAL_ISSUER_KEY is a key personalIssuer can mint with.
+func personalEnabled() bool {
+	_, seed, ok := strings.Cut(os.Getenv("PERSONAL_ISSUER_KEY"), ":")
+	b, err := base64.RawURLEncoding.DecodeString(seed)
+	return ok && err == nil && len(b) == ed25519.SeedSize
+}
+
 var personalIssuer = func() (string, ed25519.PrivateKey) {
 	kid, seed, ok := strings.Cut(os.Getenv("PERSONAL_ISSUER_KEY"), ":")
 	if !ok {
@@ -494,6 +501,11 @@ func (p *Pipeline) mintPersonal(ip string, req mintRequest) (token string, c Cla
 	token, serr := signToken(priv, c)
 	if serr != nil { // a signing failure is ours, not the client's
 		return "", Claims{}, "", &mintError{http.StatusInternalServerError, serr.Error()}
+	}
+	// A key proof may have locked the key since checkMint looked. Checked again once the token exists, an
+	// unsigned mint either comes before the key's first proof or is refused.
+	if req.Sig == "" && p.names.signed(stationSource(c.Sub)) {
+		return "", Claims{}, "", &mintError{http.StatusForbidden, errSignedKey.Error()}
 	}
 	if req.Sig == "" {
 		p.stats.keysUnsigned.Add(1)

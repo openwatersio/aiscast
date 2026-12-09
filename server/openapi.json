@@ -642,7 +642,7 @@
         "operationId": "receive",
         "tags": ["Contributing"],
         "summary": "HTTP",
-        "description": "Contributing over HTTP with AIS-catcher's `-H` output or your own client:\n\n```\nAIS-catcher -H https://ais.openwaters.io/v1/receive USERPWD x:<token> GZIP on INTERVAL 15\n```\n\nThe body is AIS-catcher's `jsonaiscatcher` envelope or plain newline-separated NMEA, optionally gzipped, up to 1 MB. Needs a token, whose `sub` becomes the station name. 600 posts per minute per station. Feeding data is acceptance of the contributor agreement, linked from every response's `Link: rel=\"terms-of-service\"` header.",
+        "description": "Contributing over HTTP with AIS-catcher's `-H` output or your own client:\n\n```\nAIS-catcher -H https://ais.openwaters.io/v1/receive USERPWD x:<token> GZIP on INTERVAL 15\n```\n\nThe body is AIS-catcher's `jsonaiscatcher` envelope or plain newline-separated NMEA, optionally gzipped, up to 1 MB. Needs a token, whose `sub` becomes the station name, or a key proof (`Authorization: Key ...`), whose key does. 600 posts per minute per station. Feeding data is acceptance of the contributor agreement, linked from every response's `Link: rel=\"terms-of-service\"` header.",
         "security": [{ "token": [] }, { "keyProof": [] }],
         "requestBody": {
           "required": true,
