@@ -276,7 +276,7 @@ func (p *Pipeline) vesselName(mmsi uint32) (name string, known bool, err error) 
 func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 	cl, err := p.requestClaims(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	format := r.URL.Query().Get("format")

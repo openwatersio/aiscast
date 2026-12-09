@@ -42,7 +42,7 @@ type sitemapVessel struct {
 // /v1, and openapi.json leaves it out.
 func (p *Pipeline) serveVesselSitemap(w http.ResponseWriter, r *http.Request) {
 	if _, err := p.requestClaims(r); err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	if p.store == nil {

@@ -549,7 +549,7 @@ const searchLimit = 50
 func (p *Pipeline) serveVessels(w http.ResponseWriter, r *http.Request) {
 	cl, err := p.requestClaims(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	vals := r.URL.Query()
@@ -851,7 +851,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 func (p *Pipeline) serveVessel(w http.ResponseWriter, r *http.Request) {
 	cl, err := p.requestClaims(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	mmsi, location, ok := p.vesselPath(w, r, cl, "")

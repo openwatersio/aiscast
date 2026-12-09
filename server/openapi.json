@@ -29,7 +29,7 @@
         "tags": ["Vessels"],
         "summary": "Find vessels",
         "description": "Vessel positions as a GeoJSON FeatureCollection of `Point` features. Filter to an area, a list of vessels, or both. The same token, area cap, and MMSI cap apply as to a `/v1/stream` subscription: anonymous requests must filter to at most 100 square degrees or 10 MMSIs, and only tokens without an area claim may omit `bbox`, `mmsi`, and `imo`. Feeder and partner tokens may also name vessels by IMO number in `imo`. Properties AIS marks \"not available\" are left out rather than set to a sentinel, so `cog`, `sog`, `heading`, `nav_status`, `name`, and `type` are present only when known.\n\nAn area answers with last known positions: every vessel heard in it in the last 30 minutes, and those last heard up to 7 days ago whose last report was stationary, meaning moored, at anchor, aground, under 1 knot, or an aid to navigation or base station. Gear ages out like a vessel. A vessel is usually still where it stopped when its receiver goes offline or it switches AIS off at its berth, while one last heard under way has moved on. `max_age` changes the 7 days and `max_age_moving` the 30 minutes for moving vessels. Past 30 minutes the answer takes at most 500 vessels, newest first, and sets `truncated` when there were more. A vessel named in `mmsi` or `imo` answers with its last known position however long ago it was heard, moving or not, unless `max_age` or `max_age_moving` is given. The vector tiles answer by the same rules. Every feature carries `seen`, so an old position reads as where the vessel was.\n\n`q` searches instead: vessels whose name starts with it, or whose MMSI does when it is digits, most recently heard first, at most 50. For feeder and partner tokens, `q` of `IMO 9241061` or `IMO9241061` finds the vessels reporting that IMO number, and a bare seven-digit `q` finds them ahead of its MMSI prefix matches. Each result carries `near`, the town or region nearest its position. `around` orders a search nearest first. `bbox`, `mmsi`, `imo`, and `max_age` narrow a search, and it needs none of them. `kind`, `class`, `type`, `min_sog`, and `max_age_moving` filter an area, a list, or a search, as they filter the vector tiles. A search refuses parameters it does not know, so a filter added later never changes an earlier answer.",
-        "security": [{}, { "token": [] }],
+        "security": [{}, { "token": [] }, { "keyProof": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/bbox" },
           { "$ref": "#/components/parameters/mmsi" },
@@ -115,7 +115,7 @@
         "tags": ["Vessels"],
         "summary": "Vessel details",
         "description": "One vessel's last known state as a GeoJSON Feature, however long ago it was heard: position, course, speed, status, and the particulars from its static data. `geometry` is `null` for a vessel whose position was never heard. `first_seen` is the earliest report of the vessel the network holds, from live traffic or its archive. `attribution` carries the credit line for the source of its last message. `properties.particulars` holds the vessel's particulars as registered, merged from the enrichment sources into one vocabulary, with `properties.provenance` naming each field's source and `properties.sources` carrying each source's credit, license, and its page for this vessel.\n\nBy IMO number, the answer is the vessel the IMO names, with a `Content-Location` header giving its `/v1/vessels/{mmsi}`. One IMO can be reported by several MMSIs: a ship that changes flag keeps its IMO under a new MMSI, and some vessels send placeholder numbers. The IMO names a vessel when only one MMSI reports it, or only one of them was heard in the last 30 days. Otherwise the answer is a `300` listing the candidates.",
-        "security": [{}, { "token": [] }],
+        "security": [{}, { "token": [] }, { "keyProof": [] }],
         "parameters": [
           {
             "name": "mmsi",
@@ -177,7 +177,7 @@
         "tags": ["Vessels"],
         "summary": "Vessel track",
         "description": "The positions the network heard from one vessel, as a GeoJSON Feature or a GPX 1.1 track. A request covers up to 366 days. Positions implying an impossible speed for the vessel (a report whose timestamp disagrees with its fix, a broken GPS) are left out of the track; the live stream and archive keep them. The geometry is a `LineString` for two or more positions, a `Point` for one, and `null` for none. Properties hold the range covered and arrays aligned with the coordinates: `times`, `sog`, `cog`, `heading`, and `nav_status`, with `null` where AIS marks a value not available. `heading` is as the station sent it, fishing gear included. Without `interval` the track is simplified by shape: the positions that hold its path, at least 15 m off the line through those kept, with `breaks` naming the positions that start a stretch after the vessel went unheard, and a GPX file has a segment per stretch. With `interval`, when more positions match than the limit, the newest are returned and `truncated` is true; page back by moving `to`. `from` and `to` in the answer say what was covered. `attribution` carries the credit line for each source kind in the track, and a GPX file carries them in its metadata description.\n\nBy IMO number, the track is that of the one vessel the IMO names, as on `/v1/vessels/{mmsi}`, with a `Content-Location` header giving its `/v1/vessels/{mmsi}/track`. A ship's track under an earlier MMSI is not joined to it.",
-        "security": [{}, { "token": [] }],
+        "security": [{}, { "token": [] }, { "keyProof": [] }],
         "parameters": [
           { "name": "mmsi", "in": "path", "required": true, "description": "The vessel's MMSI as nine digits, keeping the leading zeros of a coast station's (`002573104`), or for feeder and partner tokens its IMO number as seven digits (`9241061`). Seven digits are always read as an IMO number. `IMO` before the number, in any case, also names an IMO.", "schema": { "type": "string", "pattern": "^([0-9]+|[Ii][Mm][Oo][0-9]{1,7})$" }, "example": "368168720" },
           { "name": "from", "in": "query", "required": false, "description": "Start, RFC 3339. Defaults to 24 hours before `to`. At most 366 days before `to`.", "schema": { "type": "string", "format": "date-time" } },
@@ -249,7 +249,7 @@
         "tags": ["Vessels"],
         "summary": "Vessel map tiles",
         "description": "Live vessel positions as vector tiles, for MapLibre GL JS, OpenLayers, or any map that reads TileJSON. Point a vector source at this URL. It supplies the tile URLs, the zoom range, and the attribution. Filters and `key` added to this URL are passed on to every tile.\n\nA tile shows the same vessels as `/v1/vessels` for an area: every vessel heard in the last 30 minutes, and vessels that were stationary when last heard up to 7 days ago. In crowded areas at low zoom, a tile keeps one vessel in each few pixels.\n\nTiles are snapshots, rebuilt at most every 10 seconds. Reload them on a timer to keep the map current:\n\n```js\nmap.on(\"load\", () => {\n  map.addSource(\"vessels\", {\n    type: \"vector\",\n    url: \"https://ais.openwaters.io/v1/vessels/tiles.json\",\n  });\n  map.addLayer({\n    id: \"vessels\",\n    type: \"circle\",\n    source: \"vessels\",\n    \"source-layer\": \"vessels\",\n    paint: { \"circle-radius\": 4, \"circle-color\": \"#1565c0\" },\n  });\n  // Reload the tiles every 15 seconds. The old ones stay on screen until the new ones arrive.\n  setInterval(() => map.refreshTiles(\"vessels\"), 15000);\n});\n```\n\n#### Properties\n\nEach vessel is a point in the `vessels` layer, with its MMSI as the feature id. A property is left out when the vessel has not reported it.\n\n- `mmsi` and `name`\n- `kind`: `vessel`, `aton` (aid to navigation), `base` (base station), `sar` (search and rescue aircraft or distress beacon), or `gear` (fishing gear)\n- `type`: the ITU ship and cargo type code, or for an `aton` the aid-to-navigation type\n- `sog` in knots, and `cog` and `heading` in degrees; `heading` is 0 to 359, and never for `gear`\n- `hdg`: the heading, or the course over ground when there is no heading. Use it for `icon-rotate`. Absent for `gear`, whose course is the drift of its net.\n- `nav_status`, `class` (`A` or `B`), `flag`, `length`, and `beam`; `gear` has no `flag`, `length`, or `beam`\n- `age_s`: seconds since the vessel was last heard. Use it to fade old positions.\n- `source` and `station`: who heard it\n\n`/v1/vessels/{mmsi}` has the rest, such as destination and ETA.",
-        "security": [{}, { "token": [] }],
+        "security": [{}, { "token": [] }, { "keyProof": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/tileMMSI" },
           { "$ref": "#/components/parameters/tileIMO" },
@@ -278,7 +278,7 @@
         "tags": ["Vessels"],
         "summary": "Vessel tile by z/x/y",
         "description": "One vector tile, at the URL template that `/v1/vessels/tiles.json` points to. Most maps should use the TileJSON instead. Use this template directly only for a client that takes a tile URL rather than TileJSON. It takes the same parameters and returns the same `vessels` layer. Tiles have their own rate limit of 600 requests per minute per address.",
-        "security": [{}, { "token": [] }],
+        "security": [{}, { "token": [] }, { "keyProof": [] }],
         "parameters": [
           { "name": "z", "in": "path", "required": true, "description": "Zoom, 0–22. TileJSON advertises 14 as the maximum, and clients overzoom past it.", "schema": { "type": "integer", "minimum": 0, "maximum": 22 } },
           { "name": "x", "in": "path", "required": true, "description": "Column, 0 to 2^z−1.", "schema": { "type": "integer", "minimum": 0 } },
@@ -467,7 +467,7 @@
       "get": {
         "operationId": "getCoverageTileJSON",
         "tags": ["Stations"],
-        "security": [{}, { "token": [] }],
+        "security": [{}, { "token": [] }, { "keyProof": [] }],
         "summary": "Coverage map tiles",
         "description": "Where there are vessel positions from any source, live or historical, for the last 7 complete days, UTC, as vector tiles of H3 hexagons. Point a vector source at this URL, as for the vessel tiles. A cell the network did not hear has no feature, so draw the map beneath it as it is. With `station`, the tiles are that station's cells, the tile URLs carry the parameter, `bounds` is the extent of all its cells, and `fit` frames the station without a few stray positions: each of its edges leaves out the farthest 5% of the station's finest cells on that side.\n\nThe newest day is yesterday, since today is not over. `window` gives the first and last day and how many days in between have coverage. Tiles change once a day.\n\n```js\nmap.addSource(\"coverage\", { type: \"vector\", url: \"https://ais.openwaters.io/v1/coverage/tiles.json\" });\nmap.addLayer({\n  id: \"coverage\",\n  type: \"fill\",\n  source: \"coverage\",\n  \"source-layer\": \"coverage\",\n  paint: { \"fill-color\": \"#1565c0\", \"fill-opacity\": [\"/\", [\"get\", \"days\"], 7] },\n});\n```\n\n#### Properties\n\nEach cell is a polygon in the `coverage` layer, with its H3 index as the feature id. The resolution follows the zoom: 3 below zoom 5, 4 to zoom 6, 5 to zoom 8, and 6 above.\n\n- `vessels`: distinct vessels heard in the cell a day, averaged over the window\n- `days`: how many days of the window the network heard the cell at all\n- `stations`: how many distinct stations heard the cell in the window. A volunteer station counts once whatever streams it tags, and each aggregator and government feed counts as one station, whatever receivers or paths it names, so a cell only one of them hears is as fragile as one heard by a single receiver.\n- `station_ids`: the stations counted in `stations`, as a JSON array in a string. A volunteer station is its id in `/v1/stations`; an aggregator or government feed is its source.",
         "parameters": [
@@ -643,7 +643,7 @@
         "tags": ["Contributing"],
         "summary": "HTTP",
         "description": "Contributing over HTTP with AIS-catcher's `-H` output or your own client:\n\n```\nAIS-catcher -H https://ais.openwaters.io/v1/receive USERPWD x:<token> GZIP on INTERVAL 15\n```\n\nThe body is AIS-catcher's `jsonaiscatcher` envelope or plain newline-separated NMEA, optionally gzipped, up to 1 MB. Needs a token, whose `sub` becomes the station name. 600 posts per minute per station. Feeding data is acceptance of the contributor agreement, linked from every response's `Link: rel=\"terms-of-service\"` header.",
-        "security": [{ "token": [] }],
+        "security": [{ "token": [] }, { "keyProof": [] }],
         "requestBody": {
           "required": true,
           "content": {
@@ -691,7 +691,7 @@
         "tags": ["Contributing"],
         "summary": "Deduplicated NMEA feed",
         "description": "The raw NMEA WebSocket, documented at [openwaters.io/api/ais](https://openwaters.io/api/ais/). It needs the feeder tier: a token that has it, or a connection from a network that feeds by UDP. The responses below are what a request receives when it is refused before the WebSocket upgrade.",
-        "security": [{ "token": [] }, {}],
+        "security": [{ "token": [] }, { "keyProof": [] }, {}],
         "parameters": [
           {
             "name": "bbox",
@@ -751,6 +751,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "An aiscast claim token (`ak1....`), created by `POST /v1/keys` or issued by the operator. Besides `Authorization: Bearer`, the token is accepted as an HTTP Basic password (`anything:<token>`, which is what AIS-catcher's USERPWD sends) or as `?key=<token>` on the URL. A token that is present but invalid, expired, revoked, used outside its `cidr`, or lacking the role for the action is refused; it never degrades to anonymous access."
+      },
+      "keyProof": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "`Key <alg>:<pubkey>.<unix ms>.<sig>`: a proof, made fresh for each request or connection, that the client holds a key it generated. `alg` is `ed25519` or `mldsa44` (ML-DSA-44, FIPS 204, empty context), `pubkey` the public key and `sig` the signature, both unpadded base64url, and `unix ms` the time. Sign four lines joined with LF, with no trailing LF: `aiscast-key`, `<alg>:<pubkey>`, the host the request is sent to (lowercase, with `:port` only for a port other than 443 or 80), and `unix ms`. The proof must be within 5 minutes of the server clock and is accepted once. Rate limits answer 429, as does a proof made before a server that restarted after a crash started. A key's first proof counts as a signed mint for it. It grants the personal tier for the key, as a token from `POST /v1/keys` would: an ed25519 key's subject is `ed25519:<pubkey>`, and an ML-DSA-44 key's is `mldsa44:` and the first 16 bytes of the key's SHA-256 in unpadded base64url. A proof that does not verify is refused; it never degrades to anonymous access."
       },
       "stationRenameSignature": {
         "type": "apiKey",

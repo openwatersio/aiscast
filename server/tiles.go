@@ -92,7 +92,7 @@ func (p *Pipeline) serveVesselTile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	cl = p.orAnonymous(cl, r)
@@ -456,7 +456,7 @@ const licensingURL = "https://openwaters.io/ais/#license"
 func (p *Pipeline) serveTileJSON(w http.ResponseWriter, r *http.Request) {
 	cl, err := p.requestClaims(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	if _, status, msg := p.parseTileFilter(r.URL.Query(), cl); msg != "" {

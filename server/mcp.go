@@ -117,7 +117,7 @@ const mcpHeaders = corsHeaders + ", Accept, Mcp-Protocol-Version, Mcp-Method, Mc
 func (p *Pipeline) serveMCP(w http.ResponseWriter, r *http.Request) {
 	cl, err := p.requestClaims(r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	p.mcp.http.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mcpClaimsKey{}, cl)))

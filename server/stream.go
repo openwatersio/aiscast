@@ -584,7 +584,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					errf("already registered")
 					continue
 				}
-				if !keysLimit.allow(ip) { // before the mint, so spammed frames don't pay key derivation
+				if !keysLimit.allow(netKey(ip)) { // before the mint, so spammed frames don't pay key derivation
 					p.stats.rateLimited.Add(1)
 					errf("rate limited")
 					continue
@@ -836,7 +836,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if claimsErr != nil {
-		http.Error(w, claimsErr.Error(), http.StatusUnauthorized)
+		http.Error(w, claimsErr.Error(), authStatus(claimsErr))
 		return
 	}
 	cl = p.orAnonymous(cl, r)

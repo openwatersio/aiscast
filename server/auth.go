@@ -297,6 +297,11 @@ func requestToken(r *http.Request) string {
 // authorize: token from the request, verified, role allows action, IP allowed. With ALLOW_ANON a missing or
 // bad token yields an anonymous admin identity (local development only).
 func (p *Pipeline) authorize(r *http.Request, action string) (*Claims, error) {
+	if proof, ok := requestKeyProof(r); ok {
+		c, err := p.authorizeKey(r, proof, action)
+		noteClaims(r, c)
+		return c, err
+	}
 	c, err := p.authorizeToken(requestToken(r), clientIP(r), action)
 	noteClaims(r, c)
 	return c, err
@@ -327,6 +332,20 @@ func (p *Pipeline) authorizeToken(tok, ip, action string) (*Claims, error) {
 	return c, nil
 }
 
+// authorizeKey is authorizeToken for a request that authenticates with a key proof.
+func (p *Pipeline) authorizeKey(r *http.Request, proof, action string) (*Claims, error) {
+	c, err := p.keyClaims(r, proof)
+	if err != nil {
+		return nil, err
+	}
+	ip := clientIP(r)
+	c = p.effective(c, ip)
+	if !c.may(action) {
+		return nil, forbiddenError{fmt.Sprintf("role %s may not %s", c.Role, action)}
+	}
+	return c, nil
+}
+
 // verifiedKey holds the claims api() already verified for a request, nil for a tokenless one, so the handler
 // it wraps does not verify the same token again. api() refuses a token that did not verify, so no error is kept.
 type verifiedKey struct{}
@@ -335,11 +354,19 @@ func withVerified(r *http.Request, c *Claims) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), verifiedKey{}, c))
 }
 
-// socketClaims verifies the token on a WebSocket request. No token → anonymous (nil, nil). A token that is
+// socketClaims verifies the token or key proof on a WebSocket request. No token → anonymous (nil, nil). A token that is
 // present but invalid, or not valid from this address, is an error: it must never degrade to anonymous access.
 func (p *Pipeline) socketClaims(r *http.Request) (*Claims, error) {
 	if c, ok := r.Context().Value(verifiedKey{}).(*Claims); ok {
 		return c, nil
+	}
+	if proof, ok := requestKeyProof(r); ok {
+		c, err := p.keyClaims(r, proof)
+		if err != nil {
+			return nil, err
+		}
+		noteClaims(r, c)
+		return p.effective(c, clientIP(r)), nil
 	}
 	tok := requestToken(r)
 	if tok == "" {
@@ -405,7 +432,7 @@ var personalIssuer = func() (string, ed25519.PrivateKey) {
 	return kid, ed25519.NewKeyFromSeed(b)
 }
 
-var keysLimit = newLimiter(keysPerMinute) // personal-token requests per address per minute: one is all a client needs
+var keysLimit = newLimiter(keysPerMinute) // new keys per network (netKey) per minute: one is all a client needs
 
 // mintRequest asks for a personal token, over POST /v1/keys or the /v1/stream register frame. ts and sig prove
 // the requester holds the key: sig signs mintSignature with it. A request that names the station must be
@@ -484,7 +511,7 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST {\"pubkey\": \"<base64url ed25519 public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
 		return
 	}
-	if p.limited(w, keysLimit, clientIP(r)) {
+	if p.limited(w, keysLimit, netKey(clientIP(r))) {
 		return
 	}
 	var req mintRequest

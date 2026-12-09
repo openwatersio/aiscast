@@ -46,7 +46,7 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := p.authorize(r, "publish")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	id := c.Sub

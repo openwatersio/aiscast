@@ -390,6 +390,27 @@ func (n *stationNames) checkMint(req mintRequest, now time.Time) error {
 	return nil
 }
 
+// signed is whether the key behind station id has signed a mint or a key proof, which refuses unsigned mints.
+func (n *stationNames) signed(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	m := n.m[id]
+	return m != nil && m.SignedAt != 0
+}
+
+// lockSigned records a key proof as a signed mint would, refusing unsigned mints for the key from now on. It
+// reports whether the station has changes not yet saved, which include a lock this call just set. The lock is
+// never taken back: if saving it fails, it holds in memory and the next proof tries the save again.
+func (n *stationNames) lockSigned(id string, now time.Time) (unsaved bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if m := n.meta(id); m.SignedAt == 0 {
+		m.SignedAt = now.Unix()
+		n.dirty[id] = true
+	}
+	return n.dirty[id]
+}
+
 func deref(s *string) string {
 	if s == nil {
 		return ""

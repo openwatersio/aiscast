@@ -31,7 +31,7 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 		err = fmt.Errorf("the feeder tier is required: a feeder, peer, partner, or admin token, or feed from this network (see docs/limits.md)")
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		http.Error(w, err.Error(), authStatus(err))
 		return
 	}
 	var boxes []bbox

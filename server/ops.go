@@ -169,7 +169,7 @@ func (p *Pipeline) api(allow string, h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
+			http.Error(w, err.Error(), authStatus(err))
 			return
 		}
 		h(w, withVerified(r, cl))

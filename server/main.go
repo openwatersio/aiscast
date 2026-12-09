@@ -7,6 +7,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -46,6 +47,7 @@ func main() {
 	go arch.sweepLoop() // reclaim what the bucket already has; slow, so it must not hold up ingest
 	p := newPipeline(arch)
 	go p.auth.pollEntitlements()
+	warnKeyProofHosts()
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
 	go p.access.sweepLoop()
 
@@ -130,6 +132,10 @@ func main() {
 	dedupe := env("DEDUPE", "dedupe.json")
 	if n, err := p.loadDedupe(dedupe); err == nil {
 		log.Printf("restored %d dedupe entries from %s", n, dedupe)
+	}
+	keyProofsPath := filepath.Join(filepath.Dir(dedupe), "keyproofs.json")
+	if n, err := loadKeyProofs(keyProofsPath, time.Now()); err == nil {
+		log.Printf("restored %d key proofs from %s", n, keyProofsPath)
 	}
 	usage := env("USAGE", "vessels-usage.json")
 	if err := p.loadUsage(usage); err == nil {
@@ -234,6 +240,9 @@ func main() {
 		}
 		if err := p.saveDedupe(dedupe); err != nil {
 			log.Printf("dedupe: %v (the next process may re-accept copies inside the window)", err)
+		}
+		if err := saveKeyProofs(keyProofsPath); err != nil {
+			log.Printf("key proofs: %v (the next process refuses proofs made before it started)", err)
 		}
 		if err := p.names.flush(); err != nil {
 			log.Printf("station names: %v", err)
