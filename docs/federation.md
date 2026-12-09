@@ -16,17 +16,11 @@ Data travels one hop. A node never passes on what it got from a peer, so recepti
 
 ## Transport
 
-The connection is a WebSocket (RFC 6455) over TLS, on the same `/v1/stream` endpoint ordinary clients use. The dialer MUST NOT offer a subprotocol. aiscast serves MQTT to a socket that offers `mqtt`, and a peer connection is plain JSON.
+The connection is a WebSocket (RFC 6455) over TLS, on the same `/v1/stream` endpoint ordinary clients use. The dialer MUST NOT offer a subprotocol.
 
 Every message is one WebSocket text frame holding one JSON object with a `type` field. A receiver MUST ignore fields it does not know, so new fields can be added without a new version.
 
-Limits on aiscast, which other receivers SHOULD match or exceed:
-
-- A frame the dialer sends may be at most 256 KiB. The dialer accepts frames of up to 1 MiB.
-- An address may open 20 connections a minute. A dialer past that gets HTTP 429 `rate limited` instead of an upgrade.
-- An address may hold 32 connections at once, across every key and client behind it.
-
-Every response carries `Link: <https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md>; rel="terms-of-service"`, the agreement the data is shared under.
+A receiver MAY limit frame sizes, connection rates and concurrent connections. It refuses a connection over its limits with an HTTP error before the upgrade, or an [`error`](#error) frame after it.
 
 ## Node identity
 
