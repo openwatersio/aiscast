@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+You can now report to additional AIS networks without installing a separate plugin.
+
+- New Share setting: *Also send to other AIS networks*. Add the host and UDP port that MarineTraffic, AISHub, or a similar network gives your station, and it gets what the Share switches allow: the targets your receiver hears, your transponder's reports, and the self-reported position. AISHub accepts only what an AIS receiver heard, so the self-reported position is never sent there. Sentences go out as plain NMEA 0183. Traffic from aiscast that echoes back into the server is held back. If `@signalk/aisreporter` or `ais-forwarder` already sends to the same network, disable it so each report arrives once. [#419](https://github.com/openwatersio/aiscast/pull/419)
+- What your receiver hears reaches Open Waters AIS even when aiscast sent the identical report earlier. The plugin holds back a sentence that matches aiscast traffic it relayed only within 30 seconds, long enough to catch a multiplexer echoing it back, where it used to hold back for five minutes. A vessel's name and dimensions, which repeat unchanged, no longer go missing from what you share. A two-sentence static report is also judged whole, so one vessel's report is not cut short because its last sentence matches another's. [#419](https://github.com/openwatersio/aiscast/pull/419)
+
 ## 0.7.0
 
 Open Waters AIS keeps source and licensing credits available to Signal K apps receiving traffic.
