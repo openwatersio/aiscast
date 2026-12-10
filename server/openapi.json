@@ -564,7 +564,7 @@
         "operationId": "mintKey",
         "tags": ["Authentication"],
         "summary": "Create a personal token",
-        "description": "Create a personal token for an Ed25519 key you generate. It never expires. Generate a key and print its public half in the form `pubkey` expects:\n\n```\nopenssl genpkey -algorithm ed25519 -out ais-key.pem\nPUB=$(openssl pkey -in ais-key.pem -pubout -outform DER | tail -c 32 | base64 | tr '+/' '-_' | tr -d '=')\n```\n\nSign the request with the same key, so nobody else can mint a token for it. The signature covers six lines joined by newlines, with no newline at the end: `aiscast-key`, `pubkey`, `ts`, `1` or `0` for `bind_ip`, `name`, and `vessel_name`, with an empty line for a name left out:\n\n```\nTS=$(date +%s)\nprintf 'aiscast-key\\n%s\\n%s\\n0\\n\\n' \"$PUB\" \"$TS\" > msg\nSIG=$(openssl pkeyutl -sign -inkey ais-key.pem -rawin -in msg | base64 | tr '+/' '-_' | tr -d '=\\n')\ncurl -d \"{\\\"pubkey\\\":\\\"$PUB\\\",\\\"ts\\\":$TS,\\\"sig\\\":\\\"$SIG\\\"}\" https://ais.openwaters.io/v1/keys\n```\n\nOnce a key has signed a request, every later request for it must be signed, and a request that names the station must be signed. Unsigned requests are still accepted for keys that have never signed, for clients that do not sign yet.\n\nTiers and limits are in [docs/limits.md](https://github.com/openwatersio/aiscast/blob/main/docs/limits.md).",
+        "description": "Create a personal token for a key you generate: Ed25519, or ML-DSA-44 (FIPS 204) with `alg` set to `mldsa44`. The token never expires, unless the request asks for one that does with `ttl`. Generate an Ed25519 key and print its public half in the form `pubkey` expects:\n\n```\nopenssl genpkey -algorithm ed25519 -out ais-key.pem\nPUB=$(openssl pkey -in ais-key.pem -pubout -outform DER | tail -c 32 | base64 | tr '+/' '-_' | tr -d '=\\n')\n```\n\nFor an ML-DSA-44 key, which needs OpenSSL 3.5 or later, use `-algorithm ML-DSA-44` and `tail -c 1312`.\n\nSign every request with the same key, so nobody else can mint a token for it. Unsigned requests are refused. The signature covers six lines joined by newlines, with no newline at the end: `aiscast-key`, the key, `ts`, `1` or `0` for `bind_ip`, `name`, and `vessel_name`, with an empty line for a name left out. The key line is `pubkey` for an Ed25519 key, and `mldsa44:` followed by `pubkey` for an ML-DSA-44 key. A request with a `ttl` adds it as a seventh line. ML-DSA-44 signs with an empty context.\n\n```\nTS=$(date +%s)\nprintf 'aiscast-key\\n%s\\n%s\\n0\\n\\n' \"$PUB\" \"$TS\" > msg\nSIG=$(openssl pkeyutl -sign -inkey ais-key.pem -rawin -in msg | base64 | tr '+/' '-_' | tr -d '=\\n')\ncurl -d \"{\\\"pubkey\\\":\\\"$PUB\\\",\\\"ts\\\":$TS,\\\"sig\\\":\\\"$SIG\\\"}\" https://ais.openwaters.io/v1/keys\n```\n\nFor an ML-DSA-44 key, print `mldsa44:$PUB` on the second line and add `\"alg\": \"mldsa44\"` to the body. A test vector is in [server/README.md](https://github.com/openwatersio/aiscast/blob/main/server/README.md#ml-dsa-44-test-vector).\n\nTiers and limits are in [docs/limits.md](https://github.com/openwatersio/aiscast/blob/main/docs/limits.md).",
         "security": [],
         "requestBody": {
           "required": true,
@@ -572,12 +572,13 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["pubkey"],
+                "required": ["pubkey", "ts", "sig"],
                 "properties": {
                   "pubkey": {
                     "type": "string",
-                    "description": "The raw 32-byte Ed25519 public key, base64url-encoded without padding (43 characters). Not PEM or DER."
+                    "description": "The raw public key, base64url-encoded without padding: 32 bytes (43 characters) for Ed25519, 1,312 bytes (1,750 characters) for ML-DSA-44. Not PEM or DER. The unused bits of the last character must be zero, so a key has one spelling."
                   },
+                  "alg": { "type": "string", "enum": ["ed25519", "mldsa44"], "default": "ed25519", "description": "The key's algorithm: Ed25519, or ML-DSA-44 from FIPS 204. An ML-DSA-44 key's subject is `mldsa44:` followed by the first 16 bytes of the key's SHA-256, base64url without padding." },
                   "bind_ip": {
                     "type": "boolean",
                     "default": false,
@@ -585,14 +586,15 @@
                   },
                   "name": {
                     "type": "string",
-                    "description": "The station's public name, up to 40 characters of letters, digits, spaces, and `. , ' - & ( ) / #`. Unique among stations. An empty string clears it. Needs `sig`. Generating again with a new name renames the station, and tokens already issued keep working."
+                    "description": "The station's public name, up to 40 characters of letters, digits, spaces, and `. , ' - & ( ) / #`. Unique among stations. An empty string clears it. Generating again with a new name renames the station, and tokens already issued keep working."
                   },
                   "vessel_name": {
                     "type": "string",
-                    "description": "The name of the boat the station is on, from a client that knows it, such as the Signal K plugin. Same rules as `name`, except that two stations may share it. Shown when there is no `name`. Needs `sig`."
+                    "description": "The name of the boat the station is on, from a client that knows it, such as the Signal K plugin. Same rules as `name`, except that two stations may share it. Shown when there is no `name`."
                   },
-                  "ts": { "type": "integer", "description": "Unix seconds, within 5 minutes of the server clock and later than the last signed request for this key." },
-                  "sig": { "type": "string", "description": "Ed25519 signature by `pubkey` over the signed lines, base64url without padding." }
+                  "ttl": { "type": "integer", "minimum": 300, "maximum": 2592000, "description": "Ask for a token that expires this many seconds after it is minted, from 5 minutes to 30 days. The token carries the time in its `exp` claim. Leave it out for a token that never expires. The signature covers it. Expiry is checked when a connection opens or a request arrives, so a stream opened before it stays open." },
+                  "ts": { "type": "integer", "description": "Unix seconds, within 5 minutes of the server clock and later than the last request accepted for this key. Sign each retry with a fresh `ts`." },
+                  "sig": { "type": "string", "description": "Signature by `pubkey` over the signed lines, base64url without padding: 64 bytes for Ed25519, 2,420 for ML-DSA-44." }
                 }
               },
               "example": { "pubkey": "9BEqQjPRE0sZse-EbW1xUJa0K2iTBTV3TCqz1sPS7Fk", "bind_ip": false, "name": "Quissett Harbor", "ts": 1790000000, "sig": "2Wq…" }
@@ -613,8 +615,8 @@
                       "description": "Ed25519-signed claim token, `ak1.<base64url claims>.<base64url signature>`, about 200 characters."
                     },
                     "claims": { "$ref": "#/components/schemas/Claims" },
-                    "signed": { "type": "boolean", "description": "`true` when the request's signature was checked and accepted. A client can wait for it before treating its key as locked to signed requests." },
-                    "name_error": { "type": "string", "description": "Why a requested name was not stored. The token is issued anyway." }
+                    "signed": { "type": "boolean", "description": "Always `true`: the request's signature was checked and accepted. A server that ignored `sig` would leave it out." },
+                    "name_error": { "type": "string", "description": "Why a requested name was not stored. The token is issued anyway. A name with a line break is the exception: the request is refused with a 400." }
                   }
                 },
                 "example": {
@@ -625,11 +627,11 @@
             }
           },
           "400": {
-            "description": "Malformed JSON, or `pubkey` is not a base64url Ed25519 public key.",
+            "description": "Malformed JSON; `pubkey` is not a public key for `alg`; `ts` or `sig` is missing; `ttl` is out of range; or a name has a line break. The body says which.",
             "content": { "text/plain": { "schema": { "type": "string" } } }
           },
           "429": { "$ref": "#/components/responses/RateLimited" },
-          "403": { "description": "The request is not signed and must be, or its signature, `ts`, or key does not check out. The body says which." },
+          "403": { "description": "The signature or `ts` does not check out, or the key is reserved. The body says which." },
           "501": {
             "description": "This server has no personal-token issuer configured.",
             "content": { "text/plain": { "schema": { "type": "string" } } }
@@ -1015,6 +1017,8 @@
             "properties": {
               "total": { "type": "integer", "description": "Stations heard in the last 30 days; only those heard since the server started in the first minute after a start, or while the history is unavailable." },
               "active": { "type": "integer", "description": "Stations heard in the last 5 minutes." },
+              "volunteer_total": { "type": "integer", "description": "Volunteer receiver stations heard in the last 30 days, excluding government feeds and partner networks." },
+              "volunteer_active": { "type": "integer", "description": "Volunteer receiver stations heard in the last 5 minutes, excluding government feeds and partner networks." },
               "by_source": {
                 "type": "object",
                 "description": "Station counts grouped by source kind: `station` (authenticated contributors), `udp`, `mmsi`, or the upstream name.",
@@ -1091,10 +1095,10 @@
         "description": "The claims a token carries. Absent limits mean unlimited.",
         "properties": {
           "kid": { "type": "string", "description": "Issuer key id." },
-          "sub": { "type": "string", "description": "Who: a station name, partner name, or `ed25519:<pubkey>` / `mmsi:<n>` for a device." },
+          "sub": { "type": "string", "description": "Who: a station name, partner name, `ed25519:<pubkey>` or `mldsa44:<key hash>` for a key, or `mmsi:<n>` for a device." },
           "role": { "type": "string", "enum": ["personal", "feeder", "peer", "partner", "admin"] },
           "iat": { "type": "integer", "description": "Issued at, unix seconds." },
-          "exp": { "type": "integer", "description": "Expiry, unix seconds. Absent on personal tokens, which never expire." },
+          "exp": { "type": "integer", "description": "Expiry, unix seconds, or 0 for a token that never expires. A personal token has one only when the request that minted it gave a `ttl`." },
           "bbox": {
             "type": "array",
             "description": "Boxes every subscription must fit inside, each `[minLat, minLon, maxLat, maxLon]`.",

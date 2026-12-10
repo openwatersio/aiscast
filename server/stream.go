@@ -346,7 +346,9 @@ type v1Frame struct {
 	Replay   bool     `json:"replay,omitempty"`   // publish: an offline backlog; stale TAG times are archived, not emitted
 	Snapshot bool     `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
 	Origin   string   `json:"origin,omitempty"`   // subscribe: "local" = everything this node shares with peers (approved nodes only)
-	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url ed25519 public key
+	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url public key
+	Alg      string   `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
+	TTL      *int64   `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
 	BindIP   bool     `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
 
 	// register, as on /v1/keys: names for the station, and the signature proving the key
@@ -639,7 +641,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					errf("rate limited")
 					continue
 				}
-				tok, nc, nameErr, err := p.mintPersonal(ip, mintRequest{Pubkey: f.Pubkey, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
+				tok, nc, nameErr, err := p.mintPersonal(ip, mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
 				if err != nil {
 					errf(err.Error())
 					continue
@@ -665,10 +667,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				slotMu.Unlock()
 				cl, canPublish = ncl, ncl.may("publish")
 				pace.Store(&pacer{n: cl.Rate})
-				key := map[string]any{"type": "key", "token": tok, "claims": nc}
-				if f.Sig != "" { // verified, as on /v1/keys
-					key["signed"] = true
-				}
+				key := map[string]any{"type": "key", "token": tok, "claims": nc, "signed": true} // as on /v1/keys
 				if nameErr != "" {
 					key["name_error"] = nameErr
 				}

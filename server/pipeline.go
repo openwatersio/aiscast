@@ -162,7 +162,7 @@ type Pipeline struct {
 	names         *stationNames
 	renameAuth    stationRenameAuth
 	stats         struct {
-		keysSigned, keysUnsigned                                                                                                                      atomic.Int64 // personal-token mints, by whether the key signed the request
+		keysMinted, keysRefusedUnsigned                                                                                                               atomic.Int64 // personal-token mints, and requests refused for not being signed
 		parseErr, decodeFail, dup, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, uncorroborated, pingTimeouts, invalidMMSI atomic.Int64
 		bySource                                                                                                                                      sync.Map // source → *counterT
 	}

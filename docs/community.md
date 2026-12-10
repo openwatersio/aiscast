@@ -80,10 +80,7 @@ already lost the argument about whose data it is.
   consent, and own-ship position has its own separate switch.
 - **A relicensed aggregate.** Licences are per source and are never merged,
   which is why `source` is on every event. See [policy.md](policy.md).
-- **Data sold out from under contributors.** What is sold is the hosted service:
-  fan-out, history, an SLA, and permission to use it commercially. Feeders get
-  the commercial tier free, because growing the network is the coverage problem
-  anyway.
+- **Data sold out from under contributors.** Qualifying receiver contributors can use the hosted service commercially at no cost within contributor limits. [Paid plans](https://openwaters.io/ais/pricing/) cover other commercial access to the hosted service.
 
 ## Where to talk about it
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -130,22 +131,57 @@ func TestOwnVesselName(t *testing.T) {
 
 var mintIP atomic.Int32
 
+// testKey is a client's key: ed25519, or ML-DSA-44 when alg says so.
 type testKey struct {
+	alg  string // "" for ed25519, as clients that predate alg send it
 	pub  string
-	priv ed25519.PrivateKey
+	sign func([]byte) []byte
 }
 
 func newTestKey() testKey {
 	pk, sk, _ := ed25519.GenerateKey(rand.Reader)
-	return testKey{base64.RawURLEncoding.EncodeToString(pk), sk}
+	return testKey{pub: base64.RawURLEncoding.EncodeToString(pk), sign: func(m []byte) []byte { return ed25519.Sign(sk, m) }}
+}
+
+func newMLDSAKey() testKey {
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		panic(err)
+	}
+	return testKey{alg: algMLDSA44, pub: base64.RawURLEncoding.EncodeToString(sk.PublicKey().Bytes()), sign: func(m []byte) []byte {
+		s, err := sk.Sign(nil, m, &mldsa.Options{})
+		if err != nil {
+			panic(err)
+		}
+		return s
+	}}
+}
+
+// sub is the token subject the server derives for the key.
+func (k testKey) sub() string {
+	mk, err := parseMintKey(k.alg, k.pub)
+	if err != nil {
+		panic(err)
+	}
+	return mk.sub()
+}
+
+// signReq fills in the key and signs req with it.
+func (k testKey) signReq(req mintRequest) mintRequest {
+	req.Pubkey, req.Alg = k.pub, k.alg
+	req.Sig = base64.RawURLEncoding.EncodeToString(k.sign(mintSignature(req)))
+	return req
+}
+
+// body is req signed by k, as JSON.
+func (k testKey) body(req mintRequest) string {
+	b, _ := json.Marshal(k.signReq(req))
+	return string(b)
 }
 
 // signed builds a mint request body signed by k, with names when given.
 func (k testKey) signed(ts int64, bind bool, name, vessel *string) string {
-	req := mintRequest{Pubkey: k.pub, BindIP: bind, Name: name, VesselName: vessel, TS: ts}
-	req.Sig = base64.RawURLEncoding.EncodeToString(ed25519.Sign(k.priv, mintSignature(k.pub, ts, bind, deref(name), deref(vessel))))
-	b, _ := json.Marshal(req)
-	return string(b)
+	return k.body(mintRequest{BindIP: bind, Name: name, VesselName: vessel, TS: ts})
 }
 
 func mintPipeline(t *testing.T) *Pipeline {
@@ -184,16 +220,16 @@ func TestSignedMint(t *testing.T) {
 	k := newTestKey()
 	id := "station:ed25519:" + k.pub
 
-	if code, out := mint(t, p, `{"pubkey":"`+k.pub+`"}`, ""); code != 200 || out["signed"] != nil {
-		t.Fatalf("unsigned mint before the key signs: %d %v", code, out)
+	if code, out := mint(t, p, `{"pubkey":"`+k.pub+`"}`, ""); code != 400 || out["token"] != nil {
+		t.Fatalf("unsigned mint: %d %v", code, out)
 	}
-	if code, out := mint(t, p, `{"pubkey":"`+k.pub+`","name":"Quissett Harbor"}`, ""); code != 403 {
+	if code, out := mint(t, p, `{"pubkey":"`+k.pub+`","name":"Quissett Harbor"}`, ""); code != 400 {
 		t.Errorf("unsigned mint with a name: %d %v", code, out)
 	}
 	if code, out := mint(t, p, k.signed(now, false, strp("Quissett Harbor"), nil), ""); code != 200 || out["name_error"] != nil || out["signed"] != true {
 		t.Fatalf("signed mint: %d %v", code, out)
 	}
-	if code, _ := mint(t, p, `{"pubkey":"`+k.pub+`"}`, ""); code != 403 {
+	if code, _ := mint(t, p, `{"pubkey":"`+k.pub+`"}`, ""); code != 400 {
 		t.Errorf("unsigned mint after the key signed: %d", code)
 	}
 	if code, _ := mint(t, p, k.signed(now, false, nil, nil), ""); code != 403 {
@@ -207,8 +243,8 @@ func TestSignedMint(t *testing.T) {
 	if code, _ := mint(t, p, forged, ""); code != 403 {
 		t.Errorf("forged signature: %d", code)
 	}
-	if got := p.stats.keysSigned.Load(); got != 1 {
-		t.Errorf("signed mints counted: %d", got)
+	if got, refused := p.stats.keysMinted.Load(), p.stats.keysRefusedUnsigned.Load(); got != 1 || refused != 3 {
+		t.Errorf("mints counted: %d, unsigned refused: %d", got, refused)
 	}
 
 	p.stations.event(&Event{Station: id, Source: id, Time: time.Now(), MMSI: 1})
@@ -236,8 +272,8 @@ func TestSignedMint(t *testing.T) {
 	}
 }
 
-// A signed mint's lock is in the stations table before the token is returned, so a crash right after cannot
-// let the next process accept unsigned mints for the key. A write that fails refuses the mint.
+// A signed mint's replay guard is in the stations table before the token is returned, so a crash right after
+// cannot let the next process accept the same request again. A write that fails refuses the mint.
 func TestSignedMintSavesLockFirst(t *testing.T) {
 	p := mintPipeline(t)
 	path := filepath.Join(t.TempDir(), "aiscast.db")
@@ -256,8 +292,8 @@ func TestSignedMintSavesLockFirst(t *testing.T) {
 	if err := fresh.attach(st); err != nil {
 		t.Fatal(err)
 	}
-	if m := fresh.m["station:ed25519:"+k.pub]; m == nil || m.SignedAt == 0 {
-		t.Fatalf("lock not saved: %+v", m)
+	if m := fresh.m["station:ed25519:"+k.pub]; m == nil || m.SignedTS == 0 {
+		t.Fatalf("replay guard not saved: %+v", m)
 	}
 	st.close()
 	other := newTestKey()

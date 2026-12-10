@@ -244,8 +244,8 @@ Server only.
 
 ### Phase 6: refuse unsigned mints
 
-- [ ] Once `aiscast_keys_minted_total{signed="false"}` is near zero, `/v1/keys` and the register frame refuse unsigned requests with a message to update.
-- [ ] README, [server/README.md](../server/README.md), and the website API reference show only the signed request.
+- [x] Once `aiscast_keys_minted_total{signed="false"}` is near zero, `/v1/keys` and the register frame refuse unsigned requests with a message to update.
+- [x] README, [server/README.md](../server/README.md), and the website API reference show only the signed request.
 
 ## Found while planning
 
