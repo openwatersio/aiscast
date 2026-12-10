@@ -105,15 +105,16 @@ export class UdpOut {
   // A sentence as these networks expect it: no TAG block, within NMEA's 82 characters, and own ship as a
   // received report (`VDM`), since they read a feed as what a receiver heard and many discard `VDO`.
   // `selfReported` marks a position no AIS radio transmitted, which goes everywhere but AISHub.
-  // Returns whether the sentence went to any destination.
-  send(sentence: string, selfReported = false): boolean {
+  // Returns the sentences as they went out, which differ from the one given when it was rewritten or split;
+  // none when it went to no destination.
+  send(sentence: string, selfReported = false): string[] {
     const socket = this.socket;
-    if (!socket) return false;
+    if (!socket) return [];
     const targets = this.targets.filter((t) => t.address !== null && !(selfReported && this.isAishub(t)));
-    if (targets.length === 0) return false;
-    const plain = stripTag(sentence);
+    if (targets.length === 0) return [];
+    const plain = stripTag(sentence).trim(); // a line-oriented source may leave the terminator on
     // Rewriting VDO gives the sentence a fresh checksum, which must not vouch for one damaged on the way in.
-    if (!validChecksum(plain)) return false;
+    if (!validChecksum(plain)) return [];
     const now = Date.now();
     const passing = fragmentOf(plain);
     if (passing) {
@@ -133,7 +134,7 @@ export class UdpOut {
         });
       }
     }
-    return true;
+    return parts;
   }
 
   // Names are resolved here and not by each send: a lookup per sentence queues on Node's four-thread pool,

@@ -269,7 +269,7 @@ export default function (app: ServerAPI): Plugin {
     const udp = new UdpOut(endpoints(config.share?.udp, (msg) => app.error(msg)), log);
     const own = new OwnShip(app, (s, now) => {
       up.hear(s, now, SOURCE_TAG);
-      if (udp.send(s, true)) up.remember(s, now);
+      for (const sent of udp.send(s, true)) up.remember(sent, now);
     });
     const down = new Downlink(
       app,
@@ -365,8 +365,9 @@ export default function (app: ServerAPI): Plugin {
       // A payload aiscast sent is not this boat's reception, and the other networks take receptions only.
       if (up.isEcho(sentence, now)) return;
       // An own report the transponder did not transmit is, to them, a self-reported position. What goes out
-      // is remembered: a destination that feeds back into this server would otherwise send it round forever.
-      if (udp.send(sentence, notBroadcast)) up.remember(sentence, now);
+      // is remembered as it went out, split or rewritten: a destination that feeds back into this server
+      // would otherwise send it round forever.
+      for (const sent of udp.send(sentence, notBroadcast)) up.remember(sent, now);
     };
     const onNmea = (sentence: unknown) => onSentence(sentence);
     const onN2k = (msg: unknown) => {

@@ -385,6 +385,22 @@ describe("other AIS networks over UDP", () => {
     expect(got[0]).toMatch(/^!AIVDM,2,1,0,[AB]?,[^,]{60},0\*[0-9A-F]{2}\r\n$/);
     expect(got[1]).toMatch(/^!AIVDM,2,2,0,[AB]?,[^,]{1,60},\d\*[0-9A-F]{2}\r\n$/);
     expect(got.every((s) => s.length <= 82)).toBe(true);
+    // The fragments are what went out, so they are what a destination feeding back would return.
+    const published = () => server.frames.filter((f) => f.type === "publish").flatMap((f) => f.nmea as string[]);
+    await until(() => published().length === 1);
+    for (const s of got.splice(0)) app.emit("nmea0183", s.trim());
+    app.emit("nmea0183", VDM);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${VDM}\r\n`]);
+    expect(published()).toHaveLength(2); // the report once, then VDM
+  });
+
+  it("ends each datagram with one line terminator, whatever the input carried", async () => {
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("nmea0183", `${VDM}\r\n`);
+    await until(() => got.length === 1);
+    expect(got).toEqual([`${VDM}\r\n`]);
   });
 
   it("numbers its own fragments apart from a multi-sentence message passing through", async () => {
