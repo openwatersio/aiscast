@@ -1,4 +1,4 @@
-# Open Waters AIS for Signal K
+# aiscast for Signal K
 
 Signal K plugin for [Open Waters AIS](https://openwaters.io/ais/), the open AIS network that runs on [aiscast](https://github.com/openwatersio/aiscast). It does two things over one connection:
 

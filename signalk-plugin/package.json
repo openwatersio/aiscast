@@ -34,7 +34,7 @@
     "openwaters"
   ],
   "signalk": {
-    "displayName": "Open Waters AIS",
+    "displayName": "aiscast",
     "appIcon": "./icon.svg",
     "screenshots": [
       "./docs/screenshots/navionics.jpg",
