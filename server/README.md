@@ -30,7 +30,7 @@ Environment:
 - `AISCAST_STATION_NAME_PUBLIC_KEY` enables staff station naming with a dedicated 32-byte Ed25519 public key encoded as unpadded base64url. Leave it unset to disable staff naming.
 - `ALLOW_ANON=1`: no tokens needed, local development only.
 - `USAGE` (`vessels-usage.json`): the rolling 24 h/7 d counters behind `/v1/stats`, written every minute and on shutdown, and restored on boot.
-- `STORE` (`aiscast.db`): the vessel record, in SQLite. The vessel cache is restored from it on boot. `off` runs without it, and a restart starts with an empty map. It also holds the `stations` table: names, coverage labels, and which keys must sign their token requests. A signed request is saved there before its token is issued, so without the record those locks last only as long as the process. See [Vessel record](#vessel-record).
+- `STORE` (`aiscast.db`): the vessel record, in SQLite. The vessel cache is restored from it on boot. `off` runs without it, and a restart starts with an empty map. It also holds the `stations` table: names, coverage labels, and the `ts` of each key's last token request. A request is saved there before its token is issued, so the next process refuses it if it is sent again. Without the record that guard lasts only as long as the process. See [Vessel record](#vessel-record).
 - `WIKIDATA` (`1`): sync vessel particulars from Wikidata weekly into the vessel record. `0` turns it off. `WIKIDATA_URL` (`https://query.wikidata.org/sparql`) names the query endpoint. See [Vessel particulars](#vessel-particulars).
 - `USCG` (`1`): list US-flag vessels from the Coast Guard's PSIX weekly and read dimensions and tonnage for the ones AIS matches. `0` turns it off. `USCG_URL` (`https://cgmix.uscg.mil/xml/PSIXData.asmx`) names the SOAP endpoint. See [Vessel particulars](#vessel-particulars).
 - `FISKERIDIR` (`1`): sync Norway's fishing vessel register weekly. `0` turns it off. `FISKERIDIR_URL` (`https://api.fiskeridir.no/vessel-api/api/v1/vessels`) names the endpoint. See [Vessel particulars](#vessel-particulars).
@@ -62,9 +62,9 @@ Claims:
 - `rate`: messages/s per connection, excess thinned.
 - `area`: total subscribed square degrees.
 
-`tiers.go` holds the defaults, and [docs/limits.md](../docs/limits.md) documents them: anonymous 2 per address / 20 / 100 (subscribe only), personal 2 / 50 / 400 with no expiry, feeder 5 / 200 / unlimited plus `/v1/nmea`. A personal token earns the feeder tier when its stations deliver 1,000 events in 24 h, and any connection earns it when a UDP station on its network (the IPv4 address, or the IPv6 /64) does. You can also mint a feeder token directly. The cap is 32 streams per address across tokens.
+`tiers.go` holds the defaults, and [docs/limits.md](../docs/limits.md) documents them: anonymous 2 per address / 20 / 100 (subscribe only), personal 2 / 50 / 400 with no expiry unless the request asks for one, feeder 5 / 200 / unlimited plus `/v1/nmea`. A personal token earns the feeder tier when its stations deliver 1,000 events in 24 h, and any connection earns it when a UDP station on its network (the IPv4 address, or the IPv6 /64) does. You can also mint a feeder token directly. The cap is 32 streams per address across tokens.
 
-The token goes everywhere an API key went: aisstream `APIKey`, `Authorization: Bearer`, Basic-auth password (AIS-catcher `USERPWD x:ak1...`), MQTT CONNECT password (AIS-catcher `-Q wssmqtt://x:ak1...@`), or `?key=`. A browser page on another origin can send the header too: every JSON endpoint answers the CORS preflight, so a token never has to go on the query string. `POST /v1/keys {"pubkey": "<base64url ed25519 public key>", "ts": <unix seconds>, "sig": "<signature>"}` returns a personal token (no expiry) for that device key. `sig` signs the request with the key, so nobody else can mint a token for a station; once a key has signed, unsigned requests for it are refused, and a request that names the station must be signed. The signed lines and an `openssl` recipe are in [openapi.json](openapi.json). The Signal K plugin and the chart plugin use this, and they bundle no secret. `/v1/stream` subscribe and `/v1/vessels` are open. `/v0/stream`, publishing, and `/v1/receive` need a token.
+The token goes everywhere an API key went: aisstream `APIKey`, `Authorization: Bearer`, Basic-auth password (AIS-catcher `USERPWD x:ak1...`), MQTT CONNECT password (AIS-catcher `-Q wssmqtt://x:ak1...@`), or `?key=`. A browser page on another origin can send the header too: every JSON endpoint answers the CORS preflight, so a token never has to go on the query string. `POST /v1/keys {"pubkey": "<base64url public key>", "ts": <unix seconds>, "sig": "<signature>"}` returns a personal token for that device key. The key is Ed25519, or ML-DSA-44 (FIPS 204) with `"alg": "mldsa44"`. `sig` signs the request with the key, so nobody else can mint a token for a station, and unsigned requests are refused. The `register` frame on `/v1/stream` takes the same fields and mints the same way. The token never expires. A client that wants a short-lived token, such as a federation peer that mints a fresh one when it starts, sends `ttl` in seconds, from 300 (5 minutes) to 2,592,000 (30 days); the token then carries `exp`, and the signature covers `ttl`. Like revocation, `exp` is checked when a connection opens or a request arrives, so a stream opened before it stays open. The signed lines and an `openssl` recipe are in [openapi.json](openapi.json). The Signal K plugin and the token page use this, and they bundle no secret. `/v1/stream` subscribe and `/v1/vessels` are open. `/v0/stream`, publishing, and `/v1/receive` need a token.
 
 `aiscast-key issuer` makes an issuer keypair. `aiscast-key new -sub station-42 -role feeder -exp 8760h` mints a token. `aiscast-key inspect <token>` shows the claims.
 
@@ -79,6 +79,19 @@ Sources:
 Volunteer stations feed over `/v1/stream` as MQTT (a socket that negotiates the `mqtt` subprotocol gets a receive-only MQTT 3.1.1 session: the token is the CONNECT password or the request's, each PUBLISH payload is newline-separated NMEA on any topic, QoS 0 to 2 acknowledged, SUBSCRIBE refused), `/v1/receive` (AIS-catcher HTTP output), or `/v1/stream` publish frames. All three name the station by the token's `sub` alone, `station:<sub>`, so a feeder can switch transports without changing identity. UDP senders are `udp:<hash>`, or `mmsi:<n>` once their own `!AIVDO` names the vessel.
 
 Archive layout: `<license>/<source>/YYYY/MM/DD/HH.gz`, one record per line: receive time, station, body as received. A station followed by ` buffered` marks a sender's offline backlog, which live withheld from the stream when stale and replay withholds the same way. A station followed by ` published` marks a line published over `/v1/stream`, which replay feeds to the NMEA parser rather than trying as an AIS-catcher envelope. A record can carry both marks, ` published` first.
+
+### ML-DSA-44 test vector
+
+A client that signs with ML-DSA-44 can check its encoding against this vector, which `TestMintVectorMLDSA44` in [mintkey_test.go](mintkey_test.go) pins and OpenSSL 3.5 reproduces with `-pkeyopt hexseed:...` and `-pkeyopt deterministic:1`:
+
+- Seed: the 32 bytes `00 01 02 … 1f`.
+- Public key: 1,312 bytes, SHA-256 `9f107644c1084526af3bc8098680b05499a2325a644e388fb4f970e058d19d46`.
+- Subject: `mldsa44:nxB2RMEIRSavO8gJhoCwVA`.
+- Request: `ts` 1765000000, `bind_ip` false, no names, `ttl` 86400.
+- Signed message: `aiscast-key`, `mldsa44:` and the base64url public key, `1765000000`, `0`, two empty lines, and `86400`, joined by newlines with none at the end.
+- Signature, deterministic with an empty context: 2,420 bytes, SHA-256 `2e62db66804923ef97646fed575baa7b417782426366f388fb0ee87a329bf302`.
+
+A client may sign with the hedged (randomized) variant; the server verifies either.
 
 ## Staff station naming
 
