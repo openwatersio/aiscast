@@ -347,7 +347,7 @@ type v1Frame struct {
 	Snapshot bool     `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
 	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url public key
 	Alg      string   `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
-	TTL      int64    `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
+	TTL      *int64   `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
 	BindIP   bool     `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
 
 	// register, as on /v1/keys: names for the station, and the signature proving the key

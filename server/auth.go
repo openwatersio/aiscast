@@ -415,7 +415,7 @@ type mintRequest struct {
 	BindIP     bool    `json:"bind_ip"`               // also claim the requester's address, so its UDP station counts as this token's
 	Name       *string `json:"name,omitempty"`        // the operator's name for the station; "" clears it
 	VesselName *string `json:"vessel_name,omitempty"` // the boat's name, from the Signal K plugin; "" clears it
-	TTL        int64   `json:"ttl,omitempty"`         // seconds until the token expires; absent = never
+	TTL        *int64  `json:"ttl,omitempty"`         // seconds until the token expires; absent = never, and present must be in range
 	TS         int64   `json:"ts,omitempty"`          // unix seconds
 	Sig        string  `json:"sig,omitempty"`         // base64url signature by pubkey
 }
@@ -454,8 +454,8 @@ func (p *Pipeline) mintPersonal(ip string, req mintRequest) (token string, c Cla
 	if cerr := p.names.checkMint(stationSource(c.Sub), k, req, now); cerr != nil {
 		return "", Claims{}, "", &mintError{http.StatusForbidden, cerr.Error()}
 	}
-	if req.TTL != 0 {
-		c.Exp = now.Unix() + req.TTL
+	if req.TTL != nil {
+		c.Exp = now.Unix() + *req.TTL
 	}
 	if req.BindIP {
 		c.UDP = []string{ip}

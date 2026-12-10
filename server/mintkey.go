@@ -94,8 +94,8 @@ func mintSignature(req mintRequest) []byte {
 		b = "1"
 	}
 	lines := []string{"aiscast-key", key, strconv.FormatInt(req.TS, 10), b, deref(req.Name), deref(req.VesselName)}
-	if req.TTL != 0 {
-		lines = append(lines, strconv.FormatInt(req.TTL, 10))
+	if req.TTL != nil {
+		lines = append(lines, strconv.FormatInt(*req.TTL, 10))
 	}
 	return []byte(strings.Join(lines, "\n"))
 }
@@ -109,7 +109,7 @@ func checkMintFields(req mintRequest) error {
 	if strings.ContainsAny(deref(req.Name)+deref(req.VesselName), "\r\n") {
 		return mintErrorf(400, "a name may not contain a line break")
 	}
-	if req.TTL != 0 && (req.TTL < int64(minMintTTL/time.Second) || req.TTL > int64(maxMintTTL/time.Second)) {
+	if req.TTL != nil && (*req.TTL < int64(minMintTTL/time.Second) || *req.TTL > int64(maxMintTTL/time.Second)) {
 		return mintErrorf(400, "ttl must be between "+strconv.Itoa(int(minMintTTL/time.Second))+" and "+strconv.Itoa(int(maxMintTTL/time.Second))+" seconds")
 	}
 	return nil

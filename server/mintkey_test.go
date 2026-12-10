@@ -40,6 +40,8 @@ func vectorSeed() []byte {
 	return seed
 }
 
+func ttlp(n int64) *int64 { return &n }
+
 func hexSHA(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 // TestMintVectorMLDSA44 pins the ML-DSA-44 test vector in server/README.md: the key from seed bytes 0x00 to
@@ -53,7 +55,7 @@ func TestMintVectorMLDSA44(t *testing.T) {
 	if got := k.sub(); got != "mldsa44:nxB2RMEIRSavO8gJhoCwVA" {
 		t.Errorf("subject = %s", got)
 	}
-	req := k.signReq(mintRequest{TS: 1765000000, TTL: 86400})
+	req := k.signReq(mintRequest{TS: 1765000000, TTL: ttlp(86400)})
 	msg := mintSignature(req)
 	if want := "aiscast-key\nmldsa44:" + k.pub + "\n1765000000\n0\n\n\n86400"; string(msg) != want {
 		t.Errorf("message = %q", msg)
@@ -127,7 +129,7 @@ func TestMintTTL(t *testing.T) {
 	p := mintPipeline(t)
 	now := time.Now().Unix()
 	for _, k := range []testKey{newTestKey(), newMLDSAKey()} {
-		code, out := mint(t, p, k.body(mintRequest{TS: now, TTL: 3600}), "")
+		code, out := mint(t, p, k.body(mintRequest{TS: now, TTL: ttlp(3600)}), "")
 		if code != 200 {
 			t.Fatalf("%s ttl: %d %v", k.sub(), code, out)
 		}
@@ -139,20 +141,20 @@ func TestMintTTL(t *testing.T) {
 	}
 
 	k := newTestKey()
-	for _, ttl := range []int64{-1, 299, 2592001} {
-		if code, out := mint(t, p, k.body(mintRequest{TS: now, TTL: ttl}), ""); code != 400 || out["token"] != nil {
+	for _, ttl := range []int64{0, -1, 299, 2592001} { // 0 is present, not absent: it must not mint a token that never expires
+		if code, out := mint(t, p, k.body(mintRequest{TS: now, TTL: ttlp(ttl)}), ""); code != 400 || out["token"] != nil {
 			t.Errorf("ttl %d: %d %v", ttl, code, out)
 		}
 	}
 	for i, ttl := range []int64{300, 2592000} {
-		if code, out := mint(t, p, k.body(mintRequest{TS: now + int64(i), TTL: ttl}), ""); code != 200 {
+		if code, out := mint(t, p, k.body(mintRequest{TS: now + int64(i), TTL: ttlp(ttl)}), ""); code != 200 {
 			t.Errorf("ttl %d: %d %v", ttl, code, out)
 		}
 	}
 	// a ttl the key did not sign: added to a request signed without one, or changed from the one signed
 	unsigned := strings.Replace(k.body(mintRequest{TS: now + 10}), `"ts"`, `"ttl":3600,"ts"`, 1)
-	changed := strings.Replace(k.body(mintRequest{TS: now + 11, TTL: 3600}), `"ttl":3600`, `"ttl":86400`, 1)
-	dropped := strings.Replace(k.body(mintRequest{TS: now + 12, TTL: 3600}), `"ttl":3600,`, ``, 1)
+	changed := strings.Replace(k.body(mintRequest{TS: now + 11, TTL: ttlp(3600)}), `"ttl":3600`, `"ttl":86400`, 1)
+	dropped := strings.Replace(k.body(mintRequest{TS: now + 12, TTL: ttlp(3600)}), `"ttl":3600,`, ``, 1)
 	for name, body := range map[string]string{"added": unsigned, "changed": changed, "dropped": dropped} {
 		if code, out := mint(t, p, body, ""); code != 403 || out["body"] != "signature does not verify\n" {
 			t.Errorf("ttl %s after signing: %d %v", name, code, out)
@@ -170,7 +172,7 @@ func TestMintTTLExpires(t *testing.T) {
 	v := &verifier{keys: map[string]ed25519.PublicKey{"p": ed25519.PublicKey(pb)}, revoked: map[string]bool{}}
 	k := newMLDSAKey()
 	now := time.Now()
-	tok, c, _, err := p.mintPersonal("203.0.113.1", k.signReq(mintRequest{TS: now.Unix(), TTL: 600}))
+	tok, c, _, err := p.mintPersonal("203.0.113.1", k.signReq(mintRequest{TS: now.Unix(), TTL: ttlp(600)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +218,7 @@ func TestRegisterFrameAlgorithms(t *testing.T) {
 			if m := read(); m["type"] != "error" || !strings.Contains(m["error"].(string), "must be signed") {
 				t.Fatalf("unsigned register: %v", m)
 			}
-			write(registerFrame(k, mintRequest{TTL: 3600, VesselName: strp("CERULEAN")}))
+			write(registerFrame(k, mintRequest{TTL: ttlp(3600), VesselName: strp("CERULEAN")}))
 			key := read()
 			if key["type"] != "key" || key["signed"] != true || key["name_error"] != nil {
 				t.Fatalf("key frame: %v", key)
