@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"log"
 	"os"
@@ -32,7 +30,7 @@ type stationMeta struct {
 	StaffName  string // set by staff until cleared or the operator next sets a name
 	VesselName string // the boat's name, sent by the Signal K plugin at mint
 	SignedTS   int64  // ts of the last accepted signed mint: a signed request is never accepted twice
-	SignedAt   int64  // first signed mint, unix seconds: unsigned mints for the key are refused from then on
+	SignedAt   int64  // first signed mint, unix seconds
 
 	ownName string // Own's name from the vessel record, refreshed each pass rather than stored
 }
@@ -344,40 +342,18 @@ func reservedName(lower string) bool {
 	return false
 }
 
-// mintSignature is what a signed mint signs: plain lines, so no JSON canonicalization is needed.
-func mintSignature(pubkey string, ts int64, bindIP bool, name, vesselName string) []byte {
-	b := "0"
-	if bindIP {
-		b = "1"
+// checkMint decides whether a signed mint for the station id may go ahead: the signature must verify, and its ts
+// must be within mintSkew and later than the last one accepted for the key, so a request is never accepted twice.
+func (n *stationNames) checkMint(id string, k mintKey, req mintRequest, now time.Time) error {
+	if d := now.Sub(time.Unix(req.TS, 0)); d > mintSkew || d < -mintSkew { // before the signature: it costs nothing
+		return errors.New("ts must be within 5 minutes of the server clock")
 	}
-	return []byte(strings.Join([]string{"aiscast-key", pubkey, strconv.FormatInt(ts, 10), b, name, vesselName}, "\n"))
-}
-
-// checkMint decides whether a mint for pubkey may go ahead. A signed request must verify, carry a ts within
-// mintSkew, and be newer than the last one accepted for the key; it then locks the key to signed mints. An
-// unsigned request is refused when it names the station or when the key has signed before.
-func (n *stationNames) checkMint(req mintRequest, now time.Time) error {
-	id := "station:ed25519:" + req.Pubkey
+	if !k.verify(mintSignature(req), req.Sig) {
+		return errors.New("signature does not verify")
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	m := n.m[id]
-	if req.Sig == "" {
-		if req.Name != nil || req.VesselName != nil {
-			return errors.New("a name needs a signed request")
-		}
-		if m != nil && m.SignedAt != 0 {
-			return errors.New("this key signs its requests: update the client so it signs this one too")
-		}
-		return nil
-	}
-	pk, _ := base64.RawURLEncoding.DecodeString(req.Pubkey) // mintPersonal has already checked it
-	sig, err := base64.RawURLEncoding.DecodeString(req.Sig)
-	if err != nil || len(pk) != ed25519.PublicKeySize || !ed25519.Verify(pk, mintSignature(req.Pubkey, req.TS, req.BindIP, deref(req.Name), deref(req.VesselName)), sig) {
-		return errors.New("signature does not verify")
-	}
-	if d := now.Sub(time.Unix(req.TS, 0)); d > mintSkew || d < -mintSkew {
-		return errors.New("ts must be within 5 minutes of the server clock")
-	}
 	if m != nil && req.TS <= m.SignedTS {
 		return errors.New("ts must be later than the last signed request")
 	}
@@ -408,7 +384,8 @@ func (n *stationNames) nameTaken(name string, mine map[string]bool) bool {
 
 // applyNames stores a signed mint's names on its stations: the token's own, and the UDP station of the
 // requester's address when it binds it. A name that breaks a rule is skipped and the reason returned; the
-// mint still goes ahead, because a refused name must never stop a station sharing data.
+// mint still goes ahead, because a refused name must never stop a station sharing data. A line break is the
+// exception: checkMintFields refuses it before here, since the signed lines could not tell it from the next field.
 func (n *stationNames) applyNames(ids []string, req mintRequest, now time.Time) string {
 	if req.Name == nil && req.VesselName == nil {
 		return ""
@@ -469,7 +446,7 @@ func (n *stationNames) applyNames(ids []string, req mintRequest, now time.Time) 
 // stationsSchema is the stations table in the vessel record.
 const stationsSchema = `
 CREATE TABLE IF NOT EXISTS stations (
-	id          TEXT    PRIMARY KEY,           -- base station id: station:ed25519:<key>, udp:<hash>, mmsi:<n>
+	id          TEXT    PRIMARY KEY,           -- base station id: station:ed25519:<key>, station:mldsa44:<key hash>, udp:<hash>, mmsi:<n>
 	near        TEXT    NOT NULL DEFAULT '',   -- coverage label
 	own         INTEGER NOT NULL DEFAULT 0,    -- own vessel's MMSI, from its !AIVDO
 	name        TEXT    NOT NULL DEFAULT '',   -- chosen by the operator

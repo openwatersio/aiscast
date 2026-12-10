@@ -13,7 +13,7 @@ import (
 
 const (
 	anonConns, anonRate, anonArea             = 2, 20, 100.0 // per address, subscribe only
-	personalConns, personalRate, personalArea = 2, 50, 400.0 // self-minted, no expiry
+	personalConns, personalRate, personalArea = 2, 50, 400.0 // self-minted, no expiry unless the mint asks for a ttl
 	feederConns, feederRate                   = 5, 200       // earned: a personal token whose station is feeding, or a connection from a feeding UDP network; area unlimited
 	feederMinEvents24h                        = 1000         // events credited to the token's stations, or the network's UDP stations, in the last 24 h
 	anonMMSIs, personalMMSIs, feederMMSIs     = 10, 50, 200  // vessels that may be followed by MMSI or IMO per subscription
