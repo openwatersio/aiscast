@@ -90,7 +90,8 @@ export class UdpOut {
   }
 
   private isAishub(t: Target): boolean {
-    return /(^|\.)aishub\.net$/.test(t.host) || t.address === this.aishub.address;
+    // The built-in address counts whatever the resolver says: a blocklist or a captive portal can answer anything.
+    return /(^|\.)aishub\.net$/.test(t.host) || t.address === AISHUB_ADDRESS || t.address === this.aishub.address;
   }
 
   stop(): void {
@@ -104,14 +105,15 @@ export class UdpOut {
   // A sentence as these networks expect it: no TAG block, within NMEA's 82 characters, and own ship as a
   // received report (`VDM`), since they read a feed as what a receiver heard and many discard `VDO`.
   // `selfReported` marks a position no AIS radio transmitted, which goes everywhere but AISHub.
-  send(sentence: string, selfReported = false): void {
+  // Returns whether the sentence went to any destination.
+  send(sentence: string, selfReported = false): boolean {
     const socket = this.socket;
-    if (!socket) return;
+    if (!socket) return false;
     const targets = this.targets.filter((t) => t.address !== null && !(selfReported && this.isAishub(t)));
-    if (targets.length === 0) return;
+    if (targets.length === 0) return false;
     const plain = stripTag(sentence);
     // Rewriting VDO gives the sentence a fresh checksum, which must not vouch for one damaged on the way in.
-    if (!validChecksum(plain)) return;
+    if (!validChecksum(plain)) return false;
     const now = Date.now();
     const passing = fragmentOf(plain);
     if (passing) {
@@ -131,6 +133,7 @@ export class UdpOut {
         });
       }
     }
+    return true;
   }
 
   // Names are resolved here and not by each send: a lookup per sentence queues on Node's four-thread pool,

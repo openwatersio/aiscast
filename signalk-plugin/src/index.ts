@@ -266,10 +266,10 @@ export default function (app: ServerAPI): Plugin {
     );
     const up = new Uplink(l, dir, log);
     // Independent of the aiscast link and token: the other networks get the sentences straight from here.
-    const udp = new UdpOut(endpoints(config.share?.udp, log), log);
+    const udp = new UdpOut(endpoints(config.share?.udp, (msg) => app.error(msg)), log);
     const own = new OwnShip(app, (s, now) => {
       up.hear(s, now, SOURCE_TAG);
-      udp.send(s, true);
+      if (udp.send(s, true)) up.remember(s, now);
     });
     const down = new Downlink(
       app,
@@ -279,13 +279,13 @@ export default function (app: ServerAPI): Plugin {
         radiusNm,
         source: `${PLUGIN_ID}.net`,
         selfSub: () => selfSub,
-        onReceived: (s) => up.noteReceived(s),
+        onReceived: (s) => up.remember(s),
         // The plugin listens on `nmea0183`, never on `nmea0183out`, so this cannot feed back into the uplink.
         onInjected: relay0183
           ? (s) => {
               // A sentence relayed long after it arrived (a cached static, repeated for plotters) can come
               // back in from an echoing multiplexer; it is aiscast's then as much as when it first arrived.
-              up.noteReceived(s);
+              up.remember(s);
               events.emit("nmea0183out", s);
             }
           : undefined,
@@ -363,8 +363,10 @@ export default function (app: ServerAPI): Plugin {
       if (!(isOwn ? shareOwn : shareTargets)) return;
       up.hear(sentence, now, source);
       // A payload aiscast sent is not this boat's reception, and the other networks take receptions only.
-      // An own report the transponder did not transmit is, to them, a self-reported position.
-      if (!up.fromAiscast(sentence, now)) udp.send(sentence, notBroadcast);
+      if (up.isEcho(sentence, now)) return;
+      // An own report the transponder did not transmit is, to them, a self-reported position. What goes out
+      // is remembered: a destination that feeds back into this server would otherwise send it round forever.
+      if (udp.send(sentence, notBroadcast)) up.remember(sentence, now);
     };
     const onNmea = (sentence: unknown) => onSentence(sentence);
     const onN2k = (msg: unknown) => {

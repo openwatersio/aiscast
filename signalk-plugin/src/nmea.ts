@@ -33,7 +33,7 @@ export function asVDM(sentence: string): string {
 
 // Whether a sentence without a TAG block carries the checksum its characters add up to.
 export function validChecksum(sentence: string): boolean {
-  const m = /^[!$]([^*]*)\*([0-9A-Fa-f]{2})/.exec(sentence);
+  const m = /^[!$]([^*]*)\*([0-9A-Fa-f]{2})$/.exec(sentence.trim());
   return m !== null && xorChecksum(m[1]) === m[2].toUpperCase();
 }
 

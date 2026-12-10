@@ -44,6 +44,8 @@ describe("sentences for a plain NMEA 0183 listener", () => {
     expect(validChecksum(VDM.replace("*23", "*24"))).toBe(false);
     expect(validChecksum(VDM.replace("13HOI", "13HOJ"))).toBe(false);
     expect(validChecksum("!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0")).toBe(false);
+    expect(validChecksum(`${VDM}${VDM}`)).toBe(false); // two sentences run together by a lost line break
+    expect(validChecksum(`${VDM}\r\n`)).toBe(true);
   });
 
   it("rewrites own ship as a received sentence with a matching checksum", () => {

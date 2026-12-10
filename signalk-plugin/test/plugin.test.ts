@@ -311,6 +311,41 @@ describe("other AIS networks over UDP", () => {
     expect(got[0]).toMatch(/^!AIVDM,1,1,,[AB]?,B[^,]+,0\*[0-9A-F]{2}\r\n$/);
   });
 
+  it("does not send again a sentence that a destination feeds back into the server", async () => {
+    await start({ share: { position: true, udp: [{ host: "127.0.0.1", port }] } });
+    await until(() => got.length > 0); // the self-reported position, as a received report
+    const selfReport = got[0].trim();
+    app.emit("nmea0183", VDM);
+    await until(() => got.includes(`${VDM}\r\n`));
+    const sent = got.length;
+    app.emit("nmea0183", VDM); // both come back in on an input
+    app.emit("nmea0183", selfReport);
+    app.emit("nmea0183", VDM2);
+    await until(() => got.includes(`${VDM2}\r\n`));
+    await sleep(50);
+    expect(got).toHaveLength(sent + 1);
+    const published = server.frames.filter((f) => f.type === "publish").flatMap((f) => f.nmea as string[]);
+    expect(published.filter((s) => s.endsWith(VDM))).toHaveLength(1);
+  });
+
+  it("marks self-reported and not-broadcast reports for the AISHub exception", async () => {
+    const send = vi.spyOn(UdpOut.prototype, "send");
+    try {
+      await start({ share: { position: true, udp: [{ host: "127.0.0.1", port }] } });
+      await until(() => send.mock.calls.length > 0);
+      expect(send.mock.calls[0][1]).toBe(true); // built from GPS
+      send.mockClear();
+      app.emit("N2KAnalyzerOut", {
+        pgn: 129039,
+        fields: { userId: 123456789, longitude: 4.4, latitude: 52.1, aisTransceiverInformation: "Own information not broadcast" },
+      });
+      app.emit("nmea0183", VDM);
+      expect(send.mock.calls.map((c) => c[1])).toEqual([true, false]);
+    } finally {
+      send.mockRestore();
+    }
+  });
+
   it("keeps a self-reported position from AISHub, by its host name or its address", async () => {
     const byAddress = new UdpOut([{ host: "127.0.0.1", port }], () => {}, { host: "127.0.0.1", address: "127.0.0.1" });
     byAddress.start();
@@ -368,11 +403,10 @@ describe("other AIS networks over UDP", () => {
 
   it("resolves a host name, and reaches every destination", async () => {
     await start({ share: { udp: [{ host: "localhost", port }, { host: "127.0.0.1", port }] } });
-    await until(() => {
-      app.emit("nmea0183", VDM); // nothing goes to a name until it resolves
-      return got.length >= 2;
-    });
-    expect(new Set(got)).toEqual(new Set([`${VDM}\r\n`]));
+    await sleep(300); // nothing goes to a name until it resolves
+    app.emit("nmea0183", VDM);
+    await until(() => got.length >= 2);
+    expect(got).toEqual([`${VDM}\r\n`, `${VDM}\r\n`]);
   });
 
   it("keeps sending when aiscast gives no token", async () => {
