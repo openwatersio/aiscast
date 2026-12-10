@@ -1,7 +1,7 @@
 import type { Delta, Path, ServerAPI } from "@signalk/server-api";
 import { Parser } from "@signalk/nmea0183-signalk";
 import type { Frame, Link } from "./link.js";
-import { stripTag, xorChecksum } from "./nmea.js";
+import { asVDM, stripTag } from "./nmea.js";
 import { ownPosition } from "./ownship.js";
 
 export type ReceiveMode = "off" | "auto" | "always";
@@ -319,13 +319,6 @@ function isLive(time: string | undefined, now = Date.now()): boolean {
   const t = time ? Date.parse(time) : NaN;
   const age = now - t;
   return age >= 0 && age < LIVE_POSITION_FOR;
-}
-
-function asVDM(sentence: string): string {
-  const vdm = sentence.replace(/^([!$][A-Z]{2})VDO,/, "$1VDM,");
-  if (vdm === sentence) return sentence;
-  const body = vdm.split("*", 1)[0];
-  return `${body}*${xorChecksum(body.slice(1))}`;
 }
 
 const POSITION_TYPES = new Set([

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAis, isOwnShip, payloadKey, stripTag, tagged, xorChecksum } from "../src/nmea.js";
+import { asVDM, fragments, isAis, isOwnShip, payloadKey, stripTag, tagged, validChecksum, xorChecksum } from "../src/nmea.js";
 import { bbox, distanceNm } from "../src/downlink.js";
 
 const VDM = "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23";
@@ -35,5 +35,33 @@ describe("bbox", () => {
     expect(maxLat - minLat).toBeCloseTo(2, 5);
     expect(maxLon - minLon).toBeCloseTo(4, 2);
     expect(distanceNm(60, 10, 61, 10)).toBeCloseTo(60, 0);
+  });
+});
+
+describe("sentences for a plain NMEA 0183 listener", () => {
+  it("checks a sentence's checksum", () => {
+    expect(validChecksum(VDM)).toBe(true);
+    expect(validChecksum(VDM.replace("*23", "*24"))).toBe(false);
+    expect(validChecksum(VDM.replace("13HOI", "13HOJ"))).toBe(false);
+    expect(validChecksum("!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0")).toBe(false);
+    expect(validChecksum(`${VDM}${VDM}`)).toBe(false); // two sentences run together by a lost line break
+    expect(validChecksum(`${VDM}\r\n`)).toBe(true);
+  });
+
+  it("rewrites own ship as a received sentence with a matching checksum", () => {
+    expect(asVDM("!AIVDO,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*21")).toBe(VDM);
+    expect(asVDM(VDM)).toBe(VDM);
+  });
+
+  it("splits a message too long for one sentence, and leaves the rest alone", () => {
+    const payload = "53HOI:02@GCdI77;?@1@E=B1HE=<Dh0000000016<Pj::4000D0PC52CClQ@00000000000";
+    const body = `AIVDM,1,1,,A,${payload},2`;
+    const parts = fragments(`!${body}*${xorChecksum(body)}`, 3);
+    expect(parts).toEqual([
+      "!AIVDM,2,1,3,A,53HOI:02@GCdI77;?@1@E=B1HE=<Dh0000000016<Pj::4000D0PC52CClQ@,0*09",
+      "!AIVDM,2,2,3,A,00000000000,2*27",
+    ]);
+    expect(fragments(VDM, 3)).toEqual([VDM]);
+    expect(fragments(parts[0], 4)).toEqual([parts[0]]); // already a fragment
   });
 });
