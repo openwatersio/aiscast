@@ -2,7 +2,7 @@ import type { FileHandle } from "node:fs/promises";
 import { appendFile, mkdir, open, readdir, readFile, truncate, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { Frame, Link } from "./link.js";
-import { payloadKey, tagged } from "./nmea.js";
+import { fragmentOf, payloadKey, tagged } from "./nmea.js";
 
 const ACK_TIMEOUT = 30_000;
 const FLUSH_EVERY = 15_000; // in-memory backlog to disk; a crash loses at most this much
@@ -11,7 +11,11 @@ export const SEGMENT_MAX = 1024 * 1024; // bytes per segment file before the nex
 const READ_BYTES = 256 * 1024; // window one frame is read through; comfortably more than a full frame holds
 export const QUEUE_MAX_BYTES = 100 * 1024 * 1024;
 const CAP_EVERY = 60_000;
-const SEEN_TTL = 5 * 60_000; // payloads received from aiscast are never published back within this window
+// How long a payload aiscast sent, or the plugin relayed, counts as aiscast's when it turns up locally. An
+// echo (a multiplexer or a converter plugin handing the sentence back) arrives within seconds. Anything
+// later is the boat's own receiver hearing a report that has not changed, such as a name or an aid to
+// navigation, and the receiver's word stands.
+const SEEN_TTL = 30_000;
 const SEEN_MAX = 20_000;
 const SCAN_BATCH = 8; // segments read at once at start; the disk is usually an SD card
 const NEWLINE = 0x0a;
@@ -89,6 +93,7 @@ export class Uplink {
   private ackTimer: NodeJS.Timeout | null = null;
   private capTimer: NodeJS.Timeout | null = null;
   private seen = new Map<string, number>();
+  private verdicts = new Map<string, boolean>(); // open multi-sentence message → whether its first sentence was aiscast's
   private listing: string[] = []; // segment names, oldest first; the drain works from this, not readdir
   private sizes = new Map<string, number>(); // bytes per segment, kept up to date as they grow and go
   private stale = new Set<string>(); // segments done with that would not delete; retried by `sweep`
@@ -158,18 +163,29 @@ export class Uplink {
 
   // Remember a payload that came from aiscast so a local re-broadcast of it is not published back.
   noteReceived(sentence: string, now = Date.now()): void {
+    if ((fragmentOf(sentence)?.index ?? 1) > 1) return; // judged by its first sentence: see fromAiscast
     if (this.seen.size >= SEEN_MAX) this.pruneSeen(now);
     this.seen.set(payloadKey(sentence), now + SEEN_TTL);
   }
 
+  // Whether aiscast sent this payload recently, which makes a local copy of it a re-broadcast, not a reception.
+  // A multi-sentence message is judged whole, by its first sentence, which carries the MMSI. Its later
+  // sentences are too short to tell vessels apart: a class A static report ends in the padding of the
+  // destination field, the same characters for every vessel with a short destination.
+  fromAiscast(sentence: string, now = Date.now()): boolean {
+    const fragment = fragmentOf(sentence);
+    if (fragment && fragment.index > 1) return this.verdicts.get(fragment.id) ?? false;
+    const key = payloadKey(sentence);
+    const exp = this.seen.get(key);
+    const verdict = exp !== undefined && exp > now;
+    if (exp !== undefined && !verdict) this.seen.delete(key);
+    if (fragment) this.verdicts.set(fragment.id, verdict); // at most one entry per sequence id and channel
+    return verdict;
+  }
+
   // A sentence the boat's receiver heard, already filtered to AIS by the caller.
   hear(sentence: string, now = Date.now(), source?: string): void {
-    if (!this.enabled) return;
-    const exp = this.seen.get(payloadKey(sentence));
-    if (exp !== undefined) {
-      if (exp > now) return;
-      this.seen.delete(payloadKey(sentence));
-    }
+    if (!this.enabled || this.fromAiscast(sentence, now)) return;
     const line = tagged(sentence, now, source);
     if (this.link.open && !this.draining && this.backlog.length === 0) {
       this.pendingLive.push(line);

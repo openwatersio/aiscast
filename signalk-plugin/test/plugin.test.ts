@@ -1,3 +1,4 @@
+import { createSocket, type Socket } from "node:dgram";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createPublicKey, verify } from "node:crypto";
 import { join } from "node:path";
@@ -5,6 +6,7 @@ import { FullSignalK, type Delta, type Plugin } from "@signalk/server-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mintMessage } from "../src/identity.js";
 import createPlugin, { type Config, stationPageHelp } from "../src/index.js";
+import { endpoints, UdpOut } from "../src/udp.js";
 import { fakeApp, type FakeApp } from "./fake-app.js";
 import { startFakeServer, type FakeServer } from "./fake-server.js";
 
@@ -247,6 +249,261 @@ describe("uplink", () => {
     app.emit("nmea0183", VDM2);
     const f = await server.waitForFrame((f) => f.type === "publish");
     expect((f.nmea as string[]).map((s) => s.replace(/^\\[^\\]*\\/, ""))).toEqual([VDM2]);
+  });
+});
+
+describe("other AIS networks over UDP", () => {
+  const OWN = "!AIVDO,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*21"; // a transponder's own report, checksum intact
+  const OWN_AS_VDM = "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23";
+  let station: Socket;
+  let port: number;
+  let got: string[];
+
+  beforeEach(async () => {
+    got = [];
+    station = createSocket("udp4");
+    station.on("message", (m) => got.push(m.toString()));
+    await new Promise<void>((done) => station.bind(0, "127.0.0.1", done));
+    port = station.address().port;
+  });
+
+  afterEach(() => new Promise<void>((done) => station.close(() => done())));
+
+  it("sends targets and own ship as plain received sentences, one per datagram", async () => {
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("nmea0183", `\\c:1700000000*5F\\${VDM2}`);
+    app.emit("nmea0183", OWN);
+    app.emit("nmea0183", "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A");
+    await until(() => got.length === 2);
+    expect(got).toEqual([`${VDM2}\r\n`, `${OWN_AS_VDM}\r\n`]);
+  });
+
+  it("follows the Share switches, each for its own part", async () => {
+    await start({ share: { ownShip: false, udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("nmea0183", OWN);
+    app.emit("nmea0183", VDM);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${VDM}\r\n`]);
+  });
+
+  it("sends own ship alone when targets are not shared", async () => {
+    await start({ share: { targets: false, udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("nmea0183", VDM);
+    app.emit("nmea0183", OWN);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${OWN_AS_VDM}\r\n`]);
+  });
+
+  it("leaves out a sentence with a bad checksum, which rewriting own ship would otherwise repair", async () => {
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("nmea0183", VDO); // the fixture carries the VDM's checksum
+    app.emit("nmea0183", VDM);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${VDM}\r\n`]);
+  });
+
+  it("sends the self-reported position as a received class B report", async () => {
+    await start({ share: { position: true, udp: [{ host: "127.0.0.1", port }] } });
+    await until(() => got.length > 0);
+    expect(got[0]).toMatch(/^!AIVDM,1,1,,[AB]?,B[^,]+,0\*[0-9A-F]{2}\r\n$/);
+  });
+
+  it("keeps a self-reported position from AISHub, by its host name or its address", async () => {
+    const byAddress = new UdpOut([{ host: "127.0.0.1", port }], () => {}, { host: "127.0.0.1", address: "127.0.0.1" });
+    byAddress.start();
+    byAddress.send(VDM, true);
+    byAddress.send(VDM2);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${VDM2}\r\n`]);
+    byAddress.stop();
+
+    const sent: string[] = [];
+    const byName = new UdpOut([{ host: "data.aishub.net", port: 2222 }], () => {}, { host: "192.0.2.1", address: "192.0.2.1" });
+    (byName as unknown as { targets: { address: string }[] }).targets[0].address = "127.0.0.1";
+    (byName as unknown as { socket: unknown }).socket = { send: (line: string) => sent.push(line) };
+    byName.send(VDM, true);
+    byName.send(VDM2);
+    expect(sent).toEqual([`${VDM2}\r\n`]);
+  });
+
+  it("sends an NMEA 2000 own report that was not broadcast, as the transponder switch allows", async () => {
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("N2KAnalyzerOut", {
+      pgn: 129039,
+      fields: { userId: 123456789, longitude: 4.4, latitude: 52.1, aisTransceiverInformation: "Own information not broadcast" },
+    });
+    await until(() => got.length === 1);
+    expect(got[0]).toMatch(/^!AIVDM,1,1,,/);
+  });
+
+  it("splits an over-length NMEA 2000 class A static report into fragments", async () => {
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("N2KAnalyzerOut", {
+      pgn: 129794,
+      fields: { userId: 227006760, name: "SELKIE", callsign: "FAB1234", destination: "BERGEN", length: 30, beam: 8 },
+    });
+    await until(() => got.length === 2);
+    expect(got[0]).toMatch(/^!AIVDM,2,1,0,[AB]?,[^,]{60},0\*[0-9A-F]{2}\r\n$/);
+    expect(got[1]).toMatch(/^!AIVDM,2,2,0,[AB]?,[^,]{1,60},\d\*[0-9A-F]{2}\r\n$/);
+    expect(got.every((s) => s.length <= 82)).toBe(true);
+  });
+
+  it("numbers its own fragments apart from a multi-sentence message passing through", async () => {
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    const first = TYPE5[0].replace(",2,1,3,", ",2,1,0,");
+    const body = first.slice(1, first.indexOf("*"));
+    let sum = 0;
+    for (const c of body) sum ^= c.charCodeAt(0);
+    app.emit("nmea0183", `!${body}*${sum.toString(16).toUpperCase().padStart(2, "0")}`);
+    app.emit("N2KAnalyzerOut", { pgn: 129794, fields: { userId: 258857000, name: "SELKIE", callsign: "FAB1234", destination: "BERGEN", length: 30, beam: 8 } });
+    await until(() => got.length === 3);
+    expect(got[0]).toMatch(/^!AIVDM,2,1,0,/);
+    expect(got[1]).toMatch(/^!AIVDM,2,1,1,/);
+    expect(got[2]).toMatch(/^!AIVDM,2,2,1,/);
+  });
+
+  it("resolves a host name, and reaches every destination", async () => {
+    await start({ share: { udp: [{ host: "localhost", port }, { host: "127.0.0.1", port }] } });
+    await until(() => {
+      app.emit("nmea0183", VDM); // nothing goes to a name until it resolves
+      return got.length >= 2;
+    });
+    expect(new Set(got)).toEqual(new Set([`${VDM}\r\n`]));
+  });
+
+  it("keeps sending when aiscast gives no token", async () => {
+    server.keysStatus = 501;
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("nmea0183", VDM);
+    await until(() => got.length === 1);
+  });
+
+  it("never sends a payload that came from aiscast", async () => {
+    await start({ receive: { mode: "always" }, share: { udp: [{ host: "127.0.0.1", port }] } });
+    await server.waitForFrame((f) => f.type === "subscribe");
+    server.send({ type: "event", time: new Date().toISOString(), source: "kystverket", nmea: [VDM], mmsi: 227006760, msg_type: "PositionReport", lat: 1, lon: 1 });
+    await until(() => app.deltas.length === 1);
+    app.emit("nmea0183", VDM);
+    app.emit("nmea0183", VDM2);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${VDM2}\r\n`]);
+  });
+
+  it("sends another vessel's static report whole when its last sentence matches one aiscast sent", async () => {
+    await start({ receive: { mode: "always" }, share: { udp: [{ host: "127.0.0.1", port }] } });
+    await server.waitForFrame((f) => f.type === "subscribe");
+    server.send({ type: "event", time: new Date().toISOString(), source: "kystverket", nmea: TYPE5, mmsi: 227006760, msg_type: "ShipStaticData" });
+    await until(() => app.deltas.length > 0);
+    // A different vessel (another MMSI in the first sentence) with a short destination: the same padding.
+    const body = TYPE5[0].slice(1, TYPE5[0].indexOf("*")).replace("53HOI:0", "53noH:0");
+    let sum = 0;
+    for (const c of body) sum ^= c.charCodeAt(0);
+    const other = [`!${body}*${sum.toString(16).toUpperCase().padStart(2, "0")}`, TYPE5[1]];
+    for (const s of other) app.emit("nmea0183", s);
+    await until(() => got.length === 2);
+    expect(got).toEqual(other.map((s) => `${s}\r\n`));
+    const f = await server.waitForFrame((f) => f.type === "publish");
+    expect((f.nmea as string[]).map((s) => s.replace(/^\\[^\\]*\\/, ""))).toEqual(other);
+    got = [];
+    for (const s of TYPE5) app.emit("nmea0183", s); // aiscast's own report echoed back: neither sentence goes on
+    app.emit("nmea0183", VDM2);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${VDM2}\r\n`]);
+  });
+
+  it("lets the boat's receiver win once an echo of aiscast's copy would be long over", async () => {
+    await start({ receive: { mode: "always" }, share: { udp: [{ host: "127.0.0.1", port }] } });
+    await server.waitForFrame((f) => f.type === "subscribe");
+    const t0 = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(t0);
+      server.send({ type: "event", time: new Date(t0).toISOString(), source: "kystverket", nmea: [STATIC], mmsi: 258857000, msg_type: "StaticDataReport" });
+      await until(() => app.deltas.length > 0);
+      app.emit("nmea0183", STATIC); // an echo, seconds after aiscast's copy
+      vi.setSystemTime(t0 + 31_000);
+      app.emit("nmea0183", STATIC); // the vessel's next, unchanged, static report on VHF
+      await until(() => got.length > 0);
+      await sleep(50);
+      expect(got).toEqual([`${STATIC}\r\n`]);
+      const f = await server.waitForFrame((f) => f.type === "publish");
+      expect((f.nmea as string[]).map((s) => s.replace(/^\\[^\\]*\\/, ""))).toEqual([STATIC]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still knows a static as aiscast's when the relay repeats it minutes after it arrived", async () => {
+    const out: string[] = [];
+    app.on("nmea0183out", (s: string) => out.push(s));
+    await start({ receive: { mode: "always" }, share: { udp: [{ host: "127.0.0.1", port }] } });
+    await server.waitForFrame((f) => f.type === "subscribe");
+    const position = () => ({ type: "event", time: new Date().toISOString(), source: "kystverket", nmea: [VDM2], mmsi: 258857000, msg_type: "PositionReport", lat: 1, lon: 1 });
+    const t0 = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(t0);
+      server.send({ type: "event", time: new Date(t0).toISOString(), source: "kystverket", nmea: [STATIC], mmsi: 258857000, msg_type: "StaticDataReport" });
+      server.send(position());
+      await until(() => out.includes(STATIC));
+      out.length = 0;
+      vi.setSystemTime(t0 + 7 * 60_000); // long past the time a payload is remembered from its arrival
+      server.send(position());
+      await until(() => out.includes(STATIC)); // the cached static, repeated for plotters
+      app.emit("nmea0183", STATIC); // a multiplexer echoing the relay back in
+      app.emit("nmea0183", VDM);
+      await until(() => got.length > 0);
+      await sleep(50);
+      expect(got).toEqual([`${VDM}\r\n`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the destinations in the status line", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    try {
+      await start({ receive: { mode: "off" }, share: { udp: [{ host: "127.0.0.1", port }] } });
+      vi.advanceTimersByTime(5_000);
+      expect(app.status.at(-1)).toMatch(/\(queue 0\)  UDP ×1  ↓ off  connected$/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves out destinations it cannot send to, and repeats", () => {
+    const warned: string[] = [];
+    const list = endpoints(
+      [
+        { host: " 5.9.207.224 ", port: 5321 },
+        { host: "5.9.207.224", port: 5321 },
+        { host: "Data.AISHub.net", port: 2222 },
+        { host: "data.aishub.net", port: 2222 },
+        { host: "::1", port: 5321 },
+        { host: "data.aishub.net:2222", port: 2222 },
+        { host: "", port: 5321 },
+        { host: "data.aishub.net", port: 0 },
+        { host: "data.aishub.net", port: 80.5 },
+        { host: "two words", port: 1234 },
+        { host: "data.aishub.net" },
+        null,
+      ],
+      (m) => warned.push(m),
+    );
+    expect(list).toEqual([
+      { host: "5.9.207.224", port: 5321 },
+      { host: "data.aishub.net", port: 2222 },
+    ]);
+    expect(warned).toHaveLength(8);
+    expect(endpoints(undefined, () => {})).toEqual([]);
+    expect(endpoints("data.aishub.net", (m) => warned.push(m))).toEqual([]);
+    expect(warned).toHaveLength(9);
   });
 });
 
