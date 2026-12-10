@@ -382,7 +382,7 @@ func (p *Pipeline) requestClaims(r *http.Request) (*Claims, error) {
 	return p.orAnonymous(cl, r), nil
 }
 
-// ---- personal tokens: POST /v1/keys {"pubkey": "<base64 ed25519 public key>"} ----
+// ---- personal tokens: POST /v1/keys {"pubkey": ..., "ts": ..., "sig": ...} ----
 // The server holds a separate personal-tier issuer key (PERSONAL_ISSUER_KEY, base64 seed); what it mints is
 // bounded by personalClaims, so a compromised box can only hand out personal-tier access.
 
@@ -408,15 +408,16 @@ var personalIssuer = func() (string, ed25519.PrivateKey) {
 var keysLimit = newLimiter(keysPerMinute) // personal-token requests per address per minute: one is all a client needs
 
 // mintRequest asks for a personal token, over POST /v1/keys or the /v1/stream register frame. ts and sig prove
-// the requester holds the key: sig signs mintSignature with it. A request that names the station must be
-// signed, and once a key has signed, every later request for it must be too.
+// the requester holds the key: sig signs mintSignature with it, and every request must carry them.
 type mintRequest struct {
 	Pubkey     string  `json:"pubkey"`
+	Alg        string  `json:"alg,omitempty"`         // ed25519 (the default) or mldsa44
 	BindIP     bool    `json:"bind_ip"`               // also claim the requester's address, so its UDP station counts as this token's
 	Name       *string `json:"name,omitempty"`        // the operator's name for the station; "" clears it
 	VesselName *string `json:"vessel_name,omitempty"` // the boat's name, from the Signal K plugin; "" clears it
+	TTL        *int64  `json:"ttl,omitempty"`         // seconds until the token expires; absent = never, and present must be in range
 	TS         int64   `json:"ts,omitempty"`          // unix seconds
-	Sig        string  `json:"sig,omitempty"`         // base64url ed25519 signature by pubkey
+	Sig        string  `json:"sig,omitempty"`         // base64url signature by pubkey
 }
 
 // mintError is a refused mint: the message is safe to show the client, and status is what /v1/keys answers.
@@ -435,44 +436,46 @@ func (p *Pipeline) mintPersonal(ip string, req mintRequest) (token string, c Cla
 	if priv == nil {
 		return "", Claims{}, "", &mintError{http.StatusNotImplemented, "personal tokens not enabled"}
 	}
-	pk, derr := base64.RawURLEncoding.DecodeString(req.Pubkey)
-	if derr != nil || len(pk) != ed25519.PublicKeySize {
-		return "", Claims{}, "", &mintError{http.StatusBadRequest, "pubkey must be a base64url ed25519 public key"}
+	k, kerr := parseMintKey(req.Alg, req.Pubkey)
+	if kerr != nil {
+		return "", Claims{}, "", kerr
 	}
-	if p.renameAuth.key.Equal(ed25519.PublicKey(pk)) {
+	if k.ed != nil && p.renameAuth.key.Equal(k.ed) {
 		return "", Claims{}, "", &mintError{http.StatusForbidden, "this key is reserved for staff station names"}
 	}
+	if ferr := checkMintFields(req); ferr != nil {
+		if req.Sig == "" {
+			p.stats.keysRefusedUnsigned.Add(1)
+		}
+		return "", Claims{}, "", ferr
+	}
 	now := time.Now()
-	if cerr := p.names.checkMint(req, now); cerr != nil {
+	c = personalClaims(kid, k.sub(), now)
+	if cerr := p.names.checkMint(stationSource(c.Sub), k, req, now); cerr != nil {
 		return "", Claims{}, "", &mintError{http.StatusForbidden, cerr.Error()}
 	}
-	c = personalClaims(kid, "ed25519:"+req.Pubkey, now)
+	if req.TTL != nil {
+		c.Exp = now.Unix() + *req.TTL
+	}
 	if req.BindIP {
 		c.UDP = []string{ip}
 	}
-	if req.Sig != "" {
-		ids := []string{stationSource(c.Sub)}
-		if req.BindIP {
-			ids = append(ids, udpStation(ip))
-		}
-		nameErr = p.names.applyNames(ids, req, now)
-		// The lock and the replay guard are saved before the token exists: a crash between the two must not
-		// leave a token whose key the next process would let mint unsigned. Without a store (STORE=off) they
-		// last as long as the process.
-		if werr := p.names.write(ids); werr != nil {
-			log.Printf("stations: %v", werr)
-			return "", Claims{}, "", &mintError{http.StatusInternalServerError, "could not save the station; try again"}
-		}
+	ids := []string{stationSource(c.Sub)}
+	if req.BindIP {
+		ids = append(ids, udpStation(ip))
+	}
+	nameErr = p.names.applyNames(ids, req, now)
+	// The replay guard is saved before the token exists: a crash between the two must not let the next process
+	// accept the same signed request again. Without a store (STORE=off) it lasts as long as the process.
+	if werr := p.names.write(ids); werr != nil {
+		log.Printf("stations: %v", werr)
+		return "", Claims{}, "", &mintError{http.StatusInternalServerError, "could not save the station; try again"}
 	}
 	token, serr := signToken(priv, c)
 	if serr != nil { // a signing failure is ours, not the client's
 		return "", Claims{}, "", &mintError{http.StatusInternalServerError, serr.Error()}
 	}
-	if req.Sig == "" {
-		p.stats.keysUnsigned.Add(1)
-	} else {
-		p.stats.keysSigned.Add(1)
-	}
+	p.stats.keysMinted.Add(1)
 	return token, c, nameErr, nil
 }
 
@@ -481,14 +484,14 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST {\"pubkey\": \"<base64url ed25519 public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
+		http.Error(w, "POST {\"pubkey\": \"<base64url public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
 		return
 	}
 	if p.limited(w, keysLimit, clientIP(r)) {
 		return
 	}
 	var req mintRequest
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req) != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -499,10 +502,7 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, me.msg, me.status)
 		return
 	}
-	out := map[string]any{"token": tok, "claims": c}
-	if req.Sig != "" { // verified, or the mint would have been refused: lets a client tell this server from one that ignores sig
-		out["signed"] = true
-	}
+	out := map[string]any{"token": tok, "claims": c, "signed": true} // lets a client tell this server from one that ignores sig
 	if nameErr != "" {
 		out["name_error"] = nameErr
 	}
