@@ -191,10 +191,11 @@ const clientMax = 48
 // for one that is absent, too long, or holds anything but the characters a product is written in. The rest of
 // the header, which describes the machine, is never kept.
 func clientProduct(ua string) string {
-	p, _, _ := strings.Cut(strings.TrimSpace(ua), " ")
-	if p == "" || len(p) > clientMax {
+	f := strings.Fields(ua) // a tab separates a product from what follows as a space does
+	if len(f) == 0 || len(f[0]) > clientMax {
 		return ""
 	}
+	p := f[0]
 	for _, r := range p {
 		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-._+/", r)) {
 			return ""

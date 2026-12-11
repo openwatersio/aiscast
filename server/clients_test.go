@@ -18,13 +18,14 @@ func TestClientProduct(t *testing.T) {
 	for ua, want := range map[string]string{
 		"AIS-catcher/0.61": "AIS-catcher/0.61",
 		"signalk-aiscast/1.4.0 node/24.1 (linux; arm)": "signalk-aiscast/1.4.0",
-		"  curl/8.7.1":                    "curl/8.7.1",
-		"Mozilla/5.0 (X11; Linux x86_64)": "Mozilla/5.0",
-		"AIS-catcher":                     "AIS-catcher",
-		"":                                "",
-		"<script>alert(1)</script>":       "",
-		"name/1\x00":                      "",
-		strings.Repeat("a", clientMax+1):  "",
+		"AIS-catcher/0.61\t(linux)":                    "AIS-catcher/0.61",
+		"  curl/8.7.1":                                 "curl/8.7.1",
+		"Mozilla/5.0 (X11; Linux x86_64)":              "Mozilla/5.0",
+		"AIS-catcher":                                  "AIS-catcher",
+		"":                                             "",
+		"<script>alert(1)</script>":                    "",
+		"name/1\x00":                                   "",
+		strings.Repeat("a", clientMax+1):               "",
 	} {
 		if got := clientProduct(ua); got != want {
 			t.Errorf("clientProduct(%q) = %q, want %q", ua, got, want)
