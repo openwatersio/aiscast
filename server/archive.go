@@ -204,6 +204,16 @@ const bufferedMark = " buffered"
 // transport a record arrived on. When both marks apply, publishedMark comes first.
 const publishedMark = " published"
 
+// stationsMark follows the station of a publish whose TAG s: names the publisher's own stations,
+// synthesizedMark that of a sentence a node's hub built rather than heard, and relayedMark that of an event a
+// node's hub served. Replay files them as live did. They come before the other two, in this order, so a reader
+// that knows only those still finds them.
+const (
+	stationsMark    = " stations"
+	synthesizedMark = " synthesized"
+	relayedMark     = " relayed"
+)
+
 // hourGrace is how long past its end an hour stays open. Receptions near a boundary arrive a little
 // out of receive-time order (a snapshot fetched just before the hour is ingested just after it), and
 // closing on each switch would upload a file still being written, over and over.
@@ -232,6 +242,15 @@ func (a *archive) handle(rx Reception, files map[string]*hourFile) {
 		ioFatal(err)
 	} else {
 		station := rx.Station
+		if rx.Stations {
+			station += stationsMark
+		}
+		if rx.Synthesized {
+			station += synthesizedMark
+		}
+		if rx.Relayed {
+			station += relayedMark
+		}
 		if rx.Published {
 			station += publishedMark // replay needs it to take the body as a line, as live did
 		}

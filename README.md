@@ -18,7 +18,7 @@ Run an AIS receiver? [Connect it to Open Waters](https://openwaters.io/ais/contr
 
 ## Run a node
 
-aiscast nodes form one network. A node connects on start to each node listed in [server/peers.go](server/peers.go) and proves its node key. Once that node's operator approves the key, the two nodes exchange what their own volunteer receivers hear. Government feeds and aggregates stay out of it, and nothing is passed on to a third node. The list holds Open Waters. Your node's key is in `node.key`, and the server logs it at start as `node ed25519:...`. To ask Open Waters for approval, write to hello@openwaters.io with that key. [server/README.md](server/README.md#peer-network) covers the protocol.
+aiscast nodes form one network around a hub, Open Waters, listed in [server/peers_list.go](server/peers_list.go). On start, a node mints a token at the hub for its node key, publishes what its own volunteer receivers hear, and subscribes to everything the hub serves, including other nodes' receivers. The node's key is in `node.key`, and the server logs its account at start as `node mldsa44:...`. The hub serves a new node the whole stream once its stations earn the feeder tier, thinned at the feeder rate. To get it without thinning, write to hello@openwaters.io with that account. [docs/federation.md](docs/federation.md) covers how a node uses the stream.
 
 ## Contribute code
 

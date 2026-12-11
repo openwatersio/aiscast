@@ -24,6 +24,7 @@ jobs:
           cache-dependency-path: server/go.sum
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      - run: go vet -tags nonetwork ./...
       - run: go test ./...
       - run: npx --yes @redocly/cli@2.56.1 lint openapi.json
       # The runner is linux/amd64 like the box, so the build is native.
@@ -32,6 +33,13 @@ jobs:
         with:
           name: aiscast-linux
           path: server/aiscast-linux
+          retention-days: 7
+      # The browser tests' server, kept off the network so CI never mints a token at a real peer or publishes there.
+      - run: go build -trimpath -tags nonetwork -o aiscast-e2e .
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aiscast-e2e
+          path: server/aiscast-e2e
           retention-days: 7
 
   deploy:
@@ -147,7 +155,7 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # The web client in a browser, against the server binary the test job built, fed by
+  # The web client in a browser, against the nonetwork server binary the test job built, fed by
   # Digitraffic. client/e2e/ has the tests.
   client-e2e:
     needs: test
@@ -164,9 +172,9 @@ jobs:
           cache-dependency-path: package-lock.json
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: aiscast-linux
+          name: aiscast-e2e
           path: ${{ runner.temp }}/aiscast
-      - run: chmod +x "$RUNNER_TEMP/aiscast/aiscast-linux"
+      - run: chmod +x "$RUNNER_TEMP/aiscast/aiscast-e2e"
       - run: npm ci
       - id: playwright
         run: echo "version=$(node -p 'require("@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
@@ -178,7 +186,7 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:e2e
         env:
-          AISCAST_BIN: ${{ runner.temp }}/aiscast/aiscast-linux
+          AISCAST_BIN: ${{ runner.temp }}/aiscast/aiscast-e2e
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:

@@ -41,6 +41,13 @@ func personalClaims(kid, sub string, now time.Time) Claims {
 // !AIVDO has its events relabelled mmsi:<n> (see ownOf) and earns nothing here: that label is self-reported, so
 // counting it would let one spoofed VDO borrow another station's count. Such a station feeds with a token instead.
 func (p *Pipeline) effective(c *Claims, ip string) *Claims {
+	// A node the operator lists in NODE_SUBS carries a whole network: the peer role, without rate, area or
+	// vessel limits, and without the publish limit.
+	if c != nil && c.Role == "personal" && p.nodeSubs[c.Sub] {
+		e := *c
+		e.Role, e.Rate, e.Area, e.MMSIs = "peer", 0, 0, 0
+		return &e
+	}
 	if c == nil || c.Feeder || (c.Role != "personal" && c.Role != "anonymous") {
 		return c
 	}
@@ -79,8 +86,9 @@ func netKey(ip string) string {
 	return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
-// lowTrust marks sources that cannot be authenticated: UDP senders, named by hash or by their own AIVDO, and
-// peer nodes, whose receptions are self-reported. Neither corroborates a vessel, and both wait for corroboration.
+// lowTrust marks sources that cannot be authenticated: UDP senders, named by hash or by their own AIVDO, and the
+// volunteer receptions a node gets from its hub, which the hub streams before it has corroborated a UDP sender's and
+// which name no station this node can check. None corroborates a vessel, and all wait for corroboration.
 func lowTrust(source string) bool {
 	return strings.HasPrefix(source, "udp:") || strings.HasPrefix(source, "mmsi:") || strings.HasPrefix(source, peerSource+":")
 }

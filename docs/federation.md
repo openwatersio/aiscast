@@ -1,220 +1,87 @@
-# Federation protocol
+# Federation
 
-AIS servers that speak this protocol form one network. Each node connects to the nodes it peers with, proves who it is with an ed25519 key, and, once the other node's operator approves that key, exchanges what its own volunteer receivers hear as it arrives. This document is for anyone writing a server that joins the network. It describes every message a node sends and receives. aiscast is the reference implementation: [server/peers.go](../server/peers.go) and the `/v1/stream` handler in [server/stream.go](../server/stream.go).
+AIS servers form a network by connecting to each other as ordinary clients. A **node** mints a token at a **peer**, publishes what its own volunteer receivers hear, and subscribes to everything the peer serves. The peer needs nothing node-specific: it serves a node like any client that publishes and subscribes on one token.
+
+This document is for anyone writing a server that joins a network as a node. aiscast is the reference implementation: [server/peers.go](../server/peers.go) for the node side, and the `/v1/stream` handler in [server/stream.go](../server/stream.go) for the peer side. The stream API at [openwaters.io/api/ais](https://openwaters.io/api/ais/) documents every frame in full. This document covers how a node uses it.
 
 The words MUST, SHOULD and MAY are used as in RFC 2119.
 
 ## Overview
 
-A connection has two ends. The **dialer** opens a WebSocket to the other node's `/v1/stream` endpoint. The **receiver** accepts it. Either node can be either end, and a node usually dials every node it peers with. One connection carries data in both directions:
+1. The node mints a personal token with a signed `POST /v1/keys`, once, for a key it keeps.
+2. It opens a WebSocket to the peer's `/v1/stream` with that token.
+3. It sends one `subscribe` frame with `own: false`, and gets every event the peer serves, less what the node published.
+4. It sends its own volunteer receptions in `publish` frames, each sentence tagged with the station that heard it. A peer that lists the node files each of those as a station of its own.
 
-1. The dialer sends a signed proof of its node key in an HTTP header on the WebSocket upgrade.
-2. The receiver checks the proof. If the key is approved, it answers with a `welcome` frame in the `peer` role, carrying its own key and a signature over the dialer's proof.
-3. The dialer checks that signature. It then sends a `subscribe` frame for the receiver's shared receptions, which arrive as `event` frames, and sends its own as `publish` frames.
+Data travels one hop. A node never publishes what it got from a peer, so nothing loops. Every node connected to a peer still sees every other node's receivers, because the peer serves them to all its clients.
 
-Data travels one hop. A node never passes on what it got from a peer, so receptions cannot loop.
+## Node key and token
 
-## Transport
+A node keeps one key pair, its identity on the peer. aiscast uses ML-DSA-44 (FIPS 204) and keeps the 32-byte seed in `node.key`. An ed25519 key works the same way. Losing the key gives the node a new identity on the peer, with new station ids.
 
-The connection is a WebSocket (RFC 6455) over TLS, on the same `/v1/stream` endpoint ordinary clients use. The dialer MUST NOT offer a subprotocol.
+The node mints a token with `POST /v1/keys`, signing the request with the key as every mint is signed. The request format, the signed message and an ML-DSA-44 test vector are in [server/README.md](../server/README.md#ml-dsa-44-test-vector). A node SHOULD leave `ttl` out, so the token never expires, and SHOULD mint again only when the peer refuses the token. The peer accepts the WebSocket upgrade first, then sends an `error` frame such as `invalid token` or `token expired` in place of the `welcome` and closes. `token revoked` means the peer's operator has removed the node, and a new token for the same key would be refused the same way, so the node SHOULD NOT mint again.
 
-Every message is one WebSocket text frame holding one JSON object with a `type` field. A receiver MUST ignore fields it does not know, so new fields can be added without a new version.
+The token's subject is the node's account on the peer: `mldsa44:<16 bytes of the key's SHA-256>` or `ed25519:<key>`, both in unpadded base64url. The welcome frame carries it as `sub`. The peer files the node's data under `station:<sub>`.
 
-A receiver MAY limit frame sizes, connection rates and concurrent connections. It refuses a connection over its limits with an HTTP error before the upgrade, or an [`error`](#error) frame after it.
-
-## Node identity
-
-A node's identity is an ed25519 key pair. The node creates the 32-byte seed once and keeps it. Losing it gives the node a new identity, which needs approval again.
-
-A node key is written as `ed25519:` followed by the 32-byte public key in unpadded base64url (RFC 4648 §5, no `=`). For example:
-
-```
-ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg
-```
-
-This string is the node's id everywhere: in approval lists, in the `welcome` frame, and in the source labels of its data on other nodes.
+A node MUST NOT connect to itself. aiscast compiles its peer list into the binary, so a server on that list dials itself on start. It recognizes this when its own issuer keys verify the token it just minted, and stops dialing that entry.
 
 ## Connecting
 
-The dialer opens the WebSocket to the receiver's stream URL, such as `wss://ais.openwaters.io/v1/stream`, with two request headers:
+The node opens a WebSocket (RFC 6455) over TLS to the peer's stream URL, with two request headers:
 
 ```
 User-Agent: <software>/<version>
-Aiscast-Node: <pubkey>.<unix ms>.<signature>
+Authorization: Bearer <token>
 ```
 
-`User-Agent` names the software, so operators can tell nodes from other clients. aiscast sends `aiscast/<git revision>`.
+`User-Agent` names the software, so the peer's operator can tell nodes from other clients. aiscast sends `aiscast/<git revision>`. The node offers no subprotocol: a socket that negotiates `mqtt` is a different service.
 
-`Aiscast-Node` is the proof. Its three parts are joined by `.`:
+TLS authenticates the peer. The node only ever dials out, so it needs no proof of the peer's identity beyond the certificate.
 
-- `pubkey`: the node's public key in unpadded base64url, without the `ed25519:` prefix.
-- `unix ms`: the current time in milliseconds since the Unix epoch, in decimal.
-- `signature`: the ed25519 signature over the message below, in unpadded base64url.
+The peer answers with a `welcome` frame carrying the token's `sub`, its `role`, and the limits in effect.
 
-The signed message is four lines joined by a single LF (`\n`), with no trailing newline:
-
-```
-aiscast-node
-<pubkey>
-<host>
-<unix ms>
-```
-
-`host` is the authority of the URL being dialed, as it appears in the URL: the host name, plus `:port` when the URL names a port. The receiver checks the signature against the `Host` header of the request, so a proof made for one node does not open a connection to another.
-
-The dialer MUST make a new proof for every connection. It sends no token: the proof is its only credential.
-
-## Verifying the proof
-
-The receiver MUST check, in order:
-
-1. The header has three `.`-separated parts, the key decodes to 32 bytes, the time parses as an integer, and the signature verifies over the message built with the request's `Host` header.
-2. The time is within 5 minutes of the receiver's clock, in either direction.
-3. The key is not the receiver's own. The dialer MUST stop dialing that entry when it gets the `this node` error. This is how a node skips itself when its own address is on its peer list.
-
-If a check fails, the receiver sends the matching [`error`](#error) frame in place of a `welcome` and closes the connection.
-
-Then the receiver looks the key up in its approval list:
-
-- **Approved**: the receiver MUST reject a proof whose time is not later than the last proof it accepted for that key, with the error `node proof already used`. This stops a captured header from opening a second connection. It then serves the connection in the `peer` role.
-- **Not approved**: the receiver SHOULD log the key, the `User-Agent` and the remote address, so the operator sees a new node as soon as it starts. It serves the connection as the anonymous client it otherwise is, and MUST NOT exchange data with it.
-
-A receiver that has no node key of its own cannot sign the reply, so it MUST serve every node as an anonymous client.
-
-## Messages
-
-| Frame | Sent by | When |
-| --- | --- | --- |
-| [`welcome`](#welcome) | receiver | First, once the proof is checked |
-| [`subscribe`](#subscribe) | dialer | Once, after a verified `welcome` |
-| [`unsubscribe`](#unsubscribe) | dialer | To stop events without closing |
-| [`event`](#event) | receiver | One per shared reception |
-| [`publish`](#publish) | dialer | Batches of the dialer's own receptions |
-| [`ack`](#ack) | receiver | One per `publish`, in order |
-| [`error`](#error) | receiver | When a check or a frame fails |
-
-A receiver answers a frame it cannot parse with the error `bad frame`, and one with an unknown `type` with `unknown type`, and keeps the connection open. The stream API at [openwaters.io/api/ais](https://openwaters.io/api/ais/) has more frames, such as `register` and `key`, that a peer does not use.
-
-### welcome
-
-The first frame on every connection. In the `peer` role:
+## Subscribing
 
 ```json
-{
-  "type": "welcome",
-  "sub": "ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
-  "role": "peer",
-  "node": "ed25519:uvxxvq06xeS2PpyCFu5xo0quxlci7tvKcotOmzzM45Y",
-  "node_sig": "bLO1YRL1xIjNAGFZScgyvpsC4yjNbz5emQDy2x9WqmgoLzzloHeWt6wO1cgMHgH-ef-IsUrZINn7XTlwtrJ_Dg",
-  "terms": "https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md",
-  "limits": { "publish": true, "publish_frame": 1000, "connects_per_min": 20 }
-}
+{ "type": "subscribe", "own": false }
 ```
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `type` | string | `welcome` |
-| `sub` | string | The dialer's node key. |
-| `role` | string | `peer` for an approved node. Anything else means the dialer is not approved. |
-| `node` | string | The receiver's node key. Present only in the `peer` role. |
-| `node_sig` | string | The receiver's ed25519 signature, in unpadded base64url, over `aiscast-node-reply`, an LF, and the dialer's whole `Aiscast-Node` header value. Present only in the `peer` role. |
-| `terms` | string | The contributor agreement the data is shared under. Publishing is acceptance. |
-| `limits` | object | The limits in effect, below. |
+A `subscribe` with no `bbox`, `mmsi` or `imo` asks for everything. `own: false` leaves out events whose `source` is the subscriber's own, `station:<sub>` or `peer:<sub>`, which covers all of a node's stations. The node already has those receptions. Without `own`, or with `own: true`, the peer sends them as it does to any client.
 
-`limits` holds:
+A node SHOULD NOT ask for a `snapshot`. It replays each vessel's last report, however old, and a node with no newer report would take it as the vessel's current position. A peer that has just restored its vessels from storage also sends those reports without NMEA.
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `publish` | boolean | Whether this connection may send `publish` frames. |
-| `publish_frame` | integer | The most sentences one `publish` frame may carry. |
-| `publish_per_min` | integer | Sentences a minute this connection may publish. Absent for a peer, which has no such limit. |
-| `connects_per_min` | integer | Connections a minute this address may open. |
-| `conns`, `rate`, `area`, `mmsis`, `bbox` | | Subscription limits for ordinary clients. Absent for a peer, meaning unlimited. |
+A subscription to everything needs a token without an area limit. A personal token has one, so the peer refuses the frame with the error `bbox not allowed for this key` and keeps the connection open. The node can lift that limit in two ways:
 
-An unapproved node gets the welcome an anonymous client gets, without `node` or `node_sig`:
+- Its stations feed enough to earn the feeder tier. A feeder's stream is unlimited in area but thinned at 200 messages a second.
+- The peer's operator lists its `sub` in `NODE_SUBS`. A listed node's token gets the `peer` role: no rate, area or vessel limits, and no publish limit.
 
-```json
-{
-  "type": "welcome",
-  "sub": "anon:203.0.113.7",
-  "role": "anonymous",
-  "terms": "https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md",
-  "limits": { "conns": 2, "rate": 20, "area": 100, "mmsis": 10, "publish": false, "connects_per_min": 20 }
-}
-```
+Limits are set when a connection opens. A node whose subscription was refused SHOULD keep publishing and reconnect later to ask again. aiscast reconnects after an hour and logs its `sub` with a request to be listed.
 
-The dialer MUST check that `role` is `peer` and that `node_sig` verifies under the key in `node` over its own proof. If either check fails, the dialer MUST NOT subscribe or publish. It SHOULD keep the connection open and wait, since that is what an unapproved node or a server without federation looks like, and SHOULD log that it is waiting for approval.
+## Events
 
-The `node` key is the label the dialer gives everything it receives on this connection.
+Each `event` frame is one transmission, as the peer kept it after deduplication. A node needs these fields:
 
-### subscribe
+| Field | Meaning |
+| --- | --- |
+| `time` | When the message was transmitted, RFC 3339 in UTC. |
+| `source` | Who the peer got it from: a feed such as `kystverket`, or a contributor such as `station:<sub>`, `udp:<hash>` or `mmsi:<n>`. |
+| `station` | The receiver that heard it, `source` or `source/<receiver>`. |
+| `nmea` | The sentences, possibly with a TAG block. |
+| `license` | The license the data is served under. |
+| `attribution` | The credit line a display must show. |
+| `synthesized` | Whether the peer built the sentence rather than receiving it over VHF, such as a report rebuilt from a feed that delivers JSON. |
 
-```json
-{ "type": "subscribe", "origin": "local" }
-```
+aiscast files what it gets from a peer like this:
 
-`origin: "local"` asks for exactly the set the receiver shares with peers (see [What a node shares](#what-a-node-shares)). The receiver ignores any other fields in the frame. On a peer connection it MUST refuse a `subscribe` without `origin: "local"`, and on any other connection it MUST refuse `origin`. A refusal is an `error` frame, and the connection stays open.
+- A volunteer's reception (`station:`, `udp:`, `mmsi:` or `peer:` sources) as `peer:<peer name>`, with its station kept as `peer:<peer name>/<station>`. It is licensed CC0 under the [contributor agreement](contributor-agreement.md).
+- A feed's reception as `<feed>:<peer name>`, such as `kystverket:example`. Its license and credit go by the part before the colon, so they stay with it. Its `/metrics` series stay apart from the node's own connection to that feed, while `/v1/stats` counts both under the feed.
+- An event whose source has no license known to the node is dropped, since the node could not serve it on the right terms.
+- `synthesized` is kept, so a sentence the peer built is never served as a VHF reception.
+- The event's `time` is kept however late it arrives, since some feeds reach the peer a minute or more after transmission. A report older than the vessel's last position doesn't move the vessel. aiscast keeps such a report from a feed in history when it fits the track, and keeps one from `peer:` data out of history, as it does for any volunteer.
 
-No events arrive until the first `subscribe`. Sending another replaces the subscription.
+A node SHOULD keep a peer's volunteer receptions at low trust: the peer streams a UDP sender's receptions before anything corroborates them, and the node cannot check the stations behind them. aiscast treats `peer:` data like an anonymous UDP sender's. It never makes a vessel trusted by itself, and it reaches the node's raw feed only once another source has heard the vessel. A peer's feeds are trusted as the node's own would be.
 
-### unsubscribe
-
-```json
-{ "type": "unsubscribe" }
-```
-
-Stops events until the next `subscribe`. The connection stays open, and publishing continues.
-
-### event
-
-One per shared reception. Multi-part messages arrive as all their parts in one frame.
-
-```json
-{
-  "type": "event",
-  "id": "15f3d25469c1de49dbcb36baea34eed6",
-  "time": "2025-12-06T05:46:40Z",
-  "source": "station:ed25519:x",
-  "license": "CC0-1.0",
-  "attribution": "Open Waters AIS (https://openwaters.io/ais/)",
-  "station": "station:ed25519:x",
-  "channel": "A",
-  "nmea": ["!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"],
-  "mmsi": 244670316,
-  "msg_type": "PositionReport",
-  "lat": 52.37,
-  "lon": 4.89,
-  "message": { "MessageID": 1, "UserID": 244670316, "Valid": true, "...": "..." },
-  "synthesized": false
-}
-```
-
-A dialer needs only `time`, `station` and `nmea`:
-
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `time` | string | When the message was transmitted, RFC 3339 in UTC: the source's own timestamp when it is within 30 seconds of the receiver's clock, else the time it arrived. |
-| `station` | string | The receiver's id for the station that heard it: `station:<sub>` or `station:<sub>/<receiver>` for an authenticated contributor, `udp:<hash>` for a UDP sender, or `mmsi:<n>` for a UDP sender that reported its own position. |
-| `nmea` | array of strings | The sentences as received, possibly with a TAG block. Always present on a peer connection. |
-
-The rest follow the stream API:
-
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `id` | string | Identifies the message content, not the reception. An unchanged static message rebroadcast every few minutes keeps its `id`. |
-| `source` | string | The source kind and sender, the same as `station` without any `/<receiver>` part. |
-| `license` | string | The source's license, `CC0-1.0` for everything shared with a peer. |
-| `attribution` | string | The credit line a display must show. |
-| `channel` | string | `A` or `B`, or empty when not known. |
-| `mmsi` | integer | The transmitting vessel or station. |
-| `msg_type` | string | The aisstream.io message type name, such as `PositionReport` or `ShipStaticData`. |
-| `lat`, `lon` | number | The vessel's last known position, also on static messages. Absent until a position has been heard. |
-| `message` | object | The decoded message, with the field names of [go-ais](https://github.com/BertoldVdb/go-ais) (`UserID` is the MMSI). |
-| `synthesized` | boolean | Always `false` on a peer connection, since a node shares only receptions heard over VHF. |
-
-### publish
-
-The dialer's own shared receptions:
+## Publishing
 
 ```json
 {
@@ -226,131 +93,54 @@ The dialer's own shared receptions:
 }
 ```
 
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `nmea` | array of strings | Sentences, each with an NMEA 4.10 TAG block. All parts of a multi-part message go in the same frame, in order. |
-| `replay` | boolean | Each sentence's TAG time is when it was heard, even if that is old. aiscast always sets it on a peer connection. |
+| Field | Meaning |
+| --- | --- |
+| `nmea` | Sentences, each with an NMEA 4.10 TAG block. All parts of a multi-part message go in the same frame, in order. |
+| `replay` | Each sentence's TAG time is when it was heard, even if that is old. The peer takes the TAG time for any past time and treats reports more than 60 seconds old as history: archived, and not streamed live. |
 
 Each sentence carries a TAG block in place of any it had:
 
-- `s:` names the station that heard it, with `,`, `*` and `\` each replaced by `_`.
+- `s:` names the node's station that heard it: its own station id, such as `station:ed25519:x`, with `,`, `*` and `\` each replaced by `_`.
 - `c:` is the reception time in Unix milliseconds.
 - The two-hex-digit checksum after `*` is the XOR of every byte between the leading `\` and the `*`.
 
-A frame may carry up to `publish_frame` sentences. The receiver drops any past that and counts only the ones it took in the `ack`. The dialer SHOULD batch sentences and SHOULD flush at least once a second. aiscast flushes at 500 sentences or every second.
+For a node with the `peer` role, the peer files each sentence by its `s:`, so the node's receivers are counted and shown apart:
 
-`replay: true` covers a volunteer flushing a backlog or a link that stalled. The receiver SHOULD take the TAG time for any past time, and treat reports more than 60 seconds old as history: archived, and not streamed live. It SHOULD hold future TAG times to its usual skew window.
+- A token-fed station, `s:station:...`, as `station:<sub>/<s>`. The peer treats it like any token-fed station: authenticated by the token, trusted without waiting for corroboration, and revoked with the token.
+- An anonymous UDP sender, `s:udp:...` or `s:mmsi:...`, as source `peer:<sub>` and station `peer:<sub>/<s>`. Anyone who can reach the node's UDP port can send it sentences, so the node relays them without vouching for them, and the peer keeps them at low trust as it would its own UDP senders. They are revoked with the token too.
 
-### ack
+For a node without that role, the peer files an `s:udp:...` or `s:mmsi:...` as the single low-trust station `peer:<sub>`, and every other `s:` as a path inside one receiver, `station:<sub>`. A node SHOULD tag a UDP sender by its address rather than by an MMSI its own-ship reports claim, since a sender can claim any MMSI.
 
-One per `publish` frame, in order, with the number of sentences accepted:
+A frame may carry up to `publish_frame` sentences, from the welcome's limits. The peer drops any past that and counts only the ones it took in the `ack`. The node SHOULD batch sentences and SHOULD flush at least once a second. aiscast flushes at 500 sentences or every second.
 
-```json
-{ "type": "ack", "n": 2 }
-```
+### What a node publishes
 
-The dialer MAY ignore it.
+A node publishes its own volunteer receptions: sentences heard by receivers whose operators contribute them under the contributor agreement, including their own-ship reports (`!AIVDO`) as sent. The peer uses an own-ship report as it would from a station feeding it directly, to name the station by its vessel. It MUST NOT publish:
 
-### error
-
-```json
-{ "type": "error", "error": "node proof does not verify" }
-```
-
-`error` is one of these messages:
-
-| Message | When | Then |
-| --- | --- | --- |
-| `malformed node proof` | The `Aiscast-Node` header does not have three parts. | The receiver closes the connection. |
-| `node proof does not verify` | A part does not decode, or the signature does not verify for this host. | The receiver closes the connection. |
-| `node proof must be within 5 minutes of the server clock` | The proof's time is too far from the receiver's clock. | The receiver closes the connection. |
-| `this node` | The dialer reached its own key. | The receiver closes the connection, and the dialer stops dialing this entry. |
-| `node proof already used` | An approved key sent a proof no later than its last one. | The receiver closes the connection. |
-| `concurrent streams per address exceeded` | The address already holds its limit of connections. | The receiver closes the connection. |
-| `a peer node subscribes with origin=local` | A peer sent `subscribe` without `origin: "local"`. | The connection stays open, unsubscribed. |
-| `origin=local is for approved peers` | A connection that is not a peer sent `origin`. | The connection stays open. |
-| `publish requires a token` | A connection that is not a peer, such as an unapproved node, sent `publish`. | The connection stays open, and nothing is ingested. |
-| `bad frame` | A frame does not parse as a JSON object with the expected field types. | The connection stays open. |
-| `unknown type` | A frame has a `type` the receiver does not know. | The connection stays open. |
-
-A dialer that reads events too slowly fills the receiver's buffer for it. The receiver then closes the connection with WebSocket status 1008 and the reason `client too slow`, without an `error` frame.
-
-## What a node shares
-
-A node shares only its own volunteer receptions: sentences heard by receivers whose operators contribute them under the contributor agreement. It MUST NOT share:
-
-- Government feeds and partner aggregates, such as Kystverket, Digitraffic, AISHub or aisstream.io. Every node can pull those itself, and some may not be re-served.
+- Government feeds and partner aggregates, such as Kystverket, Digitraffic or AISHub. A peer pulls the ones it wants itself, and some may not be re-served.
 - Messages it re-encoded or made up, such as reports built from a boat's GPS.
-- Own-ship reports (`!AIVDO`).
 - Anything it got from a peer.
-- Receptions it does not yet trust. aiscast holds back an anonymous UDP sender's receptions until another source has heard the same vessel.
 
-When several copies of one transmission arrive, a node shares only the copy it kept. If a feed's or a peer's copy arrived first, the node's own volunteer copy is a duplicate and is not shared.
-
-## Labelling and trust
-
-Each side rewrites what it receives into a TAG block, the same way as a `publish` frame: an `event`'s `station` and `time` become `s:` and `c:`. It then labels it with the other node's key:
-
-- source: `peer:<node key>`
-- station: `peer:<node key>/<station>`, where `<station>` is the TAG `s:` value
-
-Peer data is licensed CC0 under the same [contributor agreement](contributor-agreement.md) as volunteer data. A node that re-serves it SHOULD keep the `peer:` source label and credit "Open Waters AIS (https://openwaters.io/ais/)".
-
-Peer data is self-reported: nothing on the receiving node confirms it. aiscast treats it like an anonymous UDP sender's data. It never makes a vessel trusted by itself, it reaches the raw feed only after another source has heard the vessel, and a late report from it is never accepted into a vessel's history. Other implementations SHOULD apply the same caution.
+When several copies of one transmission arrive, a node publishes only the copy it kept. If a feed's or a peer's copy arrived first, the node's own volunteer copy is a duplicate and is not published.
 
 ## Keeping the connection
 
-Both ends SHOULD send WebSocket ping control frames. aiscast pings every 30 seconds and closes a connection whose ping goes unanswered for 10 seconds. A dialer SHOULD start pinging before it reads the `welcome`, so a receiver that accepts the upgrade and then stalls is dropped and redialed.
+The node SHOULD send WebSocket ping control frames. aiscast pings every 30 seconds and closes a connection whose ping goes unanswered for 10 seconds.
 
-The dialer MUST reconnect when the connection ends, with backoff. aiscast starts at 1 second, doubles up to 5 minutes, and resets after a connection that lasted more than a minute. It stops only on the `this node` error.
+The node MUST reconnect when the connection ends, with backoff. aiscast starts at 1 second, doubles up to 5 minutes, and resets after a connection that lasted more than a minute.
 
-Approval needs no change on the dialer's side. An unapproved dialer that stays connected, or keeps redialing, is welcomed as a peer on its next connection after the receiver's operator approves it.
-
-## Test vector
-
-These values let you check an implementation's signing and TAG blocks. They are made with fixed seeds and must never be used as real keys.
-
-| | |
-| --- | --- |
-| Dialer seed | `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8` (bytes 0 to 31) |
-| Dialer key | `ed25519:A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg` |
-| Receiver seed | `__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA` (bytes 255 down to 224) |
-| Receiver key | `ed25519:uvxxvq06xeS2PpyCFu5xo0quxlci7tvKcotOmzzM45Y` |
-| Host | `ais.example.org` |
-| Time | `1765000000000` |
-
-Signed message, with `\n` for LF:
-
-```
-aiscast-node\nA6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg\nais.example.org\n1765000000000
-```
-
-`Aiscast-Node` header:
-
-```
-A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg.1765000000000.GZ078fjqZ4ULduVTZIB4gXa4xQtTpjod5K3pAERN0OW3w9ZTgMAjQV3rjWYOewAFoGQM1nWPzKe6BisPIfKtBw
-```
-
-`node_sig` from the receiver:
-
-```
-bLO1YRL1xIjNAGFZScgyvpsC4yjNbz5emQDy2x9WqmgoLzzloHeWt6wO1cgMHgH-ef-IsUrZINn7XTlwtrJ_Dg
-```
-
-TAG block for station `station:ed25519:x` at that time:
-
-```
-\s:station:ed25519:x,c:1765000000000*30\!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23
-```
-
-## Joining the network
-
-aiscast compiles its peer list into [server/peers.go](../server/peers.go). Today it holds Open Waters, at `wss://ais.openwaters.io/v1/stream`. To join, run a node that dials it, and send its node key to hello@openwaters.io. Add the Open Waters key to your own approval list so you accept its connections too.
+A node that reads events too slowly fills the peer's buffer for it. The peer then closes the connection with WebSocket status 1008 and the reason `client too slow`.
 
 ## Limitations
 
-- The network is a star around Open Waters. Data travels one hop, so nodes other than Open Waters don't see each other's receivers.
-- The proof binds the host name, which the receiver reads from the request's `Host` header. A node that receives another node's proof could replay it within five minutes to a server that accepts any `Host`.
-- Nothing checks the CC0 terms on peer data. They rest on each node serving the same contributor agreement, which approval is expected to confirm.
-- Moderation is local. Revoking a station or purging data on one node does not reach data it already sent to a peer.
-- Receptions made while a connection is down are not sent when it comes back.
+- A node narrows its subscription as any client does, by `bbox`, `mmsi` or `imo`. It cannot ask for only some sources, such as only volunteer data.
+- Events the peer served while the link was down are missing on the node.
+- The peer drops what an unlisted node publishes past the personal publish limit. aiscast does not read the `ack` counts, so it logs nothing.
+- Revoking works per token, so the peer can only remove a node's data as a whole, not one of its stations.
+- Nothing checks the CC0 terms on a node's data. They rest on the node serving the same contributor agreement.
+
+## Future improvements
+
+- **Filtering by source.** A `subscribe` that names the sources it wants, so a node that pulls feeds itself can ask a peer for only volunteer data, and one that pulls none can ask for everything.
+- **Catching up after a gap.** A cursor in each event, and a `subscribe` that resumes from one, so a node gets what the peer served while the link was down.
+- **Moderation across peers.** A way for a peer to tell its nodes about revoked stations and purged data, so they can drop what they already got.

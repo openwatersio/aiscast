@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -27,6 +26,14 @@ type Reception struct {
 	Body       string
 	Buffered   bool // sender replays an offline backlog: sentences with a TAG time older than replayAge are archived, not emitted
 	Published  bool // a /v1/stream publish line: replay must take the body as a line, never an AIS-catcher envelope
+	// Stations: a volunteer's TAG s: that is a volunteer id names a receiver of its own (a node's stations),
+	// filed as <source>/<s>, rather than a path inside one receiver.
+	Stations bool
+	// Synthesized: the sentence was built by the hub it came from, not received over VHF.
+	Synthesized bool
+	// Relayed: a node's hub served it live, so its TAG time is the event's however late; the vessel's stale check,
+	// not replayAge, keeps an old one from overwriting a newer position.
+	Relayed bool
 }
 
 // Event is one decoded AIS message after reassembly and dedupe.
@@ -141,27 +148,25 @@ type Pipeline struct {
 	smu  sync.RWMutex
 	subs map[*subscriber]struct{}
 
-	auth          *verifier // issuer public keys for access tokens
-	stations      *stationStats
-	feeder        *udpFeeder         // optional: forward received (non-synthesized) events to an aggregator
-	nodeKey       ed25519.PrivateKey // this node's key (peers.go); nil = no peering
-	nodeSub       string             // nodeKey as a sub; a peer connection from it is refused
-	approvedPeers map[string]bool    // node subs given the peer role (PEERS_APPROVED)
-	udp           []*udpListener     // ingest sockets; /metrics counts datagrams per listener
-	last          atomic.Int64
-	probeLast     atomic.Int64 // unix time of the last event the loopback probe received; 0 = probe not running
-	rate          rateSample   // events/s over the last logStats interval; /v1/stats
-	usage         usageCounters
-	recordCounts  atomic.Pointer[recordCounts] // the vessel record's counts, refreshed each minute; nil without a record
-	lastBySource  sync.Map                     // source → time.Time of last event; /metrics reads it
-	delays        delayStats
-	mcp           *mcpService // /mcp: the cache as tools for AI assistants
-	streams       streamGauge // open streams by protocol and tier; /metrics
-	requests      requestMetrics
-	fanout        struct{ v0, v1, sse, nmea fanoutCounter }
-	names         *stationNames
-	renameAuth    stationRenameAuth
-	stats         struct {
+	auth         *verifier // issuer public keys for access tokens
+	stations     *stationStats
+	feeder       *udpFeeder      // optional: forward received (non-synthesized) events to an aggregator
+	nodeSubs     map[string]bool // NODE_SUBS: token subs of the nodes served without stream limits
+	udp          []*udpListener  // ingest sockets; /metrics counts datagrams per listener
+	last         atomic.Int64
+	probeLast    atomic.Int64 // unix time of the last event the loopback probe received; 0 = probe not running
+	rate         rateSample   // events/s over the last logStats interval; /v1/stats
+	usage        usageCounters
+	recordCounts atomic.Pointer[recordCounts] // the vessel record's counts, refreshed each minute; nil without a record
+	lastBySource sync.Map                     // source → time.Time of last event; /metrics reads it
+	delays       delayStats
+	mcp          *mcpService // /mcp: the cache as tools for AI assistants
+	streams      streamGauge // open streams by protocol and tier; /metrics
+	requests     requestMetrics
+	fanout       struct{ v0, v1, sse, nmea fanoutCounter }
+	names        *stationNames
+	renameAuth   stationRenameAuth
+	stats        struct {
 		keysMinted, keysRefusedUnsigned                                                                                                               atomic.Int64 // personal-token mints, and requests refused for not being signed
 		parseErr, decodeFail, dup, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, uncorroborated, pingTimeouts, invalidMMSI atomic.Int64
 		bySource                                                                                                                                      sync.Map // source → *counterT
@@ -339,9 +344,10 @@ func (p *Pipeline) ingestLine(rx Reception) {
 	t := rx.RecvTime
 	// A buffered line's past TAG time is taken beyond maxSkew: the replayAge check above has already
 	// vetted it, and falling back to receive time would compress a flushed backlog's last minute of
-	// movement into the seconds of the flush — positions implying hundreds of knots. Future stamps
-	// stay held to maxSkew, buffered or not.
-	if st := tagTime(vdm.TagBlock.Time); !st.IsZero() && (absDur(st.Sub(t)) <= maxSkew || rx.Buffered && st.Before(t)) {
+	// movement into the seconds of the flush — positions implying hundreds of knots. A relayed line's is
+	// taken too: the hub served it live, and the vessel's stale check keeps an old one from moving it.
+	// Future stamps stay held to maxSkew, buffered or not.
+	if st := tagTime(vdm.TagBlock.Time); !st.IsZero() && (absDur(st.Sub(t)) <= maxSkew || (rx.Buffered || rx.Relayed) && st.Before(t)) {
 		t = st
 	} else if !rx.SourceTime.IsZero() && absDur(rx.SourceTime.Sub(t)) <= maxSkew {
 		t = rx.SourceTime
@@ -354,8 +360,22 @@ func (p *Pipeline) ingestLine(rx Reception) {
 	// not another receiver, so its events keep the receiver's own station id. The tagged id above still
 	// keeps each path's fragments apart. Feeds keep the split: their s: names real receivers, such as
 	// BarentsWatch's terrestrial and satellite networks.
-	if volunteer(rx.Source) {
+	// A peer's publish with stations names its own stations, whose ids are volunteer ids; any other s: is a path.
+	if volunteer(rx.Source) && !(rx.Stations && volunteer(vdm.TagBlock.Source)) {
 		station = rx.Station
+	}
+	// A node's UDP sender, s:udp: or s:mmsi:, is anyone who could reach the node's port: the node relays it, it does
+	// not vouch for it. It is filed as peer:<sub>, low trust like any relayed volunteer data, rather than as the
+	// token's authenticated station, whatever the token's role: one the hub has not listed keeps a single station.
+	tag := vdm.TagBlock.Source
+	relayedUDP := strings.HasPrefix(rx.Source, "station:") && (strings.HasPrefix(tag, "udp:") || strings.HasPrefix(tag, "mmsi:"))
+	var relayedFrom string
+	if relayedUDP {
+		relayedFrom = peerSource + ":" + strings.TrimPrefix(rx.Source, "station:")
+		station = relayedFrom
+		if rx.Stations {
+			station += "/" + tag
+		}
 	}
 	// The station before any relabel below: a feed's receiver path, a volunteer's receiver, a UDP sender's address.
 	// Own-ship allowances follow it, since a relabel would give a sender a fresh one per MMSI.
@@ -363,6 +383,9 @@ func (p *Pipeline) ingestLine(rx Reception) {
 	// A UDP sender that transmits !AIVDO (own ship) has told us who it is: key it by MMSI from then on.
 	// Self-reported and spoofable, so this is an identity label, never a trust upgrade.
 	source := rx.Source
+	if relayedUDP {
+		source = relayedFrom
+	}
 	if strings.HasPrefix(source, "udp:") {
 		p.mu.Lock()
 		if vdm.Type == "VDO" {
@@ -377,7 +400,7 @@ func (p *Pipeline) ingestLine(rx Reception) {
 	}
 	// TAG s:self on an own-ship sentence is signalk-aiscast building reports from GPS on a boat with no
 	// transponder: not a VHF reception. VDO-only, so the tag cannot mislabel received traffic as synthesized.
-	p.emit(&Event{Time: t, RecvTime: rx.RecvTime, Source: source, Station: station, Channel: ch, Payload: pkt.Payload, Packet: pkt.Packet, Sentences: sentences, Synthesized: vdm.Type == "VDO" && vdm.TagBlock.Source == "self", Own: vdm.Type == "VDO", Sender: sender})
+	p.emit(&Event{Time: t, RecvTime: rx.RecvTime, Source: source, Station: station, Channel: ch, Payload: pkt.Payload, Packet: pkt.Packet, Sentences: sentences, Synthesized: rx.Synthesized || vdm.Type == "VDO" && vdm.TagBlock.Source == "self", rebuilt: rx.Synthesized, Own: vdm.Type == "VDO", Sender: sender})
 }
 
 // ingestPacket takes an already-decoded message from a non-NMEA source (Digitraffic JSON, a peer's structs).

@@ -318,7 +318,7 @@ func (s *stationStats) rows(now time.Time, counts map[string]stationCount) []sta
 		// line to the UDP port or claim any MMSI with !AIVDO, and a re-keyed sender leaves a udp: row at every restart
 		// until its next own-ship sentence, so nothing in the series tells a real one from these.
 		if c.source == "udp" || c.source == "mmsi" || retiredStation(c.source) ||
-			c.source == peerSource && (strings.Contains(id, "/udp:") || strings.Contains(id, "/mmsi:")) { // a peer's UDP stations alike
+			c.source == peerSource && (strings.Contains(id, "/udp:") || strings.Contains(id, "/mmsi:")) { // the hub's UDP stations alike
 
 			continue
 		}
@@ -362,8 +362,11 @@ func seriesSource(id, kind string) string {
 	if !strings.HasPrefix(id, kind+":") {
 		return kind
 	}
-	if kind == peerSource { // peer:<node>/<station>: the source is the node, as live rows carry it
-		id, _, _ = strings.Cut(id, "/")
+	// peer:<hub>/<station>, a node's station:<sub>/<station>, a hub feed's kystverket:<hub>/<receiver>: the source is
+	// the part before the slash, as live rows carry it. An operator-issued subject may hold a slash of its own; a node's
+	// is a key, which never does.
+	if owner, rest, ok := strings.Cut(id, "/"); ok && (kind != "station" || nodeStation(strings.TrimPrefix(owner, "station:"), rest)) {
+		return owner
 	}
 	return id
 }

@@ -30,6 +30,8 @@ func TestTagSplitsFeedStationsOnly(t *testing.T) {
 	p := testPipeline(t)
 	now := time.Now()
 	p.Ingest(Reception{Source: "station:mmsi:368168720", Station: "station:mmsi:368168720", RecvTime: now, Body: `\s:n2k*7E\!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23`})
+	// Only a peer-role publish (Stations) files an s: that is a station id as a station of its own.
+	p.Ingest(Reception{Source: "station:mmsi:368168720", Station: "station:mmsi:368168720", RecvTime: now, Body: tagLine("station:ed25519:x", now, "!AIVDM,1,1,,B,14eGkT002lo<6sfL22EC<2Qn080A,0*11")})
 	p.Ingest(Reception{Source: "udp:abc", Station: "udp:abc", RecvTime: now, Body: `\s:n2k*7E\!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0*6E`})
 	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now, Body: `\s:2573010*7B\!BSVDM,1,1,,B,13noH:00000H@P@RSPEakGK@0D33,0*43`})
 	var ids []string
