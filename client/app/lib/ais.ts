@@ -686,10 +686,11 @@ export function isVolunteer(source: string | undefined): boolean {
  * The receiver behind a volunteer's station id, the server that relayed it, and any path inside it. A node's
  * receiver, `station:mldsa44:N/station:ed25519:x`, and a peer's, `peer:mldsa44:N/udp:ab12`, are the last volunteer id
  * in theirs, via the part before it. A path, `n2k` in `station:mmsi:368168720/n2k`, follows the receiver. Undefined for
- * a feed's.
+ * a feed's, whatever its path holds.
  */
 function receiverOf(id: string): { receiver: string; via?: string; path?: string } | undefined {
   const parts = id.split("/");
+  if (!isVolunteer(parts[0])) return undefined;
   const i = parts.map((p) => isVolunteer(p)).lastIndexOf(true);
   if (i < 0) return undefined;
   return { receiver: parts[i]!, via: i > 0 ? parts[i - 1] : undefined, path: parts.slice(i + 1).join("/") || undefined };

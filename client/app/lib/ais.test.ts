@@ -573,6 +573,7 @@ describe("stationTitles", () => {
     expect(stationTitle({ station: "udp:ec7cca876017" })).toBe("Anonymous …6017");
     expect(stationTitle({ station: "station:ed25519:mFbn0k5uAk_PRO8CpX7H/n2k" })).toBe("Anonymous …pX7H");
     expect(stationTitle({ station: "somefeed" })).toBe("somefeed");
+    expect(stationTitle({ station: "somefeed/station:foo" })).toBe("somefeed/station:foo");
     // A node's receiver and its relayed UDP sender at the hub, and the hub's station as a node files it.
     expect(stationTitle({ station: "station:mldsa44:N/station:ed25519:mFbn0k5uAk_PRO8CpX7H" })).toBe("Anonymous …pX7H");
     expect(stationTitle({ station: "peer:mldsa44:N/udp:ec7cca876017" })).toBe("Anonymous …6017");
