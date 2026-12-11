@@ -11,6 +11,7 @@ groups:
       # Capacity. Plan on 4 vCPU of sustained use on the shared 8 vCPU box.
       - alert: AiscastCPUHigh
         expr: sum(rate(process_cpu_seconds_total{job="aiscast"}[30m])) > 2
+        keep_firing_for: 15m
         labels: {severity: warning}
         annotations:
           summary: aiscast is using {{ $value | printf "%.1f" }} vCPU over 30 minutes
@@ -181,11 +182,11 @@ groups:
 
       # 20 TB a month is included; each TB over costs €1.
       - alert: EgressHigh
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 4e6
+        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 6e6
         labels: {severity: warning}
         annotations:
           summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: A 10 TB a month pace.
+          description: A 15 TB a month pace.
       - alert: EgressCritical
         expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
         labels: {severity: critical}
