@@ -303,7 +303,7 @@ func TestOwnStations(t *testing.T) {
 		t.Error("revoking an operator-issued node")
 	}
 	b.auth.revoked[nodeSub(key)] = true
-	if !b.auth.revokedStation(want) || b.auth.revokedStation("station:ed25519:x") || !b.auth.revokedStation(stationSource(nodeSub(key))+"/rx1") || !b.auth.revokedStation(relayed+"/udp:abc") || b.auth.revokedStation("peer:openwaters/udp:abc") {
+	if !b.auth.revokedStation(want) || b.auth.revokedStation("station:ed25519:x") || !b.auth.revokedStation(stationSource(nodeSub(key))+"/rx1") || !b.auth.revokedStation(relayed+"/udp:abc") || !b.auth.revokedStation(relayed) || b.auth.revokedStation("peer:openwaters/udp:abc") {
 		t.Error("revoking a node does not cover its stations alone")
 	}
 }

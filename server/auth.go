@@ -225,8 +225,10 @@ var errBadToken = errors.New("invalid token")
 // revokedStation is whether id is the station of a token subject in REVOKED_SUBS.
 func (v *verifier) revokedStation(id string) bool {
 	sub, ok := strings.CutPrefix(id, "station:")
-	if relayed, isPeer := strings.CutPrefix(id, peerSource+":"); isPeer && strings.Contains(relayed, "/") {
-		sub, ok = relayed, true // a node's relayed UDP sender, peer:<sub>/udp:<hash>, goes with the node's token
+	if relayed, isPeer := strings.CutPrefix(id, peerSource+":"); isPeer {
+		// A node's relayed UDP senders, peer:<sub>/udp:<hash>, or peer:<sub> from a node the hub has not listed, go
+		// with the node's token.
+		sub, ok = relayed, true
 	}
 	if !ok || v == nil {
 		return false
