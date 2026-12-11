@@ -275,6 +275,7 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 	// up to 65,536 packets per session. Sessions are clean, so nothing survives a reconnect on either side;
 	// a retransmit across one is a repeat like any other, and the pipeline's dedupe window catches it.
 	inflight := map[uint16]struct{}{}
+	client := clientProduct(r.Header.Get("User-Agent"))
 	for {
 		readDeadline()
 		pk, err := readMQTTPacket(br)
@@ -298,6 +299,7 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 				inflight[id] = struct{}{}
 			}
 			now := time.Now()
+			fed := false
 			for _, line := range bytes.Split(f.b, []byte{'\n'}) {
 				if qos == 2 && redelivered {
 					break
@@ -310,6 +312,10 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 					break
 				}
 				p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: string(line), Published: true})
+				fed = true
+			}
+			if fed { // every publish, so a station another client fed meanwhile shows this one again
+				p.names.noteFeed(src, "mqtt", client)
 			}
 			var ack []byte
 			switch qos {

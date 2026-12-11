@@ -156,6 +156,8 @@ export interface Station {
   name_from?: "staff" | "operator" | "vessel";
   mmsi?: number; // the station's own vessel
   near?: string; // the town or region nearest the traffic it hears
+  via?: "mqtt" | "http" | "ws" | "udp"; // how a volunteer's station last fed
+  client?: string; // the software it last fed with, such as "AIS-catcher/0.61"
   uptime_7d?: number | null; // share of the last 7 days' hours it sent in, 0 to 1; null while unknown
   hours?: number[]; // a station's own page only: messages in each hour of 7 days, oldest first
   hours_from?: string; // a station's own page only: the UTC hour hours starts at
@@ -325,6 +327,8 @@ export interface Stats {
     volunteer_total: number;
     volunteer_active: number;
     by_source: Record<string, number>;
+    by_via: Record<string, number>; // volunteer stations by how each last fed
+    by_client: Record<string, number>; // and by the software each last fed with
   };
   vessels: {
     total: number; // every vessel the network has heard

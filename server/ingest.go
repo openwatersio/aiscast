@@ -69,16 +69,25 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	src := stationSource(id)
+	lines := 0 // sentences handed to ingest: a post with none says nothing about how the station feeds
 	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
-		if !p.ingestCatcher(src, body, now) {
+		n, ok := p.ingestCatcherLines(src, body, now)
+		if !ok {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
+		lines = n
 	} else {
 		sc := bufio.NewScanner(bytes.NewReader(body))
 		for sc.Scan() {
 			p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: sc.Text()})
+			if strings.TrimSpace(sc.Text()) != "" {
+				lines++
+			}
 		}
+	}
+	if lines > 0 {
+		p.names.noteFeed(src, "http", clientProduct(r.Header.Get("User-Agent")))
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -89,13 +98,19 @@ func stationSource(sub string) string { return "station:" + sub }
 
 // ingestCatcher archives and ingests one jsonaiscatcher envelope; replay feeds archived envelopes back here.
 func (p *Pipeline) ingestCatcher(src string, body []byte, now time.Time) bool {
+	_, ok := p.ingestCatcherLines(src, body, now)
+	return ok
+}
+
+// ingestCatcherLines is ingestCatcher that also counts the sentences the envelope carried.
+func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (lines int, ok bool) {
 	var env jsonaiscatcher
 	if err := json.Unmarshal(body, &env); err != nil {
-		return false
+		return 0, false
 	}
-	now, ok := p.admit(now)
+	now, ok = p.admit(now)
 	if !ok {
-		return true // shutting down: dropped from both archives, never half recorded
+		return 0, true // shutting down: dropped from both archives, never half recorded
 	}
 	defer p.release()
 	if shadowSample("catcher") {
@@ -106,9 +121,12 @@ func (p *Pipeline) ingestCatcher(src string, body []byte, now time.Time) bool {
 		st, _ := time.Parse("20060102150405", m.RxTime)
 		for _, line := range m.NMEA {
 			p.ingestLine(Reception{Source: src, Station: src, RecvTime: now, SourceTime: st, Body: line})
+			if strings.TrimSpace(line) != "" {
+				lines++
+			}
 		}
 	}
-	return true
+	return lines, true
 }
 
 // stationSalt keys the UDP station ids. STATION_SALT keeps them stable across restarts; unset = per-boot random.

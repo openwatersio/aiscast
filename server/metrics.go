@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"runtime"
@@ -462,6 +463,8 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	p.writeStationMetrics(w, time.Now())
+
 	metricHead(w, "aiscast_unmapped_fields_total", "counter", "source fields outside the capture set and the waiver ledger")
 	unmappedFld.Range(func(k, v any) bool {
 		site, field, _ := strings.Cut(k.(string), "\t")
@@ -506,6 +509,34 @@ func (p *Pipeline) writeRequestMetrics(w io.Writer) {
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_bucket{route=%q,le=\"+Inf\"} %d\n", route, cum)
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_sum{route=%q} %g\n", route, h.sum)
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_count{route=%q} %d\n", route, cum)
+	}
+}
+
+// stationClientSeries bounds the client label of aiscast_stations_by_client: a client is whatever a feeder's
+// User-Agent says, so the busiest keep their own series and the rest share client="(other)", a value no client
+// can name itself: clientProduct refuses the brackets.
+const stationClientSeries = 30
+
+// writeStationMetrics writes the volunteer station counts /v1/stats serves as by_via and by_client.
+func (p *Pipeline) writeStationMetrics(w io.Writer, now time.Time) {
+	byVia, byClient := feedCounts(p.stationRows(now))
+	metricHead(w, "aiscast_stations_by_via", "gauge", "volunteer stations heard in 30 days by how each last fed, as in /v1/stats")
+	for _, via := range slices.Sorted(maps.Keys(byVia)) {
+		fmt.Fprintf(w, "aiscast_stations_by_via{via=%q} %d\n", via, byVia[via])
+	}
+	clients := slices.Sorted(maps.Keys(byClient))
+	sort.SliceStable(clients, func(i, j int) bool { return byClient[clients[i]] > byClient[clients[j]] })
+	other := 0
+	for len(clients) > stationClientSeries {
+		other += byClient[clients[len(clients)-1]]
+		clients = clients[:len(clients)-1]
+	}
+	metricHead(w, "aiscast_stations_by_client", "gauge", "volunteer stations heard in 30 days by the software each last fed with, as in /v1/stats")
+	for _, c := range clients {
+		fmt.Fprintf(w, "aiscast_stations_by_client{client=%q} %d\n", c, byClient[c])
+	}
+	if other > 0 {
+		fmt.Fprintf(w, "aiscast_stations_by_client{client=\"(other)\"} %d\n", other)
 	}
 }
 

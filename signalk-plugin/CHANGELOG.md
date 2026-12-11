@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The plugin names itself and its version to the server, as `signalk-aiscast/<version>`, when it asks for a token and when it connects. Open Waters AIS uses it to count which software its stations run.
+
 ## 0.8.0
 
 You can now report to additional AIS networks without installing a separate plugin.

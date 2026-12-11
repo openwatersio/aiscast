@@ -666,6 +666,14 @@ describe("configured token", () => {
   });
 });
 
+describe("user agent", () => {
+  it("names the plugin and its version on the token request and the stream connection", async () => {
+    await start();
+    expect(server.agents).toHaveLength(2);
+    for (const agent of server.agents) expect(agent).toMatch(/^signalk-aiscast\/\d+\.\d+\.\d+$/);
+  });
+});
+
 describe("refusals", () => {
   it("mints a new token and reconnects with it when aiscast refuses the plugin's own", async () => {
     await start();
