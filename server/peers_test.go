@@ -88,8 +88,8 @@ func hubServer(t *testing.T) (*Pipeline, string) {
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	t.Setenv("ISSUER_PUBKEYS", "p:"+pub) // as a deployment lists its personal issuer, so its tokens verify
 	b := testPipeline(t)
-	allowAnon = false
-	t.Cleanup(func() { allowAnon = true })
+	noAuth = false
+	t.Cleanup(func() { noAuth = true })
 	srv := httptest.NewServer(httpHandler(b))
 	t.Cleanup(srv.Close)
 	return b, "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/stream"
@@ -139,7 +139,7 @@ func waitStreams(t *testing.T, p *Pipeline, tier string) {
 func TestNodeExchange(t *testing.T) {
 	b, url := hubServer(t)
 	a := testPipeline(t)
-	allowAnon = false
+	noAuth = false
 	key := testNodeKey(t)
 	b.nodeSubs = map[string]bool{nodeSub(key): true}
 	hub := peer{Name: "openwaters", URL: url}
@@ -184,7 +184,7 @@ func TestNodeExchange(t *testing.T) {
 func TestNodeUnlisted(t *testing.T) {
 	b, url := hubServer(t)
 	a := testPipeline(t)
-	allowAnon = false
+	noAuth = false
 	key := testNodeKey(t)
 	bSub := b.subscribe()
 	defer b.unsubscribe(bSub)

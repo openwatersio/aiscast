@@ -187,8 +187,8 @@ func (k testKey) signed(ts int64, bind bool, name, vessel *string) string {
 func mintPipeline(t *testing.T) *Pipeline {
 	t.Helper()
 	p := testPipeline(t)
-	allowAnon = false
-	t.Cleanup(func() { allowAnon = true })
+	noAuth = false
+	t.Cleanup(func() { noAuth = true })
 	_, seed := newIssuerKey()
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	return p

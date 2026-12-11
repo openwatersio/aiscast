@@ -118,11 +118,29 @@ func (p *Pipeline) serveVesselTile(w http.ResponseWriter, r *http.Request) {
 	b := p.tiles.get(fmt.Sprintf("%d/%d/%d?%s", z, x, y, vals.Encode()), now, func() []byte {
 		return gzipBytes(p.vesselTile(z, x, y, f, now))
 	})
-	cache := "public, max-age=10"
+	cache := cacheScope() + ", max-age=10"
 	if vals.Has("imo") { // the gate answers by the caller's token, which a shared cache does not key on
 		cache = "private, max-age=10"
 	}
 	writeTile(w, r, b, cache)
+}
+
+// cacheScope is the Cache-Control scope of an answer that depends on no token: public, so a shared cache may
+// keep it, while requests with no token are served. With ANONYMOUS_ACCESS off every answer was gated by a token
+// a shared cache does not key on, so it is private and only the caller's own cache keeps it.
+func cacheScope() string {
+	if anonymousAccess || noAuth {
+		return "public"
+	}
+	return "private"
+}
+
+// varyOnToken marks an answer only the caller's own cache may keep as depending on the token, so that cache does
+// not hand it to a later request that carries another token or none.
+func varyOnToken(h http.Header, cacheControl string) {
+	if strings.HasPrefix(cacheControl, "private") {
+		h.Add("Vary", "Authorization")
+	}
 }
 
 // writeTile answers a gzipped tile. It is gzipped once per build and served as is; Caddy's encoder leaves a
@@ -132,6 +150,7 @@ func writeTile(w http.ResponseWriter, r *http.Request, b []byte, cacheControl st
 	h.Set("Content-Type", "application/vnd.mapbox-vector-tile")
 	h.Set("Cache-Control", cacheControl)
 	h.Set("Vary", "Accept-Encoding")
+	varyOnToken(h, cacheControl)
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		h.Set("Content-Encoding", "gzip")
 		w.Write(b)
@@ -476,8 +495,9 @@ func (p *Pipeline) serveTileJSON(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("imo") { // as the tiles: the gate answers by the caller's token
 		w.Header().Set("Cache-Control", "private, max-age=300")
 	} else {
-		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("Cache-Control", cacheScope()+", max-age=300")
 	}
+	varyOnToken(w.Header(), w.Header().Get("Cache-Control"))
 	json.NewEncoder(w).Encode(map[string]any{
 		"tilejson":      "3.0.0",
 		"name":          "Open Waters AIS vessels",

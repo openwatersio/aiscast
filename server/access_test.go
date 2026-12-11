@@ -90,8 +90,8 @@ func stableAccessLine(t *testing.T, line []byte) string {
 
 func TestAccessLog(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	dir := t.TempDir()
 	p.access = newAccessArchive(dir, nil)
 	kid, priv := testIssuer(t, p)

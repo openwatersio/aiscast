@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,8 +23,39 @@ import (
 
 const maxBody = 1 << 20
 
-// allowAnon (ALLOW_ANON=1) accepts any feeder id and any v0 API key. Local development only; never set it on a public host.
-var allowAnon = os.Getenv("ALLOW_ANON") == "1"
+// noAuth (INSECURE_NO_AUTH=1) turns authentication off: a caller with no token, or with one that does not verify,
+// is an admin, and any feeder id and v0 API key is accepted. A token that verifies keeps its own role and restrictions. Local development only; never set it on a public host.
+var noAuth = os.Getenv("INSECURE_NO_AUTH") == "1"
+
+// anonymousAccess (ANONYMOUS_ACCESS: on when unset or "on", off when "off") is whether a request with no token
+// gets the anonymous tier. Off, it is refused, for a server whose data may go only to the clients its operator
+// gave a token: one that pulls a source its terms keep to the operator's own product.
+var anonymousAccess, anonymousAccessErr = parseAnonymousAccess(os.LookupEnv("ANONYMOUS_ACCESS"))
+
+// parseAnonymousAccess reads ANONYMOUS_ACCESS, as os.LookupEnv gives it. Any value but "on" or "off" is an error
+// and counts as off, so neither a misspelled "off" nor a line left empty leaves the server open; main refuses to
+// start on the error.
+func parseAnonymousAccess(s string, set bool) (bool, error) {
+	switch {
+	case !set, s == "on":
+		return true, nil
+	case s == "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("ANONYMOUS_ACCESS=%q: want on or off", s)
+}
+
+// accessConflict is why the access settings as read cannot run: an unreadable ANONYMOUS_ACCESS, or anonymous
+// access turned off on a server that INSECURE_NO_AUTH opens to everyone.
+func accessConflict() error {
+	if anonymousAccessErr != nil {
+		return anonymousAccessErr
+	}
+	if !anonymousAccess && noAuth {
+		return errors.New("ANONYMOUS_ACCESS=off with INSECURE_NO_AUTH=1: the second admits every caller as an admin")
+	}
+	return nil
+}
 
 // jsonaiscatcher is AIS-catcher's -H envelope; only the fields we use.
 type jsonaiscatcher struct {

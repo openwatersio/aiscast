@@ -415,8 +415,8 @@ func (tok bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // Over HTTP the tier follows the token exactly as on /v1/vessels, and the endpoint answers plain JSON.
 func TestMCPHTTP(t *testing.T) {
 	p := mcpSeed(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	personal, err := signToken(priv, Claims{Kid: kid, Sub: "ed25519:abc", Role: "personal", Exp: time.Now().Add(time.Hour).Unix(), Area: personalArea, MMSIs: personalMMSIs})
 	if err != nil {

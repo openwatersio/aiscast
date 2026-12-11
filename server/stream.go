@@ -119,7 +119,7 @@ const (
 )
 
 // parseV0Sub validates an aisstream subscription against the token in APIKey. The claims come back so the
-// caller can enforce connection caps; with ALLOW_ANON any non-empty key is an anonymous admin.
+// caller can enforce connection caps; with INSECURE_NO_AUTH any non-empty key is an anonymous admin.
 func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, string) {
 	var s v0Sub
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -130,7 +130,7 @@ func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, strin
 	}
 	c, err := p.auth.verify(s.APIKey, time.Now())
 	if err != nil {
-		if !allowAnon {
+		if !noAuth {
 			return nil, nil, errBadKey
 		}
 		c = &Claims{Sub: "anon", Role: "admin"}
@@ -449,7 +449,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 
 	if err := claimsErr; err != nil {
 		wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": err.Error()})
-		c.Close(websocket.StatusPolicyViolation, "invalid token")
+		c.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
 	cl = p.orAnonymous(cl, r)
@@ -594,7 +594,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				// In-band twin of POST /v1/keys, for clients that can't POST (sandboxed plugins). Mints a
 				// personal token and upgrades this connection in place, so no reconnect is needed.
 				errf := func(msg string) { wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg}) }
-				if cl.Role != "anonymous" && !(allowAnon && cl.Sub == "anon") { // the ALLOW_ANON admin socket may still register (local dev)
+				if cl.Role != "anonymous" && !(noAuth && cl.Sub == "anon") { // the INSECURE_NO_AUTH admin socket may still register (local dev)
 					errf("already registered")
 					continue
 				}
