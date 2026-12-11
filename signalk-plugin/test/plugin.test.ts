@@ -610,7 +610,7 @@ describe("buddy boats", () => {
     await buddylist(["urn:mrn:imo:mmsi:258857000"]);
     await start({ receive: { mode: "off" } });
     const sub = await server.waitForFrame((f) => f.type === "subscribe");
-    expect(sub).toEqual({ type: "subscribe", snapshot: true, mmsi: [258857000] });
+    expect(sub).toEqual({ type: "subscribe", snapshot: true, own: false, mmsi: [258857000] });
     server.send({ type: "event", time: new Date().toISOString(), source: "kystverket", nmea: [VDM2], mmsi: 258857000, msg_type: "PositionReport", lat: 1, lon: 1 });
     await until(() => app.deltas.length === 1);
     expect(app.deltas[0].context).toBe("vessels.urn:mrn:imo:mmsi:258857000");
@@ -739,14 +739,13 @@ describe("downlink", () => {
     expect(server.frames.find((f) => f.type === "subscribe")).toBeUndefined();
   });
 
-  it("injects events through the server parser with its own $source and the event time, dropping self and echoes", async () => {
+  it("injects events through the server parser with its own $source and the event time, dropping self", async () => {
     await start({ receive: { mode: "always" } });
-    await server.waitForFrame((f) => f.type === "subscribe");
+    const sub = await server.waitForFrame((f) => f.type === "subscribe");
+    expect(sub.own).toBe(false); // aiscast leaves out our own publishes
     const time = new Date().toISOString();
     server.send({ type: "event", time, source: "kystverket", nmea: [VDM], mmsi: 227006760, msg_type: "PositionReport", lat: 1, lon: 1 });
     server.send({ type: "event", time, source: "kystverket", nmea: [VDM2], mmsi: 123456789, msg_type: "PositionReport", lat: 1, lon: 1 }); // self MMSI
-    const pub = server.keyRequests[0].pubkey;
-    server.send({ type: "event", time, source: `station:ed25519:${pub}`, nmea: [VDM2], mmsi: 258857000, msg_type: "PositionReport", lat: 1, lon: 1 }); // our echo
     await until(() => app.deltas.length >= 1);
     await sleep(50);
     expect(app.deltas).toHaveLength(1);
@@ -859,18 +858,6 @@ describe("downlink", () => {
     server.send({ type: "event", time: new Date().toISOString(), source: "kystverket", nmea: [VDM2], mmsi: 258857000, msg_type: "PositionReport", lat: 1, lon: 1 });
     await until(() => app.deltas.length === 1);
     expect(app.deltas[0].context).toBe("vessels.urn:mrn:imo:mmsi:258857000");
-  });
-
-  it("drops echoes under an operator-issued token's own station", async () => {
-    const claims = Buffer.from(JSON.stringify({ sub: "st-1", role: "feeder" })).toString("base64url");
-    await start({ advanced: { server: server.url, token: `ak1.${claims}.sig` }, receive: { mode: "always" } });
-    await server.waitForFrame((f) => f.type === "subscribe");
-    const time = new Date().toISOString();
-    server.send({ type: "event", time, source: "station:st-1", nmea: [VDM2], mmsi: 258857000, msg_type: "PositionReport", lat: 1, lon: 1 }); // our echo
-    server.send({ type: "event", time, source: "kystverket", nmea: [VDM], mmsi: 227006760, msg_type: "PositionReport", lat: 1, lon: 1 });
-    await until(() => app.deltas.length >= 1);
-    await sleep(50);
-    expect(app.deltas.map((d) => d.context)).toEqual(["vessels.urn:mrn:imo:mmsi:227006760"]);
   });
 
   it("in always mode leaves a target alone that the local receiver updated recently", async () => {

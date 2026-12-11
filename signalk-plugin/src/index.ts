@@ -224,8 +224,8 @@ export default function (app: ServerAPI): Plugin {
       errorShown = false;
       app.setPluginStatus(""); // an empty status deletes the entry, lastError included
     };
-    // The station aiscast files our publishes under: the active token's sub, so an operator-issued token
-    // is recognized as well as a minted personal one.
+    // The station aiscast files our publishes under, for the station page link: the active token's sub, so
+    // an operator-issued token is recognized as well as a minted personal one.
     let selfSub: string | null = null;
     const refreshToken = async (): Promise<void> => {
       if (configuredToken) {
@@ -279,7 +279,6 @@ export default function (app: ServerAPI): Plugin {
         mode,
         radiusNm,
         source: `${PLUGIN_ID}.net`,
-        selfSub: () => selfSub,
         onReceived: (s) => up.remember(s),
         // The plugin listens on `nmea0183`, never on `nmea0183out`, so this cannot feed back into the uplink.
         onInjected: relay0183
