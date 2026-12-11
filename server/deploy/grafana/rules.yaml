@@ -11,6 +11,7 @@ groups:
       # Capacity. Plan on 4 vCPU of sustained use on the shared 8 vCPU box.
       - alert: AiscastCPUHigh
         expr: sum(rate(process_cpu_seconds_total{job="aiscast"}[30m])) > 2
+        keep_firing_for: 15m
         labels: {severity: warning}
         annotations:
           summary: aiscast is using {{ $value | printf "%.1f" }} vCPU over 30 minutes
@@ -111,12 +112,12 @@ groups:
           description: Low-zoom tiles reading the vessel record, or builds queued behind the build limit. Tile builds share the record with /v1/vessels, so its latency follows. The access log in R2 names the tiles and clients.
 
       - alert: VesselsRequestRateHigh
-        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels"}[5m])) > 30
+        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels"}[5m])) > 60
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: /v1/vessels is serving {{ $value | printf "%.0f" }} requests per second
-          description: Pollers. Identify the addresses in the Caddy log. A customer belongs on a stream; an abuser gets revoked.
+          description: Sustained request load above the normal distributed polling baseline. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
         expr: sum(rate(aiscast_ratelimited_total[5m])) > 5
@@ -181,11 +182,11 @@ groups:
 
       # 20 TB a month is included; each TB over costs €1.
       - alert: EgressHigh
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 4e6
+        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 6e6
         labels: {severity: warning}
         annotations:
           summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: A 10 TB a month pace.
+          description: A 15 TB a month pace.
       - alert: EgressCritical
         expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
         labels: {severity: critical}
