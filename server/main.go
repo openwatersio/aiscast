@@ -180,6 +180,19 @@ func main() {
 		}
 		go runAishub(p, u, iv) // best effort, outside the health gate like aisstream
 	}
+	p.nodeSubs = parseNodeSubs(os.Getenv("NODE_SUBS"))
+	if len(peers) == 0 {
+		log.Printf("built with -tags nonetwork: not joining the network")
+	} else if key, err := loadNodeKey(env("NODE_KEY", "node.key")); err != nil {
+		log.Printf("NODE_KEY: %v; not joining the network", err)
+	} else {
+		log.Printf("node %s", nodeSub(key))
+		if !allowAnon { // local development stays off the network
+			for _, pr := range peers {
+				go runPeer(p, pr, key)
+			}
+		}
+	}
 	udp, err := parseUDPAddrs(env("UDP_ADDR", ":10110"))
 	if err != nil {
 		log.Fatal(err)

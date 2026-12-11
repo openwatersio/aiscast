@@ -16,6 +16,10 @@ Anonymous and Personal access are free for non-commercial use. [Get a free perso
 
 Run an AIS receiver? [Connect it to Open Waters](https://openwaters.io/ais/contribute/) using AIS-catcher, Signal K, docker-shipfeeder, or another NMEA forwarder. The guide covers setup, checking reception, and contributor access. Read the [contributor agreement](docs/contributor-agreement.md) before sharing data.
 
+## Run a node
+
+aiscast nodes form one network around a hub, Open Waters, listed in [server/peers_list.go](server/peers_list.go). On start, a node mints a token at the hub for its node key, publishes what its own volunteer receivers hear, and subscribes to everything the hub serves, including other nodes' receivers. The node's key is in `node.key`, and the server logs its account at start as `node mldsa44:...`. The hub serves a new node the whole stream once its stations earn the feeder tier, thinned at the feeder rate. To get it without thinning, write to hello@openwaters.io with that account. [docs/federation.md](docs/federation.md) covers how a node uses the stream.
+
 ## Contribute code
 
 This repository contains the [Go server](server/), [web client](client/), and [Signal K plugin](signalk-plugin/). See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, checks, deployment, and code contributions, and [the architecture guide](docs/architecture.md) for how data flows through the system.
