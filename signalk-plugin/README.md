@@ -1,15 +1,13 @@
 # aiscast for Signal K
 
-Signal K plugin for [Open Waters AIS](https://openwaters.io/ais/), the open AIS network that runs on [aiscast](https://github.com/openwatersio/aiscast). It does two things over one connection:
+Signal K plugin that reports the AIS traffic your boat hears, and its own position, to [Open Waters AIS](https://openwaters.io/ais/), MarineTraffic, AISHub, and other AIS networks. It also puts traffic from Open Waters AIS on your chart when the boat has no AIS receiver.
 
-- **Share**: the plugin sends every AIS sentence your receiver hears to aiscast as it arrives (`!AIVDM` on NMEA 0183, or NMEA 2000 AIS PGNs re-encoded as sentences), so the places only boats can hear get coverage. The plugin also shares your own transponder's position (`!AIVDO`). When an AIS transponder is not available, the plugin builds class B reports from the Signal K position and marks them self-reported. Each part has its own checkbox. The same sentences can also go to MarineTraffic, AISHub, and other networks that take a station's feed over UDP: see [Other AIS networks](#other-ais-networks).
-- **Receive**: when the boat hears no AIS of its own (no receiver, receiver off, server running ashore), the plugin subscribes to aiscast around your position. It injects the traffic as Signal K targets with a `$source` under `signalk-aiscast.net`, so Freeboard and friends show them. `Always` mode also adds traffic beyond VHF range, and locally heard targets win.
-
-It also follows your buddy boats worldwide: see [Buddy boats](#buddy-boats).
+- **Share**: the plugin sends what your AIS receiver hears, from NMEA 0183 or NMEA 2000, and your own position. A boat with no transponder can report its GPS position instead. Each part has its own switch. Open Waters AIS gets all of it with no account or setup. For MarineTraffic, AISHub, or any other network that takes a feed over UDP, add the host and port it gives you: see [Other AIS networks](#other-ais-networks).
+- **Receive**: when the boat hears no AIS of its own, the plugin shows the traffic around you from Open Waters AIS in Freeboard-SK and other Signal K apps. It can also add traffic beyond VHF range, and follow your buddy boats worldwide: see [Buddy boats](#buddy-boats).
 
 [openwaters.io/ais/signalk](https://openwaters.io/ais/signalk/) has the fuller picture: sending traffic to a chartplotter, what the plugin works with, including a fixed-mount VHF and Venus OS Large, its settings, and answers to common questions.
 
-No account. On first start the plugin generates an Ed25519 keypair in its data directory and requests its own access token from aiscast, signing the request with that key so nobody else can get a token for it. The token is sent as an `Authorization: Bearer` header and works from any network address, and aiscast credits receptions to that key. Advanced → Access token shows the address of the boat's station page on openwaters.io, as text to copy into a browser. Paste an operator-issued token into the config to publish as a named station with higher limits.
+[Open Waters AIS](https://openwaters.io/ais/) is the open AIS network that runs on [aiscast](https://github.com/openwatersio/aiscast).
 
 ## Install
 
@@ -64,6 +62,7 @@ Without the buddylist plugin installed, there are no buddies and nothing changes
 
 ## Behaviour worth knowing
 
+- Open Waters AIS needs no account. On first start the plugin generates an Ed25519 keypair in its data directory and requests its own access token from aiscast, signing the request with that key so nobody else can get a token for it. The token is sent as an `Authorization: Bearer` header and works from any network address, and aiscast credits receptions to that key. Advanced → Access token shows the address of the boat's station page on openwaters.io, as text to copy into a browser. Paste an operator-issued token into the config to publish as a named station with higher limits.
 - The plugin sends sentences as received, each stamped with a NMEA TAG block that carries the receive time. Anything unacknowledged, or heard while offline, waits in `<data dir>/queue/` (cap 100 MB) and replays oldest-first on reconnect. aiscast archives replayed sentences older than a minute and keeps them off the live map.
 - A replay is paced to stay under the server's publish limit of 6000 sentences a minute, since anything past it is dropped. A long backlog therefore takes a while to clear: roughly a minute for every 5400 sentences owed, with live sending held back until it is done. The status line counts the sentences still queued.
 - The plugin reconnects with jittered backoff (5 s → 5 min, and 30 min after a refusal) and a 60 s silence watchdog. The status line in Plugin Config shows the key prefix, send rate, queue depth, targets, and link state.
