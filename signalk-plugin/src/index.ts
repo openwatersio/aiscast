@@ -7,6 +7,7 @@ import {
   forgetToken,
   loadIdentity,
   loadToken,
+  normalizeVesselName,
   type Token,
   tokenSub,
 } from "./identity.js";
@@ -239,7 +240,7 @@ export default function (app: ServerAPI): Plugin {
           // The station takes the boat's name only while own-ship sharing is on: that switch is how a boat
           // keeps its whereabouts private, and its name beside the station's coverage label would give them away.
           const name = app.getSelfPath("name");
-          const vesselName = shareOwn && typeof name === "string" ? name.trim() : "";
+          const vesselName = shareOwn && typeof name === "string" ? normalizeVesselName(name) : "";
           const t: Token & { nameError?: string } = await loadToken(dir, server, identity, vesselName);
           if (t.nameError) log(`aiscast did not take the vessel name "${vesselName}": ${t.nameError}`);
           token = t;

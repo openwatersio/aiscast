@@ -96,6 +96,37 @@ describe("identity", () => {
     expect(server.keyRequests).toHaveLength(3);
   });
 
+  it("sends and signs the vessel name with line breaks and extra spaces collapsed, as aiscast stores it", async () => {
+    app.self.name = " CERULEAN\r\n  II\t";
+    await start();
+    await until(() => server.keyRequests.length === 1);
+    const req = server.keyRequests[0] as { pubkey: string; ts: number; sig: string; vessel_name: string };
+    expect(req.vessel_name).toBe("CERULEAN II");
+    const pub = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: req.pubkey }, format: "jwk" });
+    expect(verify(null, mintMessage(req.pubkey, req.ts, false, "", "CERULEAN II"), pub, Buffer.from(req.sig, "base64url"))).toBe(true);
+    await until(async () => (await readdir(app.dataDir)).includes("token.json"));
+    await plugin.stop!();
+
+    await start(); // the cached token was minted with the same name: no second request
+    expect(server.keyRequests).toHaveLength(1);
+  });
+
+  it("drops a byte-order mark at either end of the vessel name", async () => {
+    app.self.name = "\uFEFFCERULEAN\uFEFF\u0085";
+    await start();
+    expect(server.keyRequests.at(-1)).toMatchObject({ vessel_name: "CERULEAN" });
+  });
+
+  it("keeps a token cached with the same vessel name spaced differently", async () => {
+    const jwk = JSON.parse(JSON.stringify((await import("node:crypto")).generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" })));
+    await writeFile(join(app.dataDir, "identity.json"), JSON.stringify(jwk));
+    const cached = { token: "ak1.cached", exp: 0, pubkey: jwk.x, server: server.url, signed: true, vesselName: "CERULEAN  II" };
+    await writeFile(join(app.dataDir, "token.json"), JSON.stringify(cached));
+    app.self.name = "CERULEAN  II";
+    await start();
+    expect(server.keyRequests).toHaveLength(0);
+  });
+
   it("replaces a token minted before requests were signed, once", async () => {
     const jwk = JSON.parse(JSON.stringify((await import("node:crypto")).generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" })));
     await writeFile(join(app.dataDir, "identity.json"), JSON.stringify(jwk));
