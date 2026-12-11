@@ -345,7 +345,10 @@ type v1Frame struct {
 	NMEA     []string `json:"nmea,omitempty"`     // publish: tagged or bare sentences
 	Replay   bool     `json:"replay,omitempty"`   // publish: an offline backlog; stale TAG times are archived, not emitted
 	Snapshot bool     `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
-	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url ed25519 public key
+	Own      *bool    `json:"own,omitempty"`      // subscribe: false leaves out what this token's own stations published; absent or true sends it
+	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url public key
+	Alg      string   `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
+	TTL      *int64   `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
 	BindIP   bool     `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
 
 	// register, as on /v1/keys: names for the station, and the signature proving the key
@@ -533,6 +536,9 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				s := &v1Sub{boxes: b, everything: everything}
+				if f.Own != nil && !*f.Own { // a node already has what its own stations heard
+					s.own, s.ownRelayed = stationSource(cl.Sub), peerSource+":"+cl.Sub
+				}
 				if len(f.MMSI) > 0 {
 					s.mmsi = map[uint32]bool{}
 					for _, m := range f.MMSI {
@@ -552,6 +558,9 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				subscription.Store(s)
 				if f.Snapshot { // replay after storing the live sub: a duplicate is possible, a gap is not
 					for _, ev := range p.snapshotEvents(s) { // unpaced; bounded by the area claim like /v1/vessels
+						if s.own != "" && (ev.Source == s.own || ev.Source == s.ownRelayed) {
+							continue
+						}
 						if wsWrite(ctx, c, ev.renderV1JSON()) != nil {
 							return
 						}
@@ -568,11 +577,11 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				src := stationSource(cl.Sub)
 				n := 0
 				for _, line := range f.NMEA {
-					if n >= maxPublishFrame || !publishLimit.allow(cl.Sub) {
+					if n >= maxPublishFrame || (cl.Role != "peer" && !publishLimit.allow(cl.Sub)) { // a peer carries a whole network
 						p.stats.rateLimited.Add(1)
 						break
 					}
-					p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true})
+					p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true, Stations: cl.Role == "peer"})
 					n++
 				}
 				wsWriteJSON(ctx, c, map[string]any{"type": "ack", "n": n})
@@ -589,7 +598,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					errf("rate limited")
 					continue
 				}
-				tok, nc, nameErr, err := p.mintPersonal(ip, mintRequest{Pubkey: f.Pubkey, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
+				tok, nc, nameErr, err := p.mintPersonal(ip, mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
 				if err != nil {
 					errf(err.Error())
 					continue
@@ -615,10 +624,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				slotMu.Unlock()
 				cl, canPublish = ncl, ncl.may("publish")
 				pace.Store(&pacer{n: cl.Rate})
-				key := map[string]any{"type": "key", "token": tok, "claims": nc}
-				if f.Sig != "" { // verified, as on /v1/keys
-					key["signed"] = true
-				}
+				key := map[string]any{"type": "key", "token": tok, "claims": nc, "signed": true} // as on /v1/keys
 				if nameErr != "" {
 					key["name_error"] = nameErr
 				}
@@ -670,10 +676,16 @@ type v1Sub struct {
 	// the subscription was made. Only the goroutine calling match may touch either.
 	imo    map[uint32]int
 	joined map[uint32]bool
-	cut    bool // maxMMSIsPerIMO left out vessels reporting an IMO asked for
+	cut    bool   // maxMMSIsPerIMO left out vessels reporting an IMO asked for
+	own    string // the subscriber's own station source, left out; "" when the subscription asks for its own
+	// ownRelayed: the UDP senders the subscriber relayed as a node, peer:<sub>, left out with own
+	ownRelayed string
 }
 
 func (s *v1Sub) match(ev *Event) bool {
+	if s.own != "" && (ev.Source == s.own || ev.Source == s.ownRelayed) {
+		return false
+	}
 	if s.everything || s.mmsi[ev.MMSI] || s.joined[ev.MMSI] || s.joins(ev) {
 		return true
 	}
@@ -742,6 +754,9 @@ func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 		Publish: canPublish, ConnectsPerMin: wsConnectLimit.max}
 	if canPublish {
 		lim.PublishPerMin, lim.PublishFrame = publishLimit.max, maxPublishFrame
+		if cl.Role == "peer" { // a peer carries a whole network
+			lim.PublishPerMin = 0
+		}
 	}
 	return v1Welcome{Type: "welcome", Sub: cl.Sub, Role: cl.Role, Feeder: cl.Feeder, Terms: termsURL, Limits: lim}
 }

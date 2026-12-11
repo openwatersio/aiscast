@@ -255,17 +255,28 @@ func (p *Pipeline) serveStats(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 
 	stations := map[string]any{}
-	var active int
+	var active, volunteerTotal, volunteerActive int
 	bySource := map[string]int{}
 	counts, vbs := p.rollups(now)
 	rows := p.stations.rows(now, counts)
 	for _, s := range rows {
-		if now.Sub(s.LastSeen) < stationActive {
+		live := now.Sub(s.LastSeen) < stationActive
+		if live {
 			active++
 		}
-		bySource[sourceKind(s.Source)]++
+		kind := sourceKind(s.Source)
+		bySource[kind]++
+		// Keep this list in sync with the client's isVolunteer. v1 and http are retired contributor
+		// identities that may still appear in the 30-day station list.
+		if kind == "station" || kind == "udp" || kind == "http" || kind == "v1" || kind == "mmsi" {
+			volunteerTotal++
+			if live {
+				volunteerActive++
+			}
+		}
 	}
 	stations["total"], stations["active"], stations["by_source"] = len(rows), active, bySource
+	stations["volunteer_total"], stations["volunteer_active"] = volunteerTotal, volunteerActive
 
 	var withPos int
 	byKind := map[string]int{}
@@ -287,7 +298,7 @@ func (p *Pipeline) serveStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p.smu.RLock()
-	streams := len(p.subs)
+	streams := len(p.subs) - int(p.taps.Load())
 	p.smu.RUnlock()
 	clients := map[string]any{"streams": streams, "streams_opened": p.usage.streams.windows(now), "requests": p.usage.requests.windows(now)}
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+You can now report to additional AIS networks without installing a separate plugin.
+
+**Upgrade:** This version needs an aiscast server that supports the `own` subscribe field, which Open Waters AIS does. Against an older self-hosted server, the plugin shows the boat's own receptions as network traffic.
+
+- New Share setting: *Also send to other AIS networks*. Add the host and UDP port that MarineTraffic, AISHub, or a similar network gives your station, and it gets what the Share switches allow: the targets your receiver hears, your transponder's reports, and the self-reported position. AISHub accepts only what an AIS receiver heard, so the self-reported position is never sent there. Sentences go out as plain NMEA 0183. Traffic from aiscast that echoes back into the server is held back. If `@signalk/aisreporter` or `ais-forwarder` already sends to the same network, disable it so each report arrives once. [#419](https://github.com/openwatersio/aiscast/pull/419)
+- aiscast leaves out what the plugin published under its own token, in the snapshot and the live stream, instead of sending it back for the plugin to discard. [#424](https://github.com/openwatersio/aiscast/pull/424)
+- What your receiver hears reaches Open Waters AIS even when aiscast sent the identical report earlier. The plugin holds back a sentence that matches aiscast traffic it relayed only within 30 seconds, long enough to catch a multiplexer echoing it back, where it used to hold back for five minutes. A vessel's name and dimensions, which repeat unchanged, no longer go missing from what you share. A two-sentence static report is also judged whole, so one vessel's report is not cut short because its last sentence matches another's. [#419](https://github.com/openwatersio/aiscast/pull/419)
+- A vessel name with a line break in Signal K no longer stops the plugin from getting a token. The plugin sends the name with each run of spaces, tabs, and line breaks collapsed to one space, which is how Open Waters AIS stores it. [#425](https://github.com/openwatersio/aiscast/pull/425)
+
 ## 0.7.0
 
 Open Waters AIS keeps source and licensing credits available to Signal K apps receiving traffic.

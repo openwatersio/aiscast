@@ -33,6 +33,16 @@ export interface Token {
   vesselName?: string; // the vessel name sent with the mint; a different one now means minting again
 }
 
+// Whitespace as Go's unicode.IsSpace sees it, which aiscast's strings.Fields splits names on.
+const SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+
+// The vessel name as aiscast stores it: runs of whitespace collapsed to one space, none at either end. A line
+// break would split the signed lines, and aiscast refuses a request that has one, so it becomes a space too.
+// The trim() also drops a byte-order mark at either end, which aiscast would refuse as a character in the name.
+export function normalizeVesselName(name: string): string {
+  return name.split(SPACE).filter(Boolean).join(" ").trim();
+}
+
 const RENEW_BEFORE = 3 * 24 * 3600; // seconds before expiry at which a new token is requested
 
 // tokenSub reads the station a token names (`ak1.<base64url claims>.<signature>`), which is what aiscast
@@ -55,12 +65,13 @@ export async function loadToken(
   vesselName: string,
   now = Date.now(),
 ): Promise<Token & { nameError?: string }> {
+  vesselName = normalizeVesselName(vesselName);
   const file = join(dir, "token.json");
   try {
     const t = JSON.parse(await readFile(file, "utf8")) as Token;
     // exp 0 = the token never expires (personal tokens are revoked, not expired)
     const fresh = t.exp === 0 || t.exp - now / 1000 > RENEW_BEFORE;
-    if (t.pubkey === identity.pubkey && t.server === server && fresh && t.signed && (t.vesselName ?? "") === vesselName) return t;
+    if (t.pubkey === identity.pubkey && t.server === server && fresh && t.signed && normalizeVesselName(t.vesselName ?? "") === vesselName) return t;
   } catch {
     // none cached
   }
@@ -88,6 +99,7 @@ export async function mintToken(
   vesselName: string,
   now = Date.now(),
 ): Promise<Token & { nameError?: string }> {
+  vesselName = normalizeVesselName(vesselName);
   const ts = Math.floor(now / 1000);
   const key = createPrivateKey({ key: identity.jwk, format: "jwk" });
   const sig = sign(null, mintMessage(identity.pubkey, ts, false, "", vesselName), key).toString("base64url");

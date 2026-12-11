@@ -156,6 +156,28 @@ func TestRawArchiveRoundTripsBothMarks(t *testing.T) {
 	}
 }
 
+// A node's publish and a node's hub event keep their stations and synthesized marks through the archive.
+func TestRawArchiveRoundTripsNodeMarks(t *testing.T) {
+	dir := t.TempDir()
+	a := newArchive(dir, nil)
+	recv := time.Date(2026, 9, 1, 12, 0, 40, 0, time.UTC)
+	a.write(Reception{Source: "station:mldsa44:n", Station: "station:mldsa44:n", RecvTime: recv, Body: testSentence, Published: true, Buffered: true, Stations: true})
+	a.write(Reception{Source: "aishub:openwaters", Station: "aishub:openwaters", RecvTime: recv, Body: testSentence, Published: true, Relayed: true, Synthesized: true})
+	a.shutdown()
+	got := map[string]Reception{}
+	for _, r := range allReaders(t, dir) {
+		for r.next() {
+			got[r.cur.Source] = r.cur
+		}
+	}
+	if rx := got["station:mldsa44:n"]; rx.Station != "station:mldsa44:n" || !rx.Published || !rx.Stations || !rx.Buffered || rx.Synthesized {
+		t.Errorf("node publish: %+v", rx)
+	}
+	if rx := got["aishub:openwaters"]; rx.Station != "aishub:openwaters" || !rx.Published || !rx.Relayed || !rx.Synthesized || rx.Stations || rx.Buffered {
+		t.Errorf("hub event: %+v", rx)
+	}
+}
+
 // A raw hour replay cannot place, or a record it cannot route, is history it would leave out.
 func TestReplayRefusesWhatItCannotPlace(t *testing.T) {
 	dir := t.TempDir()

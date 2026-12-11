@@ -10,9 +10,15 @@ The software behind [Open Waters AIS](https://openwaters.io/ais/), a live vessel
 - [Sources and coverage](https://openwaters.io/ais/network) — see active sources, stations, and current delays.
 - [Service status](https://status.openwaters.io) — availability and uptime history.
 
+Anonymous and Personal access are free for non-commercial use. [Get a free personal token](https://openwaters.io/ais/token/) for higher limits. Qualifying receiver contributors can use the service commercially within contributor limits at no cost. For other commercial use, [compare plans and start a trial](https://openwaters.io/ais/pricing/).
+
 ## Contribute data
 
 Run an AIS receiver? [Connect it to Open Waters](https://openwaters.io/ais/contribute/) using AIS-catcher, Signal K, docker-shipfeeder, or another NMEA forwarder. The guide covers setup, checking reception, and contributor access. Read the [contributor agreement](docs/contributor-agreement.md) before sharing data.
+
+## Run a node
+
+aiscast nodes form one network around a hub, Open Waters, listed in [server/peers_list.go](server/peers_list.go). On start, a node mints a token at the hub for its node key, publishes what its own volunteer receivers hear, and subscribes to everything the hub serves, including other nodes' receivers. The node's key is in `node.key`, and the server logs its account at start as `node mldsa44:...`. The hub serves a new node the whole stream once its stations earn the feeder tier, thinned at the feeder rate. To get it without thinning, write to hello@openwaters.io with that account. [docs/federation.md](docs/federation.md) covers how a node uses the stream.
 
 ## Contribute code
 

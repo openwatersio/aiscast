@@ -13,7 +13,7 @@ import (
 
 const (
 	anonConns, anonRate, anonArea             = 2, 20, 100.0 // per address, subscribe only
-	personalConns, personalRate, personalArea = 2, 50, 400.0 // self-minted, no expiry
+	personalConns, personalRate, personalArea = 2, 50, 400.0 // self-minted, no expiry unless the mint asks for a ttl
 	feederConns, feederRate                   = 5, 200       // earned: a personal token whose station is feeding, or a connection from a feeding UDP network; area unlimited
 	feederMinEvents24h                        = 1000         // events credited to the token's stations, or the network's UDP stations, in the last 24 h
 	anonMMSIs, personalMMSIs, feederMMSIs     = 10, 50, 200  // vessels that may be followed by MMSI or IMO per subscription
@@ -41,6 +41,13 @@ func personalClaims(kid, sub string, now time.Time) Claims {
 // !AIVDO has its events relabelled mmsi:<n> (see ownOf) and earns nothing here: that label is self-reported, so
 // counting it would let one spoofed VDO borrow another station's count. Such a station feeds with a token instead.
 func (p *Pipeline) effective(c *Claims, ip string) *Claims {
+	// A node the operator lists in NODE_SUBS carries a whole network: the peer role, without rate, area or
+	// vessel limits, and without the publish limit.
+	if c != nil && c.Role == "personal" && p.nodeSubs[c.Sub] {
+		e := *c
+		e.Role, e.Rate, e.Area, e.MMSIs = "peer", 0, 0, 0
+		return &e
+	}
 	if c == nil || c.Feeder || (c.Role != "personal" && c.Role != "anonymous") {
 		return c
 	}
@@ -79,9 +86,11 @@ func netKey(ip string) string {
 	return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
-// lowTrust marks sources that cannot be authenticated: UDP senders, named by hash or by their own AIVDO.
+// lowTrust marks sources that cannot be authenticated: UDP senders, named by hash or by their own AIVDO, and the
+// volunteer receptions a node gets from its hub, which the hub streams before it has corroborated a UDP sender's and
+// which name no station this node can check. None corroborates a vessel, and all wait for corroboration.
 func lowTrust(source string) bool {
-	return strings.HasPrefix(source, "udp:") || strings.HasPrefix(source, "mmsi:")
+	return strings.HasPrefix(source, "udp:") || strings.HasPrefix(source, "mmsi:") || strings.HasPrefix(source, peerSource+":")
 }
 
 // ---- concurrent stream accounting: per token sub and per address ----
