@@ -11,9 +11,10 @@ import {
   tokenSub,
 } from "./identity.js";
 import { Link } from "./link.js";
-import { n2kToSentence } from "./n2k.js";
+import { n2kToReport } from "./n2k.js";
 import { isAis, isOwnShip } from "./nmea.js";
 import { OwnShip, SOURCE_TAG } from "./ownship.js";
+import { endpoints, UdpOut } from "./udp.js";
 import { Uplink } from "./uplink.js";
 
 export const PLUGIN_ID = "signalk-aiscast";
@@ -25,7 +26,12 @@ const TOKEN_RETRY_MIN = 60_000; // without one (network not up yet at boot, serv
 const TOKEN_RETRY_MAX = 30 * 60_000;
 
 export interface Config {
-  share?: { targets?: boolean; ownShip?: boolean; position?: boolean };
+  share?: {
+    targets?: boolean;
+    ownShip?: boolean;
+    position?: boolean;
+    udp?: { host?: string; port?: number }[];
+  };
   receive?: { mode?: ReceiveMode; radiusNm?: number; nmea0183out?: boolean };
   advanced?: { server?: string; token?: string };
 }
@@ -38,9 +44,9 @@ export default function (app: ServerAPI): Plugin {
 
   const plugin: Plugin = {
     id: PLUGIN_ID,
-    name: "Open Waters AIS",
+    name: "aiscast",
     description:
-      "Show nearby traffic without an AIS receiver and share what yours hears via the Open Waters AIS network",
+      "Show nearby traffic without an AIS receiver and share what yours hears with Open Waters AIS, MarineTraffic, AISHub, and other AIS networks",
     schema: {
       type: "object",
       description:
@@ -64,6 +70,18 @@ export default function (app: ServerAPI): Plugin {
               type: "boolean",
               title: "Fallback to self-reported AIS position",
               default: true,
+            },
+            udp: {
+              type: "array",
+              title: "Also send to other AIS networks",
+              items: {
+                type: "object",
+                required: ["host", "port"],
+                properties: {
+                  host: { type: "string", title: "Host or IP address" },
+                  port: { type: "integer", title: "UDP port", minimum: 1, maximum: 65535 },
+                },
+              },
             },
           },
         },
@@ -137,6 +155,11 @@ export default function (app: ServerAPI): Plugin {
               "ui:disabled": true,
               "ui:help": "Needs an MMSI in Vessel settings.",
             },
+        // ui:help, as for the checkboxes: the form puts a description above the title
+        udp: {
+          "ui:help":
+            "MarineTraffic, AISHub, and similar networks give you a host and a UDP port when you register a station with them. Each one added here gets what the switches above share, as plain NMEA 0183.",
+        },
       },
       receive: {
         mode: { "ui:widget": "radio" },
@@ -224,7 +247,7 @@ export default function (app: ServerAPI): Plugin {
         } catch (err) {
           token = null;
           reportError(
-            `No token: ${describe(err)}. Receiving only; nothing is shared. Retrying.`,
+            `No token: ${describe(err)}. Receiving only; nothing is shared with aiscast. Retrying.`,
           );
         }
       }
@@ -242,7 +265,12 @@ export default function (app: ServerAPI): Plugin {
       log,
     );
     const up = new Uplink(l, dir, log);
-    const own = new OwnShip(app, (s, now) => up.hear(s, now, SOURCE_TAG));
+    // Independent of the aiscast link and token: the other networks get the sentences straight from here.
+    const udp = new UdpOut(endpoints(config.share?.udp, (msg) => app.error(msg)), log);
+    const own = new OwnShip(app, (s, now) => {
+      up.hear(s, now, SOURCE_TAG);
+      for (const sent of udp.send(s, true)) up.remember(sent, now);
+    });
     const down = new Downlink(
       app,
       l,
@@ -251,9 +279,16 @@ export default function (app: ServerAPI): Plugin {
         radiusNm,
         source: `${PLUGIN_ID}.net`,
         selfSub: () => selfSub,
-        onReceived: (s) => up.noteReceived(s),
+        onReceived: (s) => up.remember(s),
         // The plugin listens on `nmea0183`, never on `nmea0183out`, so this cannot feed back into the uplink.
-        onInjected: relay0183 ? (s) => events.emit("nmea0183out", s) : undefined,
+        onInjected: relay0183
+          ? (s) => {
+              // A sentence relayed long after it arrived (a cached static, repeated for plotters) can come
+              // back in from an echoing multiplexer; it is aiscast's then as much as when it first arrived.
+              up.remember(s);
+              events.emit("nmea0183out", s);
+            }
+          : undefined,
       },
       log,
     );
@@ -313,18 +348,26 @@ export default function (app: ServerAPI): Plugin {
       await up.stop();
       return;
     }
+    udp.start();
     down.start();
     buddies.start();
     l.start();
     if (sharePosition) own.start();
 
-    const onSentence = (sentence: unknown, source?: string) => {
+    const onSentence = (sentence: unknown, source?: string, notBroadcast = false) => {
       if (typeof sentence !== "string" || !isAis(sentence)) return;
       const now = Date.now();
       const isOwn = isOwnShip(sentence);
       if (isOwn) own.heard(now);
       else down.localHeard(now);
-      if (isOwn ? shareOwn : shareTargets) up.hear(sentence, now, source);
+      if (!(isOwn ? shareOwn : shareTargets)) return;
+      up.hear(sentence, now, source);
+      // A payload aiscast sent is not this boat's reception, and the other networks take receptions only.
+      if (up.isEcho(sentence, now)) return;
+      // An own report the transponder did not transmit is, to them, a self-reported position. What goes out
+      // is remembered as it went out, split or rewritten: a destination that feeds back into this server
+      // would otherwise send it round forever.
+      for (const sent of udp.send(sentence, notBroadcast)) up.remember(sent, now);
     };
     const onNmea = (sentence: unknown) => onSentence(sentence);
     const onN2k = (msg: unknown) => {
@@ -333,13 +376,8 @@ export default function (app: ServerAPI): Plugin {
         | undefined;
       if (!m || typeof m.pgn !== "number") return;
       try {
-        onSentence(
-          n2kToSentence(
-            app,
-            m as { pgn: number; fields?: Record<string, unknown> },
-          ),
-          "n2k",
-        );
+        const report = n2kToReport(app, m as { pgn: number; fields?: Record<string, unknown> });
+        if (report) onSentence(report.sentence, "n2k", report.notBroadcast);
       } catch (err) {
         log(`N2K PGN ${m.pgn}: ${(err as Error).message}`);
       }
@@ -399,7 +437,8 @@ export default function (app: ServerAPI): Plugin {
           : l.lastRefusal
             ? `refused: ${l.lastRefusal}`
             : "reconnecting";
-        app.setPluginStatus(`key ${key}…  ${upText}  ${downText}${buddyText}  ${linkText}`);
+        const udpText = udp.count > 0 ? `  UDP ×${udp.count}` : "";
+        app.setPluginStatus(`key ${key}…  ${upText}${udpText}  ${downText}${buddyText}  ${linkText}`);
       }, STATUS_EVERY),
     ];
 
@@ -409,6 +448,7 @@ export default function (app: ServerAPI): Plugin {
       events.removeListener("nmea0183", onNmea);
       events.removeListener("N2KAnalyzerOut", onN2k);
       own.stop();
+      udp.stop();
       buddies.stop();
       down.stop();
       await up.stop();
