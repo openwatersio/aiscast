@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.70.2",
-    "@maplibre/maplibre-gl-style-spec": "^26.11.0",
+    "@maplibre/maplibre-gl-style-spec": "^27.1.0",
     "@playwright/test": "^1.65.1",
     "@react-router/dev": "^8.5.3",
     "@tailwindcss/vite": "^4.3.5",
