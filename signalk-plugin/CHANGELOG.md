@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 You can now report to additional AIS networks without installing a separate plugin.
 
@@ -10,6 +10,7 @@ You can now report to additional AIS networks without installing a separate plug
 - aiscast leaves out what the plugin published under its own token, in the snapshot and the live stream, instead of sending it back for the plugin to discard. [#424](https://github.com/openwatersio/aiscast/pull/424)
 - What your receiver hears reaches Open Waters AIS even when aiscast sent the identical report earlier. The plugin holds back a sentence that matches aiscast traffic it relayed only within 30 seconds, long enough to catch a multiplexer echoing it back, where it used to hold back for five minutes. A vessel's name and dimensions, which repeat unchanged, no longer go missing from what you share. A two-sentence static report is also judged whole, so one vessel's report is not cut short because its last sentence matches another's. [#419](https://github.com/openwatersio/aiscast/pull/419)
 - A vessel name with a line break in Signal K no longer stops the plugin from getting a token. The plugin sends the name with each run of spaces, tabs, and line breaks collapsed to one space, which is how Open Waters AIS stores it. [#425](https://github.com/openwatersio/aiscast/pull/425)
+- Changed the display name of the plugin back to `aiscast` to match the plugin name. [#420](https://github.com/openwatersio/aiscast/pull/420)
 
 ## 0.7.0
 
