@@ -17,6 +17,8 @@ workflows:
     '.github/workflows/cla.yml':
         - 'actions/create-github-app-token@v3.4.0'
         - 'openwatersio/cla-github-action@master'
+    '.github/workflows/grafana.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
