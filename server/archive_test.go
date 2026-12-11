@@ -193,3 +193,45 @@ func TestLicenseAndAttribution(t *testing.T) {
 		t.Errorf("renderV1 license/attribution = %q/%q", ev.License, ev.Attribution)
 	}
 }
+
+func TestArchiveOff(t *testing.T) {
+	t.Setenv("ARCHIVE_DIR", "off")
+	t.Chdir(t.TempDir()) // a directory named "off" would appear here if the setting were taken as a path
+	a := newArchive(archiveDir(), nil)
+	a.write(Reception{Source: "kystverket", Station: "kystverket", RecvTime: time.Now(), Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})
+	if !a.offer(Reception{Source: "kystverket", RecvTime: time.Now()}) {
+		t.Error("an archive that is off must take an offer, so its producer does not count it dropped")
+	}
+	a.sweep()
+	a.shutdown()
+	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+		t.Errorf("ARCHIVE_DIR=off wrote %v (err %v)", entries, err)
+	}
+
+	t.Setenv("CLICKHOUSE_URL", "clickhouse://127.0.0.1:9000")
+	if archiveOffConflict() == nil {
+		t.Error("ARCHIVE_DIR=off beside ClickHouse must be refused: replay would rebuild days from an archive with holes")
+	}
+	t.Setenv("CLICKHOUSE_URL", "")
+	if err := archiveOffConflict(); err != nil {
+		t.Errorf("ARCHIVE_DIR=off with no ClickHouse: %v", err)
+	}
+	t.Setenv("ACCESS_DIR", "off")
+	runSweep() // the sweep command honors the setting too, and would create ./off otherwise
+	if entries, _ := os.ReadDir("."); len(entries) != 0 {
+		t.Errorf("aiscast sweep with ARCHIVE_DIR=off wrote %v", entries)
+	}
+
+	t.Setenv("ARCHIVE_DIR", "./off")
+	if got := archiveDir(); got != "./off" {
+		t.Errorf("ARCHIVE_DIR=./off = %q, want the directory", got)
+	}
+	t.Setenv("ARCHIVE_DIR", "")
+	if got := archiveDir(); got != "archive" {
+		t.Errorf("unset ARCHIVE_DIR = %q, want the default directory", got)
+	}
+	t.Setenv("CLICKHOUSE_URL", "clickhouse://127.0.0.1:9000")
+	if err := archiveOffConflict(); err != nil {
+		t.Errorf("an archive beside ClickHouse: %v", err)
+	}
+}
