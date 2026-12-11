@@ -3,7 +3,8 @@
 # picks (e2e/ports.ts), fed by Digitraffic and by a volunteer receiver the tests play over UDP
 # (e2e/data.ts). Its state lives in e2e/.run, so a local rerun restores the vessels the last one
 # heard; CI starts empty. AISCAST_BIN is a prebuilt server, as CI's test job uploads; without it
-# this builds one.
+# this builds one. Both are built with -tags nonetwork, so the test server never mints a token at a real peer or
+# publishes there.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$here/.run"
@@ -24,7 +25,7 @@ case "$bin" in
   */*) bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin") ;;
 esac
 if [ -z "$bin" ]; then
-  (cd "$here/../../server" && go build -o "$here/.run/aiscast" .)
+  (cd "$here/../../server" && go build -tags nonetwork -o "$here/.run/aiscast" .)
   bin="$here/.run/aiscast"
 fi
 cd "$here/.run"

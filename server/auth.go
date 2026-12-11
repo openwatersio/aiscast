@@ -225,7 +225,31 @@ var errBadToken = errors.New("invalid token")
 // revokedStation is whether id is the station of a token subject in REVOKED_SUBS.
 func (v *verifier) revokedStation(id string) bool {
 	sub, ok := strings.CutPrefix(id, "station:")
-	return ok && v != nil && v.revoked[sub]
+	if relayed, isPeer := strings.CutPrefix(id, peerSource+":"); isPeer {
+		// A node's relayed UDP senders, peer:<sub>/udp:<hash>, or peer:<sub> from a node the hub has not listed, go
+		// with the node's token.
+		sub, ok = relayed, true
+	}
+	if !ok || v == nil {
+		return false
+	}
+	if v.revoked[sub] {
+		return true
+	}
+	// A node's station, station:<sub>/<station>: only <sub>'s token can file one, so revoking it removes them all.
+	owner, rest, nested := strings.Cut(sub, "/")
+	return nested && nodeStation(owner, rest) && v.revoked[owner]
+}
+
+// nodeStation: <owner>/<rest> is a node's station rather than one subject holding a slash. A key subject never has
+// a slash of its own, and a node's station ids are volunteer ids.
+func nodeStation(owner, rest string) bool {
+	return keySub(owner) || volunteer(rest)
+}
+
+// keySub is a subject minted for a client's own key, ed25519:<key> or mldsa44:<hash>, in base64url, so with no slash.
+func keySub(sub string) bool {
+	return strings.HasPrefix(sub, algEd25519+":") || strings.HasPrefix(sub, algMLDSA44+":")
 }
 
 func (v *verifier) verify(token string, now time.Time) (*Claims, error) {

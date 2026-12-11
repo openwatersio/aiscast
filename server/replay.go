@@ -222,8 +222,12 @@ func (r *rawReader) next() bool {
 			}
 			station, buffered := strings.CutSuffix(station, bufferedMark)
 			station, published := strings.CutSuffix(station, publishedMark)
+			station, relayed := strings.CutSuffix(station, relayedMark)
+			station, synthesized := strings.CutSuffix(station, synthesizedMark)
+			station, stations := strings.CutSuffix(station, stationsMark)
 			done := r.pend
-			r.pend = &Reception{Source: r.source, Station: station, RecvTime: recv, Body: body, Buffered: buffered, Published: published}
+			r.pend = &Reception{Source: r.source, Station: station, RecvTime: recv, Body: body, Buffered: buffered, Published: published,
+				Stations: stations, Synthesized: synthesized, Relayed: relayed}
 			if done != nil && r.emit(done) {
 				return true
 			}
