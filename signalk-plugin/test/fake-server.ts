@@ -30,7 +30,7 @@ export function startFakeServer(port = 0): Promise<FakeServer> {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        const keyReq = JSON.parse(body) as { name?: string; vessel_name?: string };
+        const keyReq = JSON.parse(body) as { pubkey: string; name?: string; vessel_name?: string; [k: string]: unknown };
         keyRequests.push(keyReq);
         // aiscast refuses a name with a line break: the signed lines could not tell it from the next field.
         if (/[\r\n]/.test((keyReq.name ?? "") + (keyReq.vessel_name ?? ""))) {
