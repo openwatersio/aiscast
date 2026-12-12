@@ -544,7 +544,7 @@
                 "schema": { "$ref": "#/components/schemas/Stats" },
                 "example": {
                   "time": "2026-08-21T13:40:12Z",
-                  "stations": { "total": 14, "active": 11, "by_source": { "kystverket": 1, "digitraffic": 1, "station": 5, "udp": 7 } },
+                  "stations": { "total": 14, "active": 11, "by_source": { "kystverket": 1, "digitraffic": 1, "station": 5, "udp": 7 }, "by_via": { "mqtt": 3, "http": 1, "ws": 1, "udp": 7 }, "by_client": { "AIS-catcher/0.61": 4, "signalk-aiscast/1.4.0": 1 }, "by_mint": { "web": 3, "signalk-aiscast/1.4.0": 1, "docker-shipfeeder/2026.10": 1 } },
                   "vessels": { "total": 332255, "active": 4812, "with_position": 4790, "by_kind": { "vessel": 4689, "aton": 88, "base": 19, "sar": 4, "gear": 12 }, "last_24h": 96267, "last_7d": 176687, "last_30d": 312480, "new": { "last_24h": 2115, "last_7d": 19485, "last_30d": 101240 } },
                   "events": { "per_second": 212.4, "last_24h": 18230411, "last_7d": 121004312, "duplicates": { "last_24h": 2210560, "last_7d": 15320011 } },
                   "clients": { "streams": 9, "streams_opened": { "last_24h": 410, "last_7d": 2822 }, "requests": { "last_24h": 28310, "last_7d": 190412 } },
@@ -966,6 +966,8 @@
           "name_from": { "type": "string", "enum": ["staff", "operator", "vessel"], "description": "Where `name` came from." },
           "mmsi": { "type": "integer", "description": "The station's own vessel, from the `!AIVDO` sentences it sends." },
           "near": { "type": "string", "description": "The town or region nearest the traffic the station hears, such as `Santa Monica, CA` or `Munster, Ireland`. Volunteer stations only. Place names from GeoNames, CC BY 4.0." },
+          "via": { "type": "string", "enum": ["mqtt", "http", "ws", "udp"], "description": "How a volunteer's station last fed: `mqtt` and `ws` over `/v1/stream`, `http` over `/v1/receive`, or `udp`. A node's stations show how the node feeds. Absent for a feed's station and for a token's station that has not fed since the server began recording it." },
+          "client": { "type": "string", "description": "The software the station last fed with, such as `AIS-catcher/0.61` or `signalk-aiscast/1.4.0`: the product and version that open the `User-Agent` of its last accepted feed request, and nothing else of that header. Reported by the client and not verified. Absent when the client sent none, when moderation has locked the station's name, and always for `udp`." },
           "positions": { "type": "integer", "description": "Position messages the station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },
           "first_seen": { "type": "string", "format": "date-time", "description": "The station's first hour in its history, or when this server first heard it if earlier, or while `uptime_7d` is null; for a station not heard since the server started, its first hour in the last 30 days until its history is read. During the first backfill the history is partial, so the first hour can read later than it was." },
           "last_seen": { "type": "string", "format": "date-time", "description": "The last message. For a station not heard since the server started, its last position reception the history holds, up to about 7 minutes behind, or the start of its last hour when that hour held only stale copies or the read of its last reception failed." },
@@ -1022,6 +1024,21 @@
               "by_source": {
                 "type": "object",
                 "description": "Station counts grouped by source kind: `station` (authenticated contributors), `udp`, `mmsi`, or the upstream name.",
+                "additionalProperties": { "type": "integer" }
+              },
+              "by_via": {
+                "type": "object",
+                "description": "Volunteer station counts by `via`, how each last fed: `mqtt`, `http`, `ws`, or `udp`. Counts the same 30 days of stations as `volunteer_total`, leaving out any with no `via`, and a node's stations once together.",
+                "additionalProperties": { "type": "integer" }
+              },
+              "by_client": {
+                "type": "object",
+                "description": "Volunteer station counts by `client`, the software each last fed with, such as `AIS-catcher/0.61`, as the clients report it. A station whose client named nothing, every `udp` station among them, is in `by_via` only.",
+                "additionalProperties": { "type": "integer" }
+              },
+              "by_mint": {
+                "type": "object",
+                "description": "Volunteer station counts by what asked for each station's last token: `web` for a browser page, such as the token page, or else the product and version that open the `User-Agent` of the `POST /v1/keys` or `register` request, as the request reports it. Counts stations heard in the same 30 days, a node's stations once together. A station is left out when its token request is not on record or named nothing, and when it feeds over `udp` with no token claiming it or is identified by its own vessel. The counts are of what requests report and are not checked.",
                 "additionalProperties": { "type": "integer" }
               }
             }

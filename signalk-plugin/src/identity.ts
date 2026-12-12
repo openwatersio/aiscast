@@ -1,6 +1,7 @@
 import { createPrivateKey, generateKeyPairSync, sign, type webcrypto } from "node:crypto";
 import { readFile, writeFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { USER_AGENT } from "./agent.js";
 
 type JsonWebKey = webcrypto.JsonWebKey;
 
@@ -105,7 +106,7 @@ export async function mintToken(
   const sig = sign(null, mintMessage(identity.pubkey, ts, false, "", vesselName), key).toString("base64url");
   const res = await fetch(new URL("/v1/keys", server), {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "user-agent": USER_AGENT },
     body: JSON.stringify({ pubkey: identity.pubkey, vessel_name: vesselName, ts, sig }),
     signal: AbortSignal.timeout(15_000),
   });

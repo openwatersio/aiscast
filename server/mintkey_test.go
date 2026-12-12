@@ -172,7 +172,7 @@ func TestMintTTLExpires(t *testing.T) {
 	v := &verifier{keys: map[string]ed25519.PublicKey{"p": ed25519.PublicKey(pb)}, revoked: map[string]bool{}}
 	k := newMLDSAKey()
 	now := time.Now()
-	tok, c, _, err := p.mintPersonal("203.0.113.1", k.signReq(mintRequest{TS: now.Unix(), TTL: ttlp(600)}))
+	tok, c, _, err := p.mintPersonal("203.0.113.1", "", k.signReq(mintRequest{TS: now.Unix(), TTL: ttlp(600)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestMintTTLExpires(t *testing.T) {
 	if _, err := v.verify(tok, time.Unix(c.Exp+1, 0)); err == nil || err.Error() != "token expired" {
 		t.Errorf("after exp: %v", err)
 	}
-	tok, _, _, err = p.mintPersonal("203.0.113.1", k.signReq(mintRequest{TS: now.Unix() + 1}))
+	tok, _, _, err = p.mintPersonal("203.0.113.1", "", k.signReq(mintRequest{TS: now.Unix() + 1}))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -492,6 +492,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	defer p.unsubscribe(sub)
 	go func() {
 		defer cancel()
+		client := clientProduct(r.Header.Get("User-Agent"))
 		for {
 			_, data, err := c.Read(ctx)
 			if err != nil {
@@ -575,7 +576,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 				now := time.Now()
 				src := stationSource(cl.Sub)
-				n := 0
+				n, fed := 0, false
 				for _, line := range f.NMEA {
 					if n >= maxPublishFrame || (cl.Role != "peer" && !publishLimit.allow(cl.Sub)) { // a peer carries a whole network
 						p.stats.rateLimited.Add(1)
@@ -583,6 +584,10 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					}
 					p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true, Stations: cl.Role == "peer"})
 					n++
+					fed = fed || strings.TrimSpace(line) != ""
+				}
+				if fed { // every frame, so a station another client fed meanwhile shows this one again
+					p.names.noteFeed(src, "ws", client)
 				}
 				wsWriteJSON(ctx, c, map[string]any{"type": "ack", "n": n})
 			case "register":
@@ -598,7 +603,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					errf("rate limited")
 					continue
 				}
-				tok, nc, nameErr, err := p.mintPersonal(ip, mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
+				tok, nc, nameErr, err := p.mintPersonal(ip, mintedBy(r), mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
 				if err != nil {
 					errf(err.Error())
 					continue

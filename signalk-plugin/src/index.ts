@@ -1,6 +1,7 @@
 import type { EventEmitter } from "node:events";
 import { join } from "node:path";
 import type { Plugin, ServerAPI } from "@signalk/server-api";
+import { USER_AGENT } from "./agent.js";
 import { Buddies, BUDDYLIST_OPTIONS } from "./buddies.js";
 import { Downlink, type ReceiveMode } from "./downlink.js";
 import {
@@ -261,8 +262,10 @@ export default function (app: ServerAPI): Plugin {
     // Token in a header, not the URL, so it stays out of proxy and server logs.
     const l = new Link(
       () => `${wsBase}/v1/stream`,
-      (): Record<string, string> =>
-        token ? { Authorization: `Bearer ${token.token}` } : {},
+      (): Record<string, string> => ({
+        "User-Agent": USER_AGENT,
+        ...(token ? { Authorization: `Bearer ${token.token}` } : {}),
+      }),
       log,
     );
     const up = new Uplink(l, dir, log);

@@ -348,7 +348,7 @@ func TestStationNamesSurviveRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
-	*n.meta("udp:abc") = stationMeta{Near: "Santa Monica, CA", Own: 368168720, Name: "Pier", VesselName: "CERULEAN", SignedTS: 5, SignedAt: 6}
+	*n.meta("udp:abc") = stationMeta{Near: "Santa Monica, CA", Own: 368168720, Name: "Pier", VesselName: "CERULEAN", SignedTS: 5, SignedAt: 6, Via: "mqtt", Client: "AIS-catcher/0.61", MintedBy: "web"}
 	n.dirty["udp:abc"] = true
 	n.mu.Unlock()
 	if err := n.flush(); err != nil {
@@ -364,7 +364,7 @@ func TestStationNamesSurviveRestart(t *testing.T) {
 	if err := m.attach(st); err != nil {
 		t.Fatal(err)
 	}
-	if got := *m.m["udp:abc"]; got != (stationMeta{Near: "Santa Monica, CA", Own: 368168720, Name: "Pier", VesselName: "CERULEAN", SignedTS: 5, SignedAt: 6}) {
+	if got := *m.m["udp:abc"]; got != (stationMeta{Near: "Santa Monica, CA", Own: 368168720, Name: "Pier", VesselName: "CERULEAN", SignedTS: 5, SignedAt: 6, Via: "mqtt", Client: "AIS-catcher/0.61", MintedBy: "web"}) {
 		t.Errorf("restored: %+v", got)
 	}
 }
