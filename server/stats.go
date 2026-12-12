@@ -259,7 +259,7 @@ func (p *Pipeline) serveStats(w http.ResponseWriter, r *http.Request) {
 	bySource := map[string]int{}
 	counts, vbs := p.rollups(now)
 	rows := p.stationRowsFrom(now, counts)
-	byVia, byClient := feedCounts(rows)
+	byVia, byClient, byMint := feedCounts(rows)
 	for _, s := range rows {
 		live := now.Sub(s.LastSeen) < stationActive
 		if live {
@@ -278,7 +278,7 @@ func (p *Pipeline) serveStats(w http.ResponseWriter, r *http.Request) {
 	}
 	stations["total"], stations["active"], stations["by_source"] = len(rows), active, bySource
 	stations["volunteer_total"], stations["volunteer_active"] = volunteerTotal, volunteerActive
-	stations["by_via"], stations["by_client"] = byVia, byClient
+	stations["by_via"], stations["by_client"], stations["by_mint"] = byVia, byClient, byMint
 
 	var withPos int
 	byKind := map[string]int{}

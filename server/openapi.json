@@ -544,7 +544,7 @@
                 "schema": { "$ref": "#/components/schemas/Stats" },
                 "example": {
                   "time": "2026-08-21T13:40:12Z",
-                  "stations": { "total": 14, "active": 11, "by_source": { "kystverket": 1, "digitraffic": 1, "station": 5, "udp": 7 }, "by_via": { "mqtt": 3, "http": 1, "ws": 1, "udp": 7 }, "by_client": { "AIS-catcher/0.61": 4, "signalk-aiscast/1.4.0": 1 } },
+                  "stations": { "total": 14, "active": 11, "by_source": { "kystverket": 1, "digitraffic": 1, "station": 5, "udp": 7 }, "by_via": { "mqtt": 3, "http": 1, "ws": 1, "udp": 7 }, "by_client": { "AIS-catcher/0.61": 4, "signalk-aiscast/1.4.0": 1 }, "by_mint": { "web": 3, "signalk-aiscast/1.4.0": 1, "docker-shipfeeder/2026.10": 1 } },
                   "vessels": { "total": 332255, "active": 4812, "with_position": 4790, "by_kind": { "vessel": 4689, "aton": 88, "base": 19, "sar": 4, "gear": 12 }, "last_24h": 96267, "last_7d": 176687, "last_30d": 312480, "new": { "last_24h": 2115, "last_7d": 19485, "last_30d": 101240 } },
                   "events": { "per_second": 212.4, "last_24h": 18230411, "last_7d": 121004312, "duplicates": { "last_24h": 2210560, "last_7d": 15320011 } },
                   "clients": { "streams": 9, "streams_opened": { "last_24h": 410, "last_7d": 2822 }, "requests": { "last_24h": 28310, "last_7d": 190412 } },
@@ -1034,6 +1034,11 @@
               "by_client": {
                 "type": "object",
                 "description": "Volunteer station counts by `client`, the software each last fed with, such as `AIS-catcher/0.61`, as the clients report it. A station whose client named nothing, every `udp` station among them, is in `by_via` only.",
+                "additionalProperties": { "type": "integer" }
+              },
+              "by_mint": {
+                "type": "object",
+                "description": "Volunteer station counts by what asked for each station's last token: `web` for a browser page, such as the token page, or else the product and version that open the `User-Agent` of the `POST /v1/keys` or `register` request, as the request reports it. Counts stations heard in the same 30 days, a node's stations once together. A station is left out when its token request is not on record or named nothing, and when it feeds over `udp` with no token claiming it or is identified by its own vessel. The counts are of what requests report and are not checked.",
                 "additionalProperties": { "type": "integer" }
               }
             }

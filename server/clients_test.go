@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ func TestClientProduct(t *testing.T) {
 		"<script>alert(1)</script>":                    "",
 		"name/1\x00":                                   "",
 		strings.Repeat("a", clientMax+1):               "",
+		"aiscast/" + strings.Repeat("f", 40) + "-modified": "aiscast/" + strings.Repeat("f", 40) + "-modified",
 	} {
 		if got := clientProduct(ua); got != want {
 			t.Errorf("clientProduct(%q) = %q, want %q", ua, got, want)
@@ -173,10 +175,77 @@ func TestNodeStationsShowTheNodesClient(t *testing.T) {
 	}
 }
 
+func TestMintRecordsWhatAsked(t *testing.T) {
+	p := mintPipeline(t)
+	st, err := openStore(filepath.Join(t.TempDir(), "aiscast.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	if err := p.names.attach(st); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		header, value, want string
+	}{
+		{"User-Agent", "docker-shipfeeder/2026.10 curl/8.7.1", "docker-shipfeeder/2026.10"},
+		{"Origin", "https://openwaters.io", "web"},
+		{"Origin", "http://openplotter.local:3000", "web"},
+		{"Origin", "null", "web"},
+		{"X-Nothing", "", ""},
+	} {
+		k := newTestKey()
+		r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(k.signed(time.Now().Unix(), false, nil, nil)))
+		r.RemoteAddr = "10.8.0.1:1"
+		r.Header.Set("User-Agent", "Mozilla/5.0 (a browser)") // what a page sends beside its Origin
+		if c.header != "Origin" {
+			r.Header.Del("User-Agent")
+		}
+		r.Header.Set(c.header, c.value)
+		w := httptest.NewRecorder()
+		p.serveKeys(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", c.header, w.Code, w.Body)
+		}
+		var got string
+		if err := st.db.QueryRow(`SELECT minted_by FROM stations WHERE id = ?`, stationSource(k.sub())).Scan(&got); err != nil || got != c.want {
+			t.Errorf("%s %q: minted_by %q (%v), want %q", c.header, c.value, got, err, c.want)
+		}
+		if strings.Contains(w.Body.String(), "minted") {
+			t.Errorf("the answer names what asked: %s", w.Body)
+		}
+		// Heard, so /v1/stats counts it.
+		p.stations.event(&Event{Station: stationSource(k.sub()), Source: stationSource(k.sub()), Time: time.Now(), MMSI: 1})
+	}
+	// A token nobody fed with is in no count.
+	r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(newTestKey().signed(time.Now().Unix(), false, nil, nil)))
+	r.RemoteAddr = "10.8.0.2:1"
+	r.Header.Set("User-Agent", "never-fed/1")
+	p.serveKeys(httptest.NewRecorder(), r)
+
+	w := httptest.NewRecorder()
+	p.serveStats(w, httptest.NewRequest("GET", "/v1/stats", nil))
+	var stats struct {
+		Stations struct {
+			ByMint map[string]int `json:"by_mint"`
+		}
+	}
+	json.Unmarshal(w.Body.Bytes(), &stats)
+	if m := stats.Stations.ByMint; len(m) != 2 || m["docker-shipfeeder/2026.10"] != 1 || m["web"] != 3 {
+		t.Errorf("by_mint: %v", m)
+	}
+	w = httptest.NewRecorder()
+	p.serveStations(w, httptest.NewRequest("GET", "/v1/stations", nil))
+	if w.Code != 200 || strings.Contains(w.Body.String(), "shipfeeder") {
+		t.Errorf("/v1/stations lists what asked: %d %s", w.Code, w.Body)
+	}
+}
+
 // A node's stations are one install of its software, so the counts take them once.
 func TestStatsCountANodeOnce(t *testing.T) {
 	p := testPipeline(t)
 	p.names.noteFeed("station:mldsa44:node", "ws", "aiscast/abc123")
+	p.names.noteMint([]string{"station:mldsa44:node"}, "aiscast/abc123")
 	for _, id := range []string{"station:mldsa44:node/station:ed25519:a", "station:mldsa44:node/station:ed25519:b"} {
 		p.stations.event(&Event{Station: id, Source: "station:mldsa44:node", Time: time.Now(), MMSI: 1})
 	}
@@ -188,10 +257,11 @@ func TestStatsCountANodeOnce(t *testing.T) {
 			Total    int
 			ByVia    map[string]int `json:"by_via"`
 			ByClient map[string]int `json:"by_client"`
+			ByMint   map[string]int `json:"by_mint"`
 		}
 	}
 	json.Unmarshal(w.Body.Bytes(), &stats)
-	if s := stats.Stations; s.Total != 2 || s.ByVia["ws"] != 1 || s.ByClient["aiscast/abc123"] != 1 {
+	if s := stats.Stations; s.Total != 2 || s.ByVia["ws"] != 1 || s.ByClient["aiscast/abc123"] != 1 || s.ByMint["aiscast/abc123"] != 1 {
 		t.Errorf("stats: %+v", s)
 	}
 
@@ -209,6 +279,7 @@ func TestStatsCountANodeOnce(t *testing.T) {
 		fmt.Sprintf(`aiscast_stations_by_via{via="http"} %d`, stationClientSeries+2),
 		`aiscast_stations_by_client{client="aiscast/abc123"} 2`,
 		`aiscast_stations_by_client{client="(other)"} 2`,
+		`aiscast_stations_by_mint{by="aiscast/abc123"} 1`,
 	} {
 		if !strings.Contains(b.String(), want+"\n") {
 			t.Errorf("metrics lack %s:\n%s", want, b.String())

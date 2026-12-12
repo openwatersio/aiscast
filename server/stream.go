@@ -603,7 +603,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					errf("rate limited")
 					continue
 				}
-				tok, nc, nameErr, err := p.mintPersonal(ip, mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
+				tok, nc, nameErr, err := p.mintPersonal(ip, mintedBy(r), mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
 				if err != nil {
 					errf(err.Error())
 					continue

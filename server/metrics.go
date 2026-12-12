@@ -512,31 +512,39 @@ func (p *Pipeline) writeRequestMetrics(w io.Writer) {
 	}
 }
 
-// stationClientSeries bounds the client label of aiscast_stations_by_client: a client is whatever a feeder's
-// User-Agent says, so the busiest keep their own series and the rest share client="(other)", a value no client
-// can name itself: clientProduct refuses the brackets.
+// stationClientSeries bounds the labels of aiscast_stations_by_client and aiscast_stations_by_mint: each is
+// a request's User-Agent product, or "web", so the busiest keep their own series and the rest share
+// "(other)", a value no request can produce: clientProduct refuses the brackets.
 const stationClientSeries = 30
 
-// writeStationMetrics writes the volunteer station counts /v1/stats serves as by_via and by_client.
+// writeStationMetrics writes the volunteer station counts /v1/stats serves as by_via, by_client, and by_mint.
 func (p *Pipeline) writeStationMetrics(w io.Writer, now time.Time) {
-	byVia, byClient := feedCounts(p.stationRows(now))
+	byVia, byClient, byMint := feedCounts(p.stationRows(now))
 	metricHead(w, "aiscast_stations_by_via", "gauge", "volunteer stations heard in 30 days by how each last fed, as in /v1/stats")
 	for _, via := range slices.Sorted(maps.Keys(byVia)) {
 		fmt.Fprintf(w, "aiscast_stations_by_via{via=%q} %d\n", via, byVia[via])
 	}
-	clients := slices.Sorted(maps.Keys(byClient))
-	sort.SliceStable(clients, func(i, j int) bool { return byClient[clients[i]] > byClient[clients[j]] })
-	other := 0
-	for len(clients) > stationClientSeries {
-		other += byClient[clients[len(clients)-1]]
-		clients = clients[:len(clients)-1]
-	}
 	metricHead(w, "aiscast_stations_by_client", "gauge", "volunteer stations heard in 30 days by the software each last fed with, as in /v1/stats")
-	for _, c := range clients {
-		fmt.Fprintf(w, "aiscast_stations_by_client{client=%q} %d\n", c, byClient[c])
+	writeBusiest(w, "aiscast_stations_by_client", "client", byClient)
+	metricHead(w, "aiscast_stations_by_mint", "gauge", "volunteer stations heard in 30 days by what asked for each one's token, as in /v1/stats")
+	writeBusiest(w, "aiscast_stations_by_mint", "by", byMint)
+}
+
+// writeBusiest writes a gauge's stationClientSeries largest counts, ties by name, and the rest as one "(other)"
+// series, a label value no client can send.
+func writeBusiest(w io.Writer, name, label string, counts map[string]int) {
+	keys := slices.Sorted(maps.Keys(counts))
+	sort.SliceStable(keys, func(i, j int) bool { return counts[keys[i]] > counts[keys[j]] })
+	other := 0
+	for len(keys) > stationClientSeries {
+		other += counts[keys[len(keys)-1]]
+		keys = keys[:len(keys)-1]
+	}
+	for _, k := range keys {
+		fmt.Fprintf(w, "%s{%s=%q} %d\n", name, label, k, counts[k])
 	}
 	if other > 0 {
-		fmt.Fprintf(w, "aiscast_stations_by_client{client=\"(other)\"} %d\n", other)
+		fmt.Fprintf(w, "%s{%s=\"(other)\"} %d\n", name, label, other)
 	}
 }
 

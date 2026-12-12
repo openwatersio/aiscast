@@ -329,6 +329,7 @@ export interface Stats {
     by_source: Record<string, number>;
     by_via: Record<string, number>; // volunteer stations by how each last fed
     by_client: Record<string, number>; // and by the software each last fed with
+    by_mint: Record<string, number>; // and by what asked for each one's token
   };
   vessels: {
     total: number; // every vessel the network has heard

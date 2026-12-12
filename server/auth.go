@@ -454,8 +454,8 @@ func (e *mintError) Error() string { return e.msg }
 
 // mintPersonal is the one mint path behind both POST /v1/keys and /v1/stream's register frame, so the two
 // transports cannot drift (same claims, same bind_ip behaviour, same client-safe error strings). nameErr says
-// why a requested name was not stored; the token is issued regardless.
-func (p *Pipeline) mintPersonal(ip string, req mintRequest) (token string, c Claims, nameErr string, err error) {
+// why a requested name was not stored; the token is issued regardless. by is mintedBy of the request.
+func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c Claims, nameErr string, err error) {
 	kid, priv := personalIssuer()
 	if priv == nil {
 		return "", Claims{}, "", &mintError{http.StatusNotImplemented, "personal tokens not enabled"}
@@ -489,6 +489,7 @@ func (p *Pipeline) mintPersonal(ip string, req mintRequest) (token string, c Cla
 		ids = append(ids, udpStation(ip))
 	}
 	nameErr = p.names.applyNames(ids, req, now)
+	p.names.noteMint(ids, by)
 	// The replay guard is saved before the token exists: a crash between the two must not let the next process
 	// accept the same signed request again. Without a store (STORE=off) it lasts as long as the process.
 	if werr := p.names.write(ids); werr != nil {
@@ -519,7 +520,7 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	tok, c, nameErr, err := p.mintPersonal(clientIP(r), req)
+	tok, c, nameErr, err := p.mintPersonal(clientIP(r), mintedBy(r), req)
 	if err != nil {
 		var me *mintError
 		errors.As(err, &me)

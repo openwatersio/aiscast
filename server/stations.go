@@ -287,6 +287,8 @@ type stationRow struct {
 	Near     string `json:"near,omitempty"`      // coverage label: the town or region nearest the traffic it hears
 	Via      string `json:"via,omitempty"`       // how a volunteer's station last fed: mqtt, http, ws, or udp
 	Client   string `json:"client,omitempty"`    // the software it fed with, from its User-Agent; never set for udp
+
+	mint string // what asked for its token, as mintedBy names it; counted in /v1/stats and never listed
 }
 
 // rows is every station heard within stationKeep: those heard since the start, and from the series those heard
@@ -388,12 +390,12 @@ func (p *Pipeline) stationRowsFrom(now time.Time, counts map[string]stationCount
 	return rows
 }
 
-// feedCounts counts volunteer stations by how each last fed and with what. A node's stations are one install of
-// its software, so each source counts once: by the first of its rows to show the field, since a locked station
-// hides its client while the node's others show it.
-func feedCounts(rows []stationRow) (byVia, byClient map[string]int) {
-	byVia, byClient = map[string]int{}, map[string]int{}
-	viaOf, clientOf := map[string]bool{}, map[string]bool{}
+// feedCounts counts volunteer stations by how each last fed, with what, and what asked for its token. A node's
+// stations are one install of its software, so each source counts once: by the first of its rows to show the
+// field, since a locked station hides its client while the node's others show it.
+func feedCounts(rows []stationRow) (byVia, byClient, byMint map[string]int) {
+	byVia, byClient, byMint = map[string]int{}, map[string]int{}, map[string]int{}
+	viaOf, clientOf, mintOf := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, s := range rows {
 		if s.Via != "" && !viaOf[s.Source] {
 			viaOf[s.Source] = true
@@ -403,8 +405,12 @@ func feedCounts(rows []stationRow) (byVia, byClient map[string]int) {
 			clientOf[s.Source] = true
 			byClient[s.Client]++
 		}
+		if s.mint != "" && !mintOf[s.Source] {
+			mintOf[s.Source] = true
+			byMint[s.mint]++
+		}
 	}
-	return byVia, byClient
+	return byVia, byClient, byMint
 }
 
 // serveStations: GET /v1/stations → every station heard within stationKeep; GET /v1/stations/{id} → that station with
