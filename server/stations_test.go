@@ -221,7 +221,7 @@ func TestUnknownStationWaitsForTheSeries(t *testing.T) {
 }
 
 // A sentence carrying a payload a feed's rebuilt report already delivered is a copy of that report, most often the
-// report come back from a client of the stream. It earns the station nothing and reaches no subscriber again,
+// report itself, returned by a client of the stream. It earns the station nothing and reaches no subscriber again,
 // whether the feed stamped the report as it arrived or a minute before, as AISHub does, and whether the report was
 // built here or came built from a hub, with a channel. What the station hears itself still counts, and so does the
 // same payload once the window has passed.
@@ -241,6 +241,7 @@ func TestAnEchoOfARebuiltReportEarnsNothing(t *testing.T) {
 		{"after a batch", 0, false, 30 * time.Second, true},
 		{"of a report stamped a minute before", 65 * time.Second, false, 50 * time.Second, true},
 		{"of a hub's report", 0, true, 30 * time.Second, true},
+		{"of a hub's report at once", 0, true, time.Second, true},
 		{"past the window", 0, false, echoWindow, false},
 	} {
 		p := testPipeline(t)

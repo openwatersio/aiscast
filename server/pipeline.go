@@ -478,13 +478,16 @@ func (p *Pipeline) emit(ev *Event) {
 	prev, ok := p.seen[key]
 	dup := ok && absDur(ev.Time.Sub(prev)) < dedupeWindow
 	// A received sentence carrying a payload a feed's rebuilt report already delivered is a copy of that report,
-	// and most often the report itself come back from a client of the stream. The check above misses it: a
+	// most often the report itself, returned by a client of the stream. The check above mostly misses it: a
 	// rebuilt report is keyed by the channel it was built with, often none, and stamped by its feed, a minute or
 	// more before it arrived, where the returned sentence is stamped as it arrives. So this one goes by payload
-	// alone and by arrival.
-	if !dup && !ev.rebuilt {
+	// alone and by arrival. A hub's report returned at once on its own channel matches above too, and counts as
+	// an echo all the same.
+	if !ev.rebuilt {
 		if r, ok := p.fed[string(ev.Payload)]; ok && !ev.RecvTime.Before(r.recv) && ev.RecvTime.Sub(r.recv) < echoWindow {
-			key, prev, dup = string(ev.Payload)+string(r.channel), r.at, true
+			if !dup {
+				key, prev, dup = string(ev.Payload)+string(r.channel), r.at, true
+			}
 			p.stats.echoes.Add(1)
 		}
 	}
