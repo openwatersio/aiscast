@@ -191,6 +191,7 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	counter("aiscast_events_total", "decoded, deduplicated AIS messages", p.stats.events.Load())
 	counter("aiscast_duplicates_total", "messages dropped as duplicates", p.stats.dup.Load())
+	counter("aiscast_echoes_total", "of those, received sentences carrying a payload a feed's rebuilt report delivered up to two minutes before", p.stats.echoes.Load())
 	counter("aiscast_parse_errors_total", "unparseable input lines", p.stats.parseErr.Load())
 	counter("aiscast_replayed_total", "buffered sentences archived without live emit (TAG time older than 60 s)", p.stats.replayed.Load())
 	counter("aiscast_decode_failures_total", "sentences that did not decode to an AIS message, and base station reports dropped as corrupt", p.stats.decodeFail.Load())
