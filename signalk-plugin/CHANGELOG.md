@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
-- The plugin names itself and its version to the server, as `signalk-aiscast/<version>`, when it asks for a token and when it connects. Open Waters AIS uses it to count which software its stations run.
+The plugin tells the server which software and version it is.
+
+- The plugin names itself and its version to the server, as `signalk-aiscast/<version>`, when it asks for a token and when it connects. Open Waters AIS uses it to count which software its stations run. [#429](https://github.com/openwatersio/aiscast/pull/429)
 
 ## 0.8.0
 
