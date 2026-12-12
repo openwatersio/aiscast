@@ -255,11 +255,13 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 				}
 				return p.orAnonymous(cl, r)
 			}
-			name := "anonymous" // a tokenless caller's earned tier is not looked up just to label a refusal
-			if cl != nil && err == nil {
-				name = tierOf(cl)
+			name := func() string { // the earned tier, looked up only to label a refusal
+				if c := tier(); c != nil {
+					return tierOf(c)
+				}
+				return "anonymous"
 			}
-			if l := pick(r, tier); p.limitedAs(w, l, limitKey(r), l.max, name) {
+			if l := pick(r, tier); p.limitedBy(w, l, limitKey(r), l.max, name) {
 				return
 			}
 		}
@@ -288,10 +290,16 @@ func (p *Pipeline) limited(w http.ResponseWriter, l *limiter, key string) bool {
 // limitedAs refuses a request past max with a 429 that says which limit it met, when to come back, and what
 // to do instead, so a client that reads its errors has no reason to keep sending.
 func (p *Pipeline) limitedAs(w http.ResponseWriter, l *limiter, key string, max int, tier string) bool {
+	return p.limitedBy(w, l, key, max, func() string { return tier })
+}
+
+// limitedBy is limitedAs for a caller whose tier costs something to resolve: tierOf runs only on a refusal.
+func (p *Pipeline) limitedBy(w http.ResponseWriter, l *limiter, key string, max int, tierOf func() string) bool {
 	ok, wait := l.check(key, max)
 	if ok {
 		return false
 	}
+	tier := tierOf()
 	p.refuse(l.name, tier)
 	w.Header().Set("Retry-After", strconv.Itoa(retrySecs(wait)))
 	http.Error(w, refusalText(l, max, tier, wait), http.StatusTooManyRequests)

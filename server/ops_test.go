@@ -479,3 +479,27 @@ func TestMintBudgetOverHTTP(t *testing.T) {
 		t.Errorf("a failed mint kept its place: %d held", held)
 	}
 }
+
+// A refusal is counted under the tier the caller has earned, so a tokenless caller from a network that feeds
+// by UDP is not counted as anonymous.
+func TestRefusalsCountTheEarnedTier(t *testing.T) {
+	p := testPipeline(t)
+	allowAnon = false
+	defer func() { allowAnon = true }()
+	httpLimit = newLimiter("http", 1)
+	defer func() { httpLimit = newLimiter("http", httpPerMinute) }()
+	const ip = "192.0.2.77"
+	for range feederMinEvents24h {
+		p.stations.event(&Event{Station: udpStation(ip), Source: udpStation(ip), Time: time.Now(), MMSI: 1})
+	}
+	p.stations.noteNet(netKey(ip), udpStation(ip))
+	h := httpHandler(p)
+	for range 2 {
+		r := httptest.NewRequest("GET", "/v1/stats", nil)
+		r.RemoteAddr = ip + ":1"
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	if got := p.refusals.snapshot(); got[[2]string{"http", "anonymous_feeder"}] != 1 || got[[2]string{"http", "anonymous"}] != 0 {
+		t.Errorf("refusals by tier: %v", got)
+	}
+}
