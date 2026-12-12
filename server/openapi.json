@@ -654,6 +654,13 @@
                 "type": "object",
                 "description": "AIS-catcher `jsonaiscatcher` envelope.",
                 "properties": {
+                  "receiver": {
+                    "type": "object",
+                    "description": "The software that sent the envelope. Optional.",
+                    "properties": {
+                      "description": { "type": "string", "description": "Its name and version, as AIS-catcher writes them: `AIS-catcher v0.71`. Names the station's `client` when the request's `User-Agent` names nothing." }
+                    }
+                  },
                   "msgs": {
                     "type": "array",
                     "items": {
@@ -967,7 +974,7 @@
           "mmsi": { "type": "integer", "description": "The station's own vessel, from the `!AIVDO` sentences it sends." },
           "near": { "type": "string", "description": "The town or region nearest the traffic the station hears, such as `Santa Monica, CA` or `Munster, Ireland`. Volunteer stations only. Place names from GeoNames, CC BY 4.0." },
           "via": { "type": "string", "enum": ["mqtt", "http", "ws", "udp"], "description": "How a volunteer's station last fed: `mqtt` and `ws` over `/v1/stream`, `http` over `/v1/receive`, or `udp`. A node's stations show how the node feeds. Absent for a feed's station and for a token's station that has not fed since the server began recording it." },
-          "client": { "type": "string", "description": "The software the station last fed with, such as `AIS-catcher/0.61` or `signalk-aiscast/1.4.0`: the product and version that open the `User-Agent` of its last accepted feed request, and nothing else of that header. Reported by the client and not verified. Absent when the client sent none, when moderation has locked the station's name, and always for `udp`." },
+          "client": { "type": "string", "description": "The software the station last fed with, such as `AIS-catcher/0.61` or `signalk-aiscast/1.4.0`: the product and version that open the `User-Agent` of its last accepted feed request, and nothing else of that header. A `/v1/receive` post whose `User-Agent` names nothing is named by the software and version in its AIS-catcher envelope's `receiver.description`. Reported by the client and not verified. Absent when the client named itself in neither, as AIS-catcher's MQTT feed does not, when moderation has locked the station's name, and always for `udp`." },
           "positions": { "type": "integer", "description": "Position messages the station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },
           "first_seen": { "type": "string", "format": "date-time", "description": "The station's first hour in its history, or when this server first heard it if earlier, or while `uptime_7d` is null; for a station not heard since the server started, its first hour in the last 30 days until its history is read. During the first backfill the history is partial, so the first hour can read later than it was." },
           "last_seen": { "type": "string", "format": "date-time", "description": "The last message. For a station not heard since the server started, its last position reception the history holds, up to about 7 minutes behind, or the start of its last hour when that hour held only stale copies or the read of its last reception failed." },
@@ -1033,7 +1040,7 @@
               },
               "by_client": {
                 "type": "object",
-                "description": "Volunteer station counts by `client`, the software each last fed with, such as `AIS-catcher/0.61`, as the clients report it. A station whose client named nothing, every `udp` station among them, is in `by_via` only.",
+                "description": "Volunteer station counts by `client`, the software each last fed with, such as `AIS-catcher/0.61`, as the clients report it. A station whose client named nothing, every `udp` station and AIS-catcher's MQTT feed among them, is in `by_via` only.",
                 "additionalProperties": { "type": "integer" }
               },
               "by_mint": {

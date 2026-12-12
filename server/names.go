@@ -33,7 +33,7 @@ type stationMeta struct {
 	SignedTS   int64  // ts of the last accepted signed mint: a signed request is never accepted twice
 	SignedAt   int64  // first signed mint, unix seconds
 	Via        string // transport of the last accepted ingest request: mqtt, http, or ws
-	Client     string // that request's User-Agent product, as clientProduct keeps it
+	Client     string // the software that request named, as clientProduct keeps it
 	MintedBy   string // what asked for the station's last token, as mintedBy names it; served only as counts
 
 	ownName string // Own's name from the vessel record, refreshed each pass rather than stored
@@ -205,6 +205,21 @@ func clientProduct(ua string) string {
 		}
 	}
 	return p
+}
+
+// receiverProduct is the client an AIS-catcher envelope's receiver description names, in the form a User-Agent
+// product takes: "AIS-catcher v0.71" is AIS-catcher/0.71. A description is free text an operator may have
+// written, so one that is not a name followed by a version names nothing.
+func receiverProduct(description string) string {
+	f := strings.Fields(description)
+	if len(f) < 2 || strings.Contains(f[0], "/") {
+		return ""
+	}
+	v := strings.TrimPrefix(f[1], "v")
+	if v == "" || v[0] < '0' || v[0] > '9' {
+		return ""
+	}
+	return clientProduct(f[0] + "/" + v)
 }
 
 // mintedBy names what asked for a token: "web" for a browser page, which sends an Origin and whose User-Agent
@@ -530,6 +545,6 @@ CREATE TABLE IF NOT EXISTS stations (
 	signed_ts   INTEGER NOT NULL DEFAULT 0,    -- ts of the last accepted signed mint
 	signed_at   INTEGER NOT NULL DEFAULT 0,    -- first signed mint, unix seconds; unsigned mints refused after
 	via         TEXT    NOT NULL DEFAULT '',   -- transport of the last accepted ingest request
-	client      TEXT    NOT NULL DEFAULT '',   -- that request's User-Agent product
+	client      TEXT    NOT NULL DEFAULT '',   -- the software that request named
 	minted_by   TEXT    NOT NULL DEFAULT ''    -- what asked for the last token
 );`

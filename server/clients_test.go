@@ -289,3 +289,86 @@ func TestStatsCountANodeOnce(t *testing.T) {
 		t.Errorf("%d client series, want %d and other", n, stationClientSeries)
 	}
 }
+
+func TestReceiverProduct(t *testing.T) {
+	for desc, want := range map[string]string{
+		"AIS-catcher v0.71":                    "AIS-catcher/0.71",
+		"AIS-catcher v0.71-12-gabc1234":        "AIS-catcher/0.71-12-gabc1234",
+		"  AIS-catcher\tv0.70 extra":           "AIS-catcher/0.70",
+		"OtherFeeder 2.1":                      "OtherFeeder/2.1",
+		"AIS-catcher":                          "",
+		"My receiver in the shed":              "",
+		"Foo/1 v2":                             "",
+		"AIS-catcher v":                        "",
+		"":                                     "",
+		"<b>x</b> v1":                          "",
+		"name v1\x00":                          "",
+		strings.Repeat("a", clientMax) + " v1": "",
+	} {
+		if got := receiverProduct(desc); got != want {
+			t.Errorf("receiverProduct(%q) = %q, want %q", desc, got, want)
+		}
+	}
+}
+
+// AIS-catcher sends no User-Agent: its envelope's receiver description names it.
+func TestEnvelopeNamesTheClient(t *testing.T) {
+	p := testPipeline(t)
+	srv := httptest.NewServer(httpHandler(p))
+	defer srv.Close()
+	post := func(body, ua string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", srv.URL+"/v1/receive", strings.NewReader(body))
+		req.Header.Set("User-Agent", ua) // empty sends none
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("receive %s: %d", body, res.StatusCode)
+		}
+	}
+	client := func() string { return rowOf(t, p.stationRows(time.Now()), "station:anon").Client }
+	envelope := func(receiver, nmea string) string {
+		return `{"protocol":"jsonaiscatcher","receiver":` + receiver + `,"msgs":[{"rxtime":"20260901120039","nmea":["` + nmea + `"]}]}`
+	}
+
+	post(envelope(`{"description":"AIS-catcher v0.70","version":70,"engine":null}`, sentence), "")
+	if got := client(); got != "AIS-catcher/0.70" {
+		t.Errorf("envelope alone: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.70"}`, sentence), "docker-shipfeeder/2026.10")
+	if got := client(); got != "docker-shipfeeder/2026.10" { // a User-Agent that names a product wins
+		t.Errorf("with a User-Agent: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, ""), "")
+	if got := client(); got != "docker-shipfeeder/2026.10" { // an envelope with no sentence is not a feed
+		t.Errorf("an empty envelope changed the client to %q", got)
+	}
+	post(envelope(`{"description":"<script>"}`, sentence), "")
+	if got := client(); got != "" {
+		t.Errorf("a description that is no product: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "(custom agent)") // a User-Agent that names nothing
+	if got := client(); got != "AIS-catcher/0.71" {
+		t.Errorf("a refused User-Agent: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "Mozilla/5.0 (X11)")
+	if got := client(); got != "Mozilla/5.0" {
+		t.Errorf("a browser User-Agent: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "")
+	// A receiver block of another shape names nothing, and the post is still taken.
+	for _, receiver := range []string{`{}`, `null`, `"AIS-catcher v0.71"`, `{"description":71}`, `[1]`} {
+		post(envelope(receiver, sentence), "")
+		if got := client(); got != "" {
+			t.Errorf("receiver %s: client %q", receiver, got)
+		}
+		post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "")
+	}
+	post(sentence, "") // plain lines carry no envelope
+	if got := client(); got != "" {
+		t.Errorf("plain lines: client %q", got)
+	}
+}

@@ -31,6 +31,19 @@ type jsonaiscatcher struct {
 		NMEA   []string `json:"nmea"`
 		RxTime string   `json:"rxtime"` // YYYYMMDDHHMMSS UTC
 	} `json:"msgs"`
+	Receiver json.RawMessage `json:"receiver"` // read by receiverDescription, so its shape cannot refuse a post
+}
+
+// receiverDescription is the description in an envelope's receiver block, the software and its version as
+// "AIS-catcher v0.71", or "" when the block is absent or shaped otherwise.
+func receiverDescription(raw json.RawMessage) string {
+	var r struct {
+		Description string `json:"description"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return ""
+	}
+	return r.Description
 }
 
 // serveReceive accepts AIS-catcher HTTP output (jsonaiscatcher JSON, or plain NMEA lines), optionally gzip'd.
@@ -70,13 +83,17 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	src := stationSource(id)
 	lines := 0 // sentences handed to ingest: a post with none says nothing about how the station feeds
+	client := clientProduct(r.Header.Get("User-Agent"))
 	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
-		n, ok := p.ingestCatcherLines(src, body, now)
+		n, receiver, ok := p.ingestCatcherLines(src, body, now)
 		if !ok {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
 		lines = n
+		if client == "" { // AIS-catcher sends no User-Agent and names itself in the envelope
+			client = receiverProduct(receiver)
+		}
 	} else {
 		sc := bufio.NewScanner(bytes.NewReader(body))
 		for sc.Scan() {
@@ -87,7 +104,7 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if lines > 0 {
-		p.names.noteFeed(src, "http", clientProduct(r.Header.Get("User-Agent")))
+		p.names.noteFeed(src, "http", client)
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -98,19 +115,21 @@ func stationSource(sub string) string { return "station:" + sub }
 
 // ingestCatcher archives and ingests one jsonaiscatcher envelope; replay feeds archived envelopes back here.
 func (p *Pipeline) ingestCatcher(src string, body []byte, now time.Time) bool {
-	_, ok := p.ingestCatcherLines(src, body, now)
+	_, _, ok := p.ingestCatcherLines(src, body, now)
 	return ok
 }
 
-// ingestCatcherLines is ingestCatcher that also counts the sentences the envelope carried.
-func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (lines int, ok bool) {
+// ingestCatcherLines is ingestCatcher that also counts the sentences the envelope carried and returns its
+// receiver description.
+func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (lines int, receiver string, ok bool) {
 	var env jsonaiscatcher
 	if err := json.Unmarshal(body, &env); err != nil {
-		return 0, false
+		return 0, "", false
 	}
+	receiver = receiverDescription(env.Receiver)
 	now, ok = p.admit(now)
 	if !ok {
-		return 0, true // shutting down: dropped from both archives, never half recorded
+		return 0, receiver, true // shutting down: dropped from both archives, never half recorded
 	}
 	defer p.release()
 	if shadowSample("catcher") {
@@ -126,7 +145,7 @@ func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (l
 			}
 		}
 	}
-	return lines, true
+	return lines, receiver, true
 }
 
 // stationSalt keys the UDP station ids. STATION_SALT keeps them stable across restarts; unset = per-boot random.
