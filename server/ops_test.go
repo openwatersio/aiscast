@@ -1,9 +1,17 @@
 package main
 
 import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -95,8 +103,8 @@ func TestTokenRequestLimit(t *testing.T) {
 	p := testPipeline(t)
 	allowAnon = false
 	defer func() { allowAnon = true }()
-	httpLimit, tileLimit = newLimiter(3), newLimiter(2)
-	defer func() { httpLimit, tileLimit = newLimiter(httpPerMinute), newLimiter(tilesPerMinute) }()
+	httpLimit, tileLimit = newLimiter("test", 3), newLimiter("test", 2)
+	defer func() { httpLimit, tileLimit = newLimiter("http", httpPerMinute), newLimiter("tiles", tilesPerMinute) }()
 	kid, priv := testIssuer(t, p)
 	exp := time.Now().Add(time.Hour).Unix()
 	zero, five := 0, 5
@@ -155,5 +163,319 @@ func TestTokenRequestLimit(t *testing.T) {
 	}
 	if s := get(tile, own); s != 429 {
 		t.Errorf("rpm 5 tile on a spent address: %d want 429", s)
+	}
+}
+
+// Per-address limits count an IPv6 /64 as one address, since a host picks its own addresses inside it.
+func TestAddrKey(t *testing.T) {
+	if a, b := addrKey("2001:db8:1:2::1"), addrKey("2001:db8:1:2:ffff::9"); a != b {
+		t.Errorf("one /64 keyed apart: %q %q", a, b)
+	}
+	if a, b := addrKey("2001:db8:1:2::1"), addrKey("2001:db8:1:3::1"); a == b {
+		t.Errorf("two /64s share the key %q", a)
+	}
+	if k := addrKey("192.0.2.7"); k != "192.0.2.7" {
+		t.Errorf("IPv4 key %q", k)
+	}
+	if k := addrKey("not an address"); k != "not an address" {
+		t.Errorf("unparseable key %q", k)
+	}
+}
+
+// Area and list queries and anonymous tracks count against budgets of their own, by tier, and a refusal says
+// which limit it met, when to come back, and what to do instead.
+func TestRequestBudgets(t *testing.T) {
+	p := testPipeline(t)
+	allowAnon = false
+	defer func() { allowAnon = true }()
+	httpLimit, anonAreaLimit, personalAreaLimit, anonTrackLimit = newLimiter("http", 5), newLimiter("area", 2), newLimiter("area", 4), newLimiter("track", 1)
+	defer func() {
+		httpLimit, anonAreaLimit = newLimiter("http", httpPerMinute), newLimiter("area", anonAreaPerMinute)
+		personalAreaLimit, anonTrackLimit = newLimiter("area", personalAreaPerMinute), newLimiter("track", anonTracksPerMinute)
+	}()
+	kid, priv := testIssuer(t, p)
+	personal, _ := signToken(priv, personalClaims(kid, "ed25519:x", time.Now()))
+	feeder, _ := signToken(priv, Claims{Kid: kid, Sub: "f", Role: "feeder", Exp: time.Now().Add(time.Hour).Unix()})
+	srv := httptest.NewServer(httpHandler(p))
+	defer srv.Close()
+
+	get := func(path, tok, from string) *http.Response {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		req.Header.Set("X-Forwarded-For", from)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		return res
+	}
+	count := func(path, tok, from string, n int) (ok int) {
+		for range n {
+			if get(path, tok, from).StatusCode != 429 {
+				ok++
+			}
+		}
+		return ok
+	}
+	const area, v4 = "/v1/vessels?bbox=49,0,50,1", "192.0.2.1"
+
+	if ok := count(area, "", v4, 4); ok != 2 {
+		t.Errorf("anonymous area queries: %d of 4 allowed, want 2", ok)
+	}
+	res := get(area, "", v4)
+	body, _ := io.ReadAll(res.Body)
+	if secs, err := strconv.Atoi(res.Header.Get("Retry-After")); res.StatusCode != 429 || err != nil || secs < 1 || secs > 60 {
+		t.Errorf("refusal: status %d, Retry-After %q", res.StatusCode, res.Header.Get("Retry-After"))
+	}
+	if h := res.Header.Get("Access-Control-Expose-Headers"); h != "Retry-After" {
+		t.Errorf("a page cannot read Retry-After: Access-Control-Expose-Headers %q", h)
+	}
+	for _, want := range []string{"rate limited: 2 area and list queries on /v1/vessels a minute without a token", "/v1/stream", limitsURL} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("refusal %q does not say %q", body, want)
+		}
+	}
+	if n := p.refusals.snapshot()[[2]string{"area", "anonymous"}]; n != 3 {
+		t.Errorf("area refusals counted for anonymous: %d, want 3", n)
+	}
+	// the spent area budget leaves the shared one alone, and a search counts against the shared one
+	if ok := count("/v1/stats", "", v4, 3) + count("/v1/vessels?q=ab", "", v4, 3); ok != 5 {
+		t.Errorf("shared budget after the area budget is spent: %d of 6 allowed, want 5", ok)
+	}
+	// a personal token has a larger area budget, its own even on an address whose shared budget is spent
+	if ok := count(area, personal, v4, 6); ok != 4 {
+		t.Errorf("personal area queries: %d of 6 allowed, want 4", ok)
+	}
+	// from the feeder tier up, an area query is one more request against the shared budget
+	if ok := count(area, feeder, "192.0.2.9", 6); ok != 5 {
+		t.Errorf("feeder area queries: %d of 6 allowed, want 5", ok)
+	}
+	if ok := count("/v1/vessels/257000001/track", "", "192.0.2.2", 3); ok != 1 {
+		t.Errorf("anonymous tracks: %d of 3 allowed, want 1", ok)
+	}
+	if ok := count("/v1/vessels/257000001/track", personal, "192.0.2.3", 6); ok != 5 {
+		t.Errorf("personal tracks count against the shared budget: %d of 6 allowed, want 5", ok)
+	}
+	// two addresses in one /64 share a budget; the next /64 has its own
+	if ok := count(area, "", "2001:db8:1:2::1", 2) + count(area, "", "2001:db8:1:2::2", 2); ok != 2 {
+		t.Errorf("one /64: %d of 4 allowed, want 2", ok)
+	}
+	if ok := count(area, "", "2001:db8:1:3::1", 1); ok != 1 {
+		t.Errorf("another /64 refused")
+	}
+}
+
+// An MCP tool that answers an area, a list or a track counts against the budget that answer has over HTTP, so
+// /mcp is not a way around it.
+func TestMCPChargesBudgets(t *testing.T) {
+	p := testPipeline(t)
+	anonAreaLimit, anonTrackLimit = newLimiter("area", 2), newLimiter("track", 1)
+	defer func() {
+		anonAreaLimit, anonTrackLimit = newLimiter("area", anonAreaPerMinute), newLimiter("track", anonTracksPerMinute)
+	}()
+	from := func(addr string, c *Claims) context.Context {
+		return context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, c), mcpAddrKey{}, addr)
+	}
+	anon := from("192.0.2.1", anonymousClaims("192.0.2.1"))
+	for i := range 2 {
+		if err := p.mcpCharge(anon, areaLimitFor); err != nil {
+			t.Fatalf("area call %d: %v", i, err)
+		}
+	}
+	if err := p.mcpCharge(anon, areaLimitFor); err == nil || !strings.Contains(err.Error(), "rate limited: 2 area and list queries") {
+		t.Errorf("third area call: %v", err)
+	}
+	if err := p.mcpCharge(anon, trackLimitFor); err != nil {
+		t.Errorf("first track call: %v", err)
+	}
+	if err := p.mcpCharge(anon, trackLimitFor); err == nil {
+		t.Error("second track call allowed")
+	}
+	if n := p.refusals.snapshot()[[2]string{"area", "anonymous"}]; n != 1 {
+		t.Errorf("area refusals: %d, want 1", n)
+	}
+	// the feeder tier has no budget of its own, a caller that did not come over HTTP has no address to count
+	// by, and a token with its own request limit is counted by that alone
+	zero := 0
+	for name, ctx := range map[string]context.Context{
+		"feeder":  from("192.0.2.1", &Claims{Sub: "f", Role: "feeder"}),
+		"in-proc": context.Background(),
+		"own rpm": from("192.0.2.1", &Claims{Sub: "p", Role: "personal", RPM: &zero}),
+	} {
+		for range 5 {
+			if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+}
+
+// Anonymous streams are capped per addrKey, so two addresses in one IPv6 /64 share the two streams.
+func TestAnonymousStreamSlotsPerNetwork(t *testing.T) {
+	a, b, other := "2001:db8:9:1::1", "2001:db8:9:1::2", "2001:db8:9:2::1"
+	var rel []func()
+	defer func() {
+		for _, f := range rel {
+			f()
+		}
+	}()
+	for _, ip := range []string{a, b} {
+		f, err := acquireStream(anonymousClaims(ip), ip)
+		if err != nil {
+			t.Fatalf("stream from %s: %v", ip, err)
+		}
+		rel = append(rel, f)
+	}
+	if _, err := acquireStream(anonymousClaims(b), b); err == nil {
+		t.Error("a third anonymous stream from one /64 was allowed")
+	}
+	f, err := acquireStream(anonymousClaims(other), other)
+	if err != nil {
+		t.Fatalf("stream from another /64: %v", err)
+	}
+	rel = append(rel, f)
+}
+
+// One address is given tokens for keysPerHour new keys an hour, counted in one step so that requests arriving
+// together cannot exceed it. A place comes back only when every request for its key failed.
+func TestMintBudget(t *testing.T) {
+	var b mintBudget
+	now := time.Now()
+	const addr = "192.0.2.1"
+	var wg sync.WaitGroup
+	var got atomic.Int64
+	for i := range keysPerHour * 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if pl, _ := b.reserve(addr, fmt.Sprintf("ed25519:%d", i), now); pl != nil {
+				got.Add(1)
+				b.settle(pl, true)
+			}
+		}()
+	}
+	wg.Wait()
+	if got.Load() != keysPerHour {
+		t.Fatalf("%d keys minted together, want %d", got.Load(), keysPerHour)
+	}
+	pl, wait := b.reserve(addr, "ed25519:new", now.Add(time.Minute))
+	if pl != nil || wait <= 58*time.Minute || wait > 59*time.Minute {
+		t.Errorf("a key past the budget: allowed %v, wait %v", pl != nil, wait)
+	}
+	if pl, _ := b.reserve("192.0.2.2", "ed25519:new", now); pl == nil {
+		t.Error("another address was refused")
+	}
+	if pl, _ := b.reserve(addr, "ed25519:late", now.Add(time.Hour+time.Second)); pl == nil {
+		t.Error("still refused after the hour")
+	}
+
+	// spent fills all but one of a fresh budget's places
+	spent := func() {
+		b = mintBudget{}
+		for i := range keysPerHour - 1 {
+			pl, _ := b.reserve(addr, fmt.Sprintf("ed25519:%d", i), now)
+			b.settle(pl, true)
+		}
+	}
+	room := func(at time.Time) bool {
+		pl, _ := b.reserve(addr, "ed25519:new", at)
+		return pl != nil
+	}
+	// two requests for one new key share a place; it is spent if either mints, in either order
+	for name, firstMints := range map[string]bool{"first mints": true, "second mints": false} {
+		spent()
+		first, _ := b.reserve(addr, "ed25519:k", now)
+		second, _ := b.reserve(addr, "ed25519:k", now)
+		b.settle(first, firstMints)
+		b.settle(second, !firstMints)
+		if room(now) {
+			t.Errorf("%s: the failing request freed the place the other minted on", name)
+		}
+	}
+	// and it comes back once both have failed
+	spent()
+	first, _ := b.reserve(addr, "ed25519:k", now)
+	second, _ := b.reserve(addr, "ed25519:k", now)
+	b.settle(first, false)
+	if room(now) {
+		t.Error("a place was freed while a request for its key was still minting")
+	}
+	b.settle(second, false)
+	if !room(now) {
+		t.Error("a place was not given back after every request for its key failed")
+	}
+	// a request that outlives its hour settles its own place, not the key's place in the next hour
+	spent()
+	stale, _ := b.reserve(addr, "ed25519:k", now)
+	next := now.Add(time.Hour + time.Second)
+	for i := range keysPerHour - 1 {
+		pl, _ := b.reserve(addr, fmt.Sprintf("ed25519:n%d", i), next)
+		b.settle(pl, true)
+	}
+	fresh, _ := b.reserve(addr, "ed25519:k", next)
+	b.settle(stale, false)
+	b.settle(fresh, true)
+	if room(next) {
+		t.Error("a request from the hour before freed the place a mint in this hour holds")
+	}
+}
+
+// Over HTTP the mint budget refuses a new key past keysPerHour with a Retry-After, and never a key that has
+// held a token before, whatever the process remembers of the hour.
+func TestMintBudgetOverHTTP(t *testing.T) {
+	p := testPipeline(t)
+	allowAnon = false
+	defer func() { allowAnon = true }()
+	pub, seed := newIssuerKey()
+	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
+	pb, _ := base64.RawURLEncoding.DecodeString(pub)
+	p.auth = &verifier{keys: map[string]ed25519.PublicKey{"p": ed25519.PublicKey(pb)}, revoked: map[string]bool{}}
+	old := keysLimit
+	keysLimit = newLimiter("keys", 100)
+	defer func() { keysLimit = old }()
+	mint := func(k testKey, ts int64) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(k.signed(ts, false, nil, nil)))
+		r.RemoteAddr = "9.9.9.9:1"
+		w := httptest.NewRecorder()
+		p.serveKeys(w, r)
+		return w
+	}
+	now := time.Now().Unix()
+	first := newTestKey()
+	if w := mint(first, now); w.Code != 200 {
+		t.Fatalf("first key: %d %s", w.Code, w.Body)
+	}
+	p.mintKeys = mintBudget{} // a restart forgets the hour; the station record still knows the key
+	for i := range keysPerHour {
+		if w := mint(newTestKey(), now); w.Code != 200 {
+			t.Fatalf("key %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	w := mint(newTestKey(), now)
+	if secs, err := strconv.Atoi(w.Header().Get("Retry-After")); w.Code != 429 || err != nil || secs < 3500 || secs > 3601 || !strings.Contains(w.Body.String(), "new keys in the last hour") {
+		t.Errorf("a key past the budget: %d, Retry-After %q, %s", w.Code, w.Header().Get("Retry-After"), w.Body)
+	}
+	if n := p.refusals.snapshot()[[2]string{"mint", ""}]; n != 1 {
+		t.Errorf("mint refusals: %d, want 1", n)
+	}
+	if w := mint(first, now+1); w.Code != 200 {
+		t.Errorf("a key that held a token before, on a spent address: %d %s", w.Code, w.Body)
+	}
+	bad := newTestKey()
+	r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(strings.Replace(bad.signed(now, false, nil, nil), `"sig":"`, `"sig":"A`, 1)))
+	r.RemoteAddr = "8.8.8.8:1"
+	rec := httptest.NewRecorder()
+	p.serveKeys(rec, r)
+	if rec.Code == 200 {
+		t.Fatalf("a bad signature minted: %s", rec.Body)
+	}
+	p.mintKeys.mu.Lock()
+	held := len(p.mintKeys.seen[addrKey("8.8.8.8")].subs)
+	p.mintKeys.mu.Unlock()
+	if held != 0 {
+		t.Errorf("a failed mint kept its place: %d held", held)
 	}
 }

@@ -29,7 +29,7 @@ func heardIMO(p *Pipeline, mmsi, imo uint32, name string, age time.Duration) {
 func imoScene(t *testing.T) *Pipeline {
 	t.Helper()
 	p, _ := trackPipeline(t)
-	httpLimit = newLimiter(httpLimit.max) // package-level, so requests otherwise accumulate across tests
+	httpLimit = newLimiter("http", httpLimit.max) // package-level, so requests otherwise accumulate across tests
 	heardIMO(p, 257000001, 9241061, "OLD FLAG", 40*24*time.Hour)
 	for i := range uint32(12) {
 		heardIMO(p, 230000100+i, 1234567, fmt.Sprintf("PLACEHOLDER %d", i), time.Duration(12-i)*time.Hour)

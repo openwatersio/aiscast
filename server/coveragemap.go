@@ -494,7 +494,7 @@ func (p *Pipeline) serveCoverageTile(w http.ResponseWriter, r *http.Request) {
 	if preflight(w, r, corsHeaders) {
 		return
 	}
-	if p.limited(w, tileLimit, clientIP(r)) {
+	if p.limited(w, tileLimit, limitKey(r)) {
 		return
 	}
 	z, x, y, ok := tileCoords(r)

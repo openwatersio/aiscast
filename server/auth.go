@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -429,7 +431,75 @@ var personalIssuer = func() (string, ed25519.PrivateKey) {
 	return kid, ed25519.NewKeyFromSeed(b)
 }
 
-var keysLimit = newLimiter(keysPerMinute) // personal-token requests per address per minute: one is all a client needs
+var keysLimit = newLimiter("keys", keysPerMinute) // personal-token requests per address per minute: one is all a client needs
+
+// mintBudget bounds how many new keys one address is given a token for in an hour. A key that has had a token
+// before never counts (see mintPersonal), so a client renewing a short ttl is not refused: what it bounds is
+// minting many identities to multiply the per-token limits.
+type mintBudget struct {
+	mu   sync.Mutex
+	seen map[string]*mintWindow
+}
+
+type mintWindow struct {
+	start time.Time
+	subs  map[string]*mintPlace
+}
+
+// mintPlace is one key's place in an address's hour.
+type mintPlace struct {
+	w       *mintWindow
+	sub     string
+	pending int  // requests for the key still minting
+	minted  bool // one of them was given a token, so the place is spent
+}
+
+// reserve takes one of addr's places for sub, in one step so that requests arriving together cannot each see
+// room. It answers nil, with how long until the hour ends, when addr has none left. Requests for a key that
+// already holds a place share it. Every caller that gets a place settles it when its mint ends.
+func (b *mintBudget) reserve(addr, sub string, now time.Time) (*mintPlace, time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.seen) > 10000 { // drop the windows that have ended, so idle addresses do not accumulate
+		for k, w := range b.seen {
+			if now.Sub(w.start) > time.Hour {
+				delete(b.seen, k)
+			}
+		}
+	}
+	if b.seen == nil {
+		b.seen = map[string]*mintWindow{}
+	}
+	w := b.seen[addr]
+	if w == nil || now.Sub(w.start) > time.Hour {
+		w = &mintWindow{start: now, subs: map[string]*mintPlace{}}
+		b.seen[addr] = w
+	}
+	pl := w.subs[sub]
+	if pl == nil {
+		if len(w.subs) >= keysPerHour {
+			return nil, time.Hour - now.Sub(w.start)
+		}
+		pl = &mintPlace{w: w, sub: sub}
+		w.subs[sub] = pl
+	}
+	pl.pending++
+	return pl, 0
+}
+
+// settle ends one request's hold on the place reserve gave it. The place is given back only once every
+// request sharing it has ended and none was given a token, so a failing request cannot free a place that
+// another request for the same key mints on, whichever of them asked first. It acts on the place itself, not
+// on whatever the address holds for the key now, which may be a place in a later hour.
+func (b *mintBudget) settle(pl *mintPlace, minted bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	pl.pending--
+	pl.minted = pl.minted || minted
+	if pl.pending <= 0 && !pl.minted && pl.w.subs[pl.sub] == pl {
+		delete(pl.w.subs, pl.sub)
+	}
+}
 
 // mintRequest asks for a personal token, over POST /v1/keys or the /v1/stream register frame. ts and sig prove
 // the requester holds the key: sig signs mintSignature with it, and every request must carry them.
@@ -448,6 +518,7 @@ type mintRequest struct {
 type mintError struct {
 	status int
 	msg    string
+	retry  time.Duration // for a 429: how long until the request can succeed
 }
 
 func (e *mintError) Error() string { return e.msg }
@@ -458,14 +529,14 @@ func (e *mintError) Error() string { return e.msg }
 func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c Claims, nameErr string, err error) {
 	kid, priv := personalIssuer()
 	if priv == nil {
-		return "", Claims{}, "", &mintError{http.StatusNotImplemented, "personal tokens not enabled"}
+		return "", Claims{}, "", mintErrorf(http.StatusNotImplemented, "personal tokens not enabled")
 	}
 	k, kerr := parseMintKey(req.Alg, req.Pubkey)
 	if kerr != nil {
 		return "", Claims{}, "", kerr
 	}
 	if k.ed != nil && p.renameAuth.key.Equal(k.ed) {
-		return "", Claims{}, "", &mintError{http.StatusForbidden, "this key is reserved for staff station names"}
+		return "", Claims{}, "", mintErrorf(http.StatusForbidden, "this key is reserved for staff station names")
 	}
 	if ferr := checkMintFields(req); ferr != nil {
 		if req.Sig == "" {
@@ -475,8 +546,18 @@ func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c
 	}
 	now := time.Now()
 	c = personalClaims(kid, k.sub(), now)
+	// A key the station record has signed for before is renewing, whatever address it comes from and however
+	// long ago; only a new key takes a place in the address's hour.
+	if !p.names.signedBefore(stationSource(c.Sub)) {
+		place, wait := p.mintKeys.reserve(addrKey(ip), c.Sub, now)
+		if place == nil {
+			p.refuse("mint", "")
+			return "", Claims{}, "", &mintError{status: http.StatusTooManyRequests, retry: wait, msg: fmt.Sprintf("rate limited: this address has been given tokens for %d new keys in the last hour. Retry in %d s. One token is all a client needs; keep it and send it again", keysPerHour, retrySecs(wait))}
+		}
+		defer func() { p.mintKeys.settle(place, err == nil) }()
+	}
 	if cerr := p.names.checkMint(stationSource(c.Sub), k, req, now); cerr != nil {
-		return "", Claims{}, "", &mintError{http.StatusForbidden, cerr.Error()}
+		return "", Claims{}, "", mintErrorf(http.StatusForbidden, cerr.Error())
 	}
 	if req.TTL != nil {
 		c.Exp = now.Unix() + *req.TTL
@@ -494,11 +575,11 @@ func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c
 	// accept the same signed request again. Without a store (STORE=off) it lasts as long as the process.
 	if werr := p.names.write(ids); werr != nil {
 		log.Printf("stations: %v", werr)
-		return "", Claims{}, "", &mintError{http.StatusInternalServerError, "could not save the station; try again"}
+		return "", Claims{}, "", mintErrorf(http.StatusInternalServerError, "could not save the station; try again")
 	}
 	token, serr := signToken(priv, c)
 	if serr != nil { // a signing failure is ours, not the client's
-		return "", Claims{}, "", &mintError{http.StatusInternalServerError, serr.Error()}
+		return "", Claims{}, "", mintErrorf(http.StatusInternalServerError, serr.Error())
 	}
 	p.stats.keysMinted.Add(1)
 	return token, c, nameErr, nil
@@ -512,7 +593,7 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST {\"pubkey\": \"<base64url public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
 		return
 	}
-	if p.limited(w, keysLimit, clientIP(r)) {
+	if p.limited(w, keysLimit, limitKey(r)) {
 		return
 	}
 	var req mintRequest
@@ -524,6 +605,9 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var me *mintError
 		errors.As(err, &me)
+		if me.retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retrySecs(me.retry)))
+		}
 		http.Error(w, me.msg, me.status)
 		return
 	}

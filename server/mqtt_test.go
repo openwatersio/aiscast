@@ -318,8 +318,8 @@ func TestMQTTConnectLimitPerToken(t *testing.T) {
 	p := testPipeline(t)
 	allowAnon = false
 	defer func() { allowAnon = true }()
-	wsConnectLimit = newLimiter(1)
-	defer func() { wsConnectLimit = newLimiter(20) }()
+	wsConnectLimit = newLimiter("test", 1)
+	defer func() { wsConnectLimit = newLimiter("connect", connectsPerMinute) }()
 	kid, priv := testIssuer(t, p)
 	exp := time.Now().Add(time.Hour).Unix()
 	a, _ := signToken(priv, Claims{Kid: kid, Sub: "a", Role: "feeder", Exp: exp})
@@ -347,8 +347,8 @@ func TestMQTTConnectLimitPerToken(t *testing.T) {
 // hold sockets open until their CONNECT deadline.
 func TestMQTTAdmitLimitPerAddress(t *testing.T) {
 	p := testPipeline(t)
-	mqttAdmitLimit = newLimiter(1)
-	defer func() { mqttAdmitLimit = newLimiter(200) }()
+	mqttAdmitLimit = newLimiter("test", 1)
+	defer func() { mqttAdmitLimit = newLimiter("connect", 200) }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 	dialMQTT(t, srv, "")

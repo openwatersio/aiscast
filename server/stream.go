@@ -225,7 +225,7 @@ func wsWrite(ctx context.Context, c *websocket.Conn, b []byte) error {
 }
 
 func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
-	if p.limited(w, wsConnectLimit, clientIP(r)) {
+	if p.limited(w, wsConnectLimit, limitKey(r)) {
 		return
 	}
 	c, err := websocket.Accept(w, r, wsOpts)
@@ -426,11 +426,11 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	// connect limit is applied there, keyed by token like everyone else's. Until then it is an unidentified
 	// socket waiting up to the CONNECT deadline, so a looser address-keyed ceiling bounds those.
 	connectChecked := cl != nil || !offersMQTT(r)
-	lim := wsConnectLimit
 	if !connectChecked {
-		lim = mqttAdmitLimit
-	}
-	if p.limited(w, lim, connectKey(cl, r)) {
+		if p.limited(w, mqttAdmitLimit, limitKey(r)) {
+			return
+		}
+	} else if p.connectLimited(w, cl, r) {
 		return
 	}
 	c, err := websocket.Accept(w, r, v1Opts)
@@ -579,7 +579,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				n, fed := 0, false
 				for _, line := range f.NMEA {
 					if n >= maxPublishFrame || (cl.Role != "peer" && !publishLimit.allow(cl.Sub)) { // a peer carries a whole network
-						p.stats.rateLimited.Add(1)
+						p.refuse("publish", tierOf(cl))
 						break
 					}
 					p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true, Stations: cl.Role == "peer"})
@@ -598,8 +598,8 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					errf("already registered")
 					continue
 				}
-				if !keysLimit.allow(ip) { // before the mint, so spammed frames don't pay key derivation
-					p.stats.rateLimited.Add(1)
+				if !keysLimit.allow(addrKey(ip)) { // before the mint, so spammed frames don't pay key derivation
+					p.refuse("keys", "anonymous")
 					errf("rate limited")
 					continue
 				}
@@ -757,6 +757,9 @@ func channelString(c byte) string {
 func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 	lim := v1Limits{Conns: cl.Conns, Rate: cl.Rate, Area: cl.Area, MMSIs: cl.MMSIs, BBox: cl.BBox,
 		Publish: canPublish, ConnectsPerMin: wsConnectLimit.max}
+	if cl.Role == "anonymous" {
+		lim.ConnectsPerMin = anonConnectLimit.max
+	}
 	if canPublish {
 		lim.PublishPerMin, lim.PublishFrame = publishLimit.max, maxPublishFrame
 		if cl.Role == "peer" { // a peer carries a whole network
@@ -852,7 +855,7 @@ func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Su
 // from the query string, since SSE gives the client no channel to change it on.
 func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 	cl, claimsErr := p.socketClaims(r)
-	if p.limited(w, wsConnectLimit, connectKey(cl, r)) {
+	if p.connectLimited(w, cl, r) {
 		return
 	}
 	if claimsErr != nil {

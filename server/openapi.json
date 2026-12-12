@@ -17,7 +17,7 @@
   "servers": [{ "url": "https://ais.openwaters.io" }],
   "tags": [
     { "name": "Authentication", "description": "Create a token over HTTP. Feeder, peer, partner, and admin tokens are issued by the operator." },
-    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed, 120 requests per minute per address. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
+    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed. One address gets 120 requests per minute. Without a token it also gets 20 area or list queries and 12 track requests per minute, counted apart from the 120. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
     { "name": "Stations", "description": "The receivers that feed the network and the areas they cover. No token needed, 120 requests per minute per address. A token can carry its own limit." },
     { "name": "Contributing", "description": "Send what your receiver hears. Everything you feed is credited to your station, and 1,000 messages a day earns a personal token the feeder tier. A UDP station that delivers as much earns it for every connection from its network." },
     { "name": "Status", "description": "For status pages and monitors. No token needed." }
@@ -840,8 +840,9 @@
         "content": { "text/plain": { "schema": { "type": "string" } } }
       },
       "RateLimited": {
-        "description": "Over the per-address or per-station request limit.",
-        "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited" } }
+        "description": "Over the per-address or per-station request limit. The body names the limit and says what to do instead.",
+        "headers": { "Retry-After": { "description": "Seconds until the limit's window ends.", "schema": { "type": "integer" } } },
+        "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited: 20 area and list queries on /v1/vessels a minute without a token. Retry in 41 s. For continuous updates subscribe to /v1/stream instead of polling. Limits and plans: https://github.com/openwatersio/aiscast/blob/main/docs/limits.md" } }
       }
     },
     "schemas": {

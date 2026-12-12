@@ -244,7 +244,7 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 		noteClaims(r, cl) // CONNECT can name a token the upgrade request did not carry
 	}
 	if code == mqttAccepted && (reqClaims == nil || cl.Sub != reqClaims.Sub) && !wsConnectLimit.allow(cl.Sub) {
-		p.stats.rateLimited.Add(1)
+		p.refuse("connect", tierOf(cl))
 		code = mqttUnavailable
 	}
 	if code == mqttAccepted {
@@ -311,7 +311,7 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 					continue
 				}
 				if !publishLimit.allow(cl.Sub) {
-					p.stats.rateLimited.Add(1)
+					p.refuse("publish", tierOf(cl))
 					break
 				}
 				p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: string(line), Published: true})

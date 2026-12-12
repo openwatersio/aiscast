@@ -66,6 +66,28 @@ func mcpClaims(ctx context.Context) *Claims {
 	return anonymousClaims("")
 }
 
+// mcpAddrKey carries the caller's addrKey from serveMCP into tool handlers, as mcpClaimsKey carries the claims.
+type mcpAddrKey struct{}
+
+// mcpCharge counts a tool call that answers an area, a list of vessels, or a track against the budget the
+// same answer has over HTTP, on top of the request limit the call already met, so /mcp is not a way around
+// either. pick is areaLimitFor or trackLimitFor. A caller that did not come through HTTP, or whose token
+// carries its own request limit, is not counted.
+func (p *Pipeline) mcpCharge(ctx context.Context, pick func(*Claims) *limiter) error {
+	addr, _ := ctx.Value(mcpAddrKey{}).(string)
+	cl := mcpClaims(ctx)
+	l := pick(cl)
+	if addr == "" || l == nil || cl.RPM != nil {
+		return nil
+	}
+	ok, wait := l.check(addr, l.max)
+	if ok {
+		return nil
+	}
+	p.refuse(l.name, tierOf(cl))
+	return errors.New(refusalText(l, l.max, tierOf(cl), wait))
+}
+
 func mcpPtr[T any](v T) *T { return &v }
 
 func newMCPService(p *Pipeline) *mcpService {
@@ -120,7 +142,8 @@ func (p *Pipeline) serveMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
-	p.mcp.http.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mcpClaimsKey{}, cl)))
+	ctx := context.WithValue(r.Context(), mcpClaimsKey{}, cl)
+	p.mcp.http.ServeHTTP(w, r.WithContext(context.WithValue(ctx, mcpAddrKey{}, limitKey(r))))
 }
 
 // ---- shapes ----
@@ -409,6 +432,9 @@ type mcpGetIn struct {
 }
 
 func (p *Pipeline) mcpGetVessels(ctx context.Context, _ *mcp.CallToolRequest, in mcpGetIn) (*mcp.CallToolResult, mcpVessels, error) {
+	if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+		return nil, mcpVessels{}, err
+	}
 	cl := mcpClaims(ctx)
 	if len(in.IMO) > 0 {
 		if err := imoGate(cl); err != nil {
@@ -628,6 +654,9 @@ type mcpAreaIn struct {
 }
 
 func (p *Pipeline) mcpFindInArea(ctx context.Context, _ *mcp.CallToolRequest, in mcpAreaIn) (*mcp.CallToolResult, mcpVessels, error) {
+	if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+		return nil, mcpVessels{}, err
+	}
 	cl := mcpClaims(ctx)
 	limit, err := mcpLimit(in.Limit)
 	if err != nil {
@@ -662,6 +691,9 @@ type mcpNearIn struct {
 }
 
 func (p *Pipeline) mcpFindNear(ctx context.Context, _ *mcp.CallToolRequest, in mcpNearIn) (*mcp.CallToolResult, mcpVessels, error) {
+	if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+		return nil, mcpVessels{}, err
+	}
 	cl := mcpClaims(ctx)
 	limit, err := mcpLimit(in.Limit)
 	if err != nil {
