@@ -219,3 +219,66 @@ func TestUnknownStationWaitsForTheSeries(t *testing.T) {
 		t.Errorf("once the series answers without it: %d, want 404", code)
 	}
 }
+
+// A sentence carrying a payload a feed's rebuilt report already delivered is a copy of that report, most often the
+// report itself, returned by a client of the stream. It earns the station nothing and reaches no subscriber again,
+// whether the feed stamped the report as it arrived or a minute before, as AISHub does, and whether the report was
+// built here or came built from a hub, with a channel. What the station hears itself still counts, and so does the
+// same payload once the window has passed.
+func TestAnEchoOfARebuiltReportEarnsNothing(t *testing.T) {
+	const station = "station:ed25519:echo"
+	sentence := func(p *Pipeline, mmsi uint32) string {
+		return p.encoder.EncodeSentence(aisnmeaPacket('A', p.codec.EncodePacket(posReport(mmsi, 59.9, 10.7))))[0]
+	}
+	for _, c := range []struct {
+		name          string
+		stampedBefore time.Duration // how long before it arrived the feed stamped the report
+		fromHub       bool
+		after         time.Duration // how long after it arrived the station sent it back
+		echo          bool
+	}{
+		{"at once", 0, false, time.Second, true},
+		{"after a batch", 0, false, 30 * time.Second, true},
+		{"of a report stamped a minute before", 65 * time.Second, false, 50 * time.Second, true},
+		{"of a hub's report", 0, true, 30 * time.Second, true},
+		{"of a hub's report at once", 0, true, time.Second, true},
+		{"past the window", 0, false, echoWindow, false},
+	} {
+		p := testPipeline(t)
+		sub := p.subscribe()
+		t0 := time.Now().Add(-10 * time.Minute)
+		if c.fromHub {
+			p.Ingest(Reception{Source: "aishub:hub", Station: "aishub:hub", RecvTime: t0, Synthesized: true, Body: sentence(p, 257000001)})
+		} else {
+			p.ingestPacket("aishub", "aishub", t0.Add(-c.stampedBefore), t0, posReport(257000001, 59.9, 10.7))
+		}
+		ev := <-sub.ch
+		p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(c.after), Body: ev.Sentences[0]})
+		echoes, events := int64(1), int64(0)
+		if !c.echo {
+			echoes, events = 0, 1
+		}
+		if n := p.stations.events24h([]string{station}, time.Now()); n != events || int64(len(sub.ch)) != events || p.stats.echoes.Load() != echoes {
+			t.Errorf("%s: the sentence earned %d events, %d reached the stream, %d echoes; want %d events and %d echoes",
+				c.name, n, len(sub.ch), p.stats.echoes.Load(), events, echoes)
+		}
+		p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(c.after), Body: sentence(p, 257000002)})
+		if n := p.stations.events24h([]string{station}, time.Now()); n != events+1 || p.stats.echoes.Load() != echoes {
+			t.Errorf("%s: the station's own reception left it %d events and %d echoes", c.name, n, p.stats.echoes.Load())
+		}
+	}
+}
+
+// A station's sentence that arrives before a feed's rebuilt copy of the same report is the first copy, not an echo.
+func TestAReceptionBeforeTheRebuiltReportIsNoEcho(t *testing.T) {
+	const station = "station:ed25519:first"
+	p := testPipeline(t)
+	t0 := time.Now().Add(-10 * time.Minute)
+	body := p.encoder.EncodeSentence(aisnmeaPacket('A', p.codec.EncodePacket(posReport(257000001, 59.9, 10.7))))[0]
+	p.Ingest(Reception{Source: station, Station: station, RecvTime: t0, Body: body})
+	p.ingestPacket("aishub", "aishub", t0, t0.Add(20*time.Second), posReport(257000001, 59.9, 10.7))
+	p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(-time.Second), Body: p.encoder.EncodeSentence(aisnmeaPacket('B', p.codec.EncodePacket(posReport(257000001, 59.9, 10.7))))[0]})
+	if n := p.stations.events24h([]string{station}, time.Now()); n != 2 || p.stats.echoes.Load() != 0 {
+		t.Errorf("the station earned %d events with %d echoes, want both its sentences' and none", n, p.stats.echoes.Load())
+	}
+}

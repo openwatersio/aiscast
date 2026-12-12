@@ -102,6 +102,8 @@ type Pipeline struct {
 	seen       map[string]time.Time
 	bad        map[string]time.Time    // dedupe keys of transmissions the fold judged implausible, by time, pruned with seen
 	folding    map[string][]trackPoint // keys whose accepted copy is still folding, with the copies that arrived meanwhile
+	fed        map[string]fedReport    // payloads of the rebuilt reports accepted within echoWindow, by when each arrived
+	fedHW      time.Time               // newest arrival folded into fed; its prune cutoff
 	seenHW     time.Time               // newest event time folded into seen; prune cutoff, so replay needs no wall clock
 	replayGate time.Time               // replay warm-up: records received before this are state-building only, not written
 	// anchorSeeds is where each vessel was last moving before a replay's lead-in, from positions_1m; nil live
@@ -167,9 +169,9 @@ type Pipeline struct {
 	names        *stationNames
 	renameAuth   stationRenameAuth
 	stats        struct {
-		keysMinted, keysRefusedUnsigned                                                                                                               atomic.Int64 // personal-token mints, and requests refused for not being signed
-		parseErr, decodeFail, dup, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, uncorroborated, pingTimeouts, invalidMMSI atomic.Int64
-		bySource                                                                                                                                      sync.Map // source → *counterT
+		keysMinted, keysRefusedUnsigned                                                                                                                       atomic.Int64 // personal-token mints, and requests refused for not being signed
+		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, uncorroborated, pingTimeouts, invalidMMSI atomic.Int64
+		bySource                                                                                                                                              sync.Map // source → *counterT
 	}
 }
 
@@ -185,6 +187,7 @@ func newPipeline(arch *archive) *Pipeline {
 		seen:    map[string]time.Time{},
 		bad:     map[string]time.Time{},
 		folding: map[string][]trackPoint{},
+		fed:     map[string]fedReport{},
 		vessels: map[uint32]*vessel{},
 		cells:   map[cellKey]map[uint32]*vessel{},
 		subs:    map[*subscriber]struct{}{},
@@ -472,7 +475,23 @@ func (p *Pipeline) emit(ev *Event) {
 	p.delays.observe(ev, time.Now())
 	key := string(ev.Payload) + string(ev.Channel)
 	p.mu.Lock()
-	if prev, ok := p.seen[key]; ok && absDur(ev.Time.Sub(prev)) < dedupeWindow {
+	prev, ok := p.seen[key]
+	dup := ok && absDur(ev.Time.Sub(prev)) < dedupeWindow
+	// A received sentence carrying a payload a feed's rebuilt report already delivered is a copy of that report,
+	// most often the report itself, returned by a client of the stream. The check above mostly misses it: a
+	// rebuilt report is keyed by the channel it was built with, often none, and stamped by its feed, a minute or
+	// more before it arrived, where the returned sentence is stamped as it arrives. So this one goes by payload
+	// alone and by arrival. A hub's report returned at once on its own channel matches above too, and counts as
+	// an echo all the same.
+	if !ev.rebuilt {
+		if r, ok := p.fed[string(ev.Payload)]; ok && !ev.RecvTime.Before(r.recv) && ev.RecvTime.Sub(r.recv) < echoWindow {
+			if !dup {
+				key, prev, dup = string(ev.Payload)+string(r.channel), r.at, true
+			}
+			p.stats.echoes.Add(1)
+		}
+	}
+	if dup {
 		bad := p.bad[key].Equal(prev)
 		// Until the fold has judged the accepted copy, its verdict is unknown, so this copy waits on the key
 		// and settleFold writes it with the verdict. Both happen under mu, so no copy is written unjudged.
@@ -500,6 +519,12 @@ func (p *Pipeline) emit(ev *Event) {
 		return
 	}
 	p.seen[key] = ev.Time
+	if ev.rebuilt {
+		p.fed[string(ev.Payload)] = fedReport{recv: ev.RecvTime, at: ev.Time, channel: ev.Channel}
+		if ev.RecvTime.After(p.fedHW) {
+			p.fedHW = ev.RecvTime
+		}
+	}
 	if p.chOn.Load() {
 		p.folding[key] = nil
 	}
@@ -517,6 +542,14 @@ func (p *Pipeline) emit(ev *Event) {
 		for k, v := range p.bad {
 			if v.Before(cutoff) {
 				delete(p.bad, k)
+			}
+		}
+		// Twice the window behind the newest arrival, so no report a sentence could still match is gone whenever
+		// the prune runs, and a replay matches what live did.
+		cutoff = p.fedHW.Add(-2 * echoWindow)
+		for k, r := range p.fed {
+			if r.recv.Before(cutoff) {
+				delete(p.fed, k)
 			}
 		}
 	}
@@ -574,7 +607,11 @@ func stripTrailingFields(line string) string {
 const (
 	maxSkew      = 30 * time.Second
 	dedupeWindow = 10 * time.Second
-	replayAge    = 60 * time.Second // buffered receptions older than this go to the archive only
+	// echoWindow is how long after a rebuilt report arrived a received sentence with its payload is a copy of it:
+	// AISHub's 45 s of paced delivery, and a client that batches what it sends back. Under three minutes, the
+	// interval at which an aid to navigation or a moored vessel sends the same bits again.
+	echoWindow = 2 * time.Minute
+	replayAge  = 60 * time.Second // buffered receptions older than this go to the archive only
 )
 
 // settleFold records the fold's verdict on an accepted transmission: one kept out of history, implausible to
@@ -597,6 +634,13 @@ func (p *Pipeline) settleFold(key string, ev *Event) {
 		p.fromTransmission(&pt)
 		p.noteReception(pt)
 	}
+}
+
+// fedReport is a rebuilt report dedupe accepted: when it arrived, and the stamp and channel its transmission is
+// keyed by.
+type fedReport struct {
+	recv, at time.Time
+	channel  byte
 }
 
 // eventID is an event's id: a hash of its payload and channel, the dedupe key, so every copy of a transmission
