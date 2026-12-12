@@ -22,6 +22,30 @@ E: The repository 'https://apt.grafana.com stable InRelease' is no longer signed
 
 // TestAptUpdate runs deploy/apt-update.sh, which apply.sh sources on the box, against apt's output with
 // apt-get, dpkg-query and clickhouse-server stood in for.
+func TestOpsSourceOverlapPrivilege(t *testing.T) {
+	apply, err := os.ReadFile("deploy/apply.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(apply)
+	binary := strings.Index(script, "mv /opt/aiscast/aiscast.new /opt/aiscast/aiscast")
+	rule := strings.Index(script, "mv /etc/sudoers.d/aiscast-ops.new /etc/sudoers.d/aiscast-ops")
+	if binary < 0 || rule < 0 || rule < binary {
+		t.Fatal("the ops privilege must be installed only after the supporting binary")
+	}
+	if _, err := os.Stat("deploy/rootfs/etc/sudoers.d/aiscast-ops"); !os.IsNotExist(err) {
+		t.Fatal("the ops privilege must not be copied before the supporting binary")
+	}
+	sudoers, err := os.ReadFile("deploy/aiscast-ops.sudoers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "ops ALL=(aiscast) NOPASSWD: /opt/aiscast/aiscast source-overlap"
+	if !strings.Contains(string(sudoers), line) || strings.Contains(string(sudoers), "*") {
+		t.Fatal("the ops privilege must match only the argument-free report command")
+	}
+}
+
 func TestAptUpdate(t *testing.T) {
 	// Opened here as well as by sh, so the test cache sees the script change.
 	if _, err := os.ReadFile("deploy/apt-update.sh"); err != nil {
