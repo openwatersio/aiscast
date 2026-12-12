@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -153,8 +154,19 @@ func TestStationSeriesFromClickHouse(t *testing.T) {
 	if err := conn.backfillStationSeries(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	if days, err := chColumn[uint64](ctx, conn.conn, "SELECT count() FROM "+db+".station_series_backfilled FINAL"); err != nil || days[0] > 100 {
-		t.Errorf("the backfill binned %v days for receptions in a few months, %v", days, err)
+	// The backfill bins each day, up to today, of the months the receptions fall in, and no day of any other month.
+	months, want := map[string]bool{}, []time.Time{}
+	for _, p := range append(pts, ancient) {
+		months[p.ts.UTC().Format("200601")] = true
+	}
+	for day := ancient.ts.AddDate(0, 0, -31); !day.After(now); day = day.AddDate(0, 0, 1) {
+		if months[day.Format("200601")] {
+			want = append(want, day)
+		}
+	}
+	days, err := chColumn[time.Time](ctx, conn.conn, "SELECT toDateTime(day, 'UTC') FROM "+db+".station_series_backfilled FINAL ORDER BY day")
+	if err != nil || !slices.EqualFunc(days, want, time.Time.Equal) {
+		t.Errorf("the backfill binned %d days, %v; want the %d in the months receptions holds:\n got %v\nwant %v", len(days), err, len(want), days, want)
 	}
 	// An older version of an hour, as a rebuild leaves for the moment between its insert and its delete, is not read,
 	// nor a newer one never recorded, as an insert that failed partway leaves.
