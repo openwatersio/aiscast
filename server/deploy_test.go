@@ -1,6 +1,9 @@
 package main
 
 import (
+	"archive/tar"
+	"compress/gzip"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +46,72 @@ func TestOpsSourceOverlapPrivilege(t *testing.T) {
 	line := "ops ALL=(aiscast) NOPASSWD: /opt/aiscast/aiscast source-overlap"
 	if !strings.Contains(string(sudoers), line) || strings.Contains(string(sudoers), "*") {
 		t.Fatal("the ops privilege must match only the argument-free report command")
+	}
+}
+
+func TestDeployBundleIncludesOpsPrivilege(t *testing.T) {
+	// Read the script in Go as well as through sh so the test cache follows shell-only changes.
+	if _, err := os.ReadFile("deploy/deploy.sh"); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	binary := filepath.Join(tmp, "aiscast-linux")
+	if err := os.WriteFile(binary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	capture := filepath.Join(tmp, "bundle.tar.gz")
+	args := filepath.Join(tmp, "ssh-args")
+	ssh := filepath.Join(tmp, "ssh")
+	if err := os.WriteFile(ssh, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >\"$ARGS\"\ncat >\"$CAPTURE\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "deploy/deploy.sh", "example.invalid", binary)
+	cmd.Env = append(os.Environ(), "PATH="+tmp+":"+os.Getenv("PATH"), "CAPTURE="+capture, "ARGS="+args)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("deploy bundle: %v\n%s", err, out)
+	}
+
+	f, err := os.Open(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	members := map[string]bool{}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		members[h.Name] = true
+	}
+	for _, name := range []string{
+		"apply.sh", "apt-update.sh", "aiscast-ops.sudoers", "aiscast.env.example",
+		"alloy.env.example", "clickhouse-r2.env.example", "clickhouse-r2.xml", "rootfs/", "aiscast-linux",
+	} {
+		if !members[name] {
+			t.Errorf("deployment bundle is missing %s", name)
+		}
+	}
+	gotArgs, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"mktemp -d /tmp/aiscast-deploy.XXXXXX", "flock /var/lock/aiscast-deploy.lock"} {
+		if !strings.Contains(string(gotArgs), want) {
+			t.Errorf("ssh command is missing %q: %s", want, gotArgs)
+		}
+	}
+	if strings.Contains(string(gotArgs), "rm -rf aiscast-deploy") {
+		t.Errorf("ssh command still uses the shared staging directory: %s", gotArgs)
 	}
 }
 
