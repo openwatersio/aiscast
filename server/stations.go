@@ -288,7 +288,7 @@ type stationRow struct {
 	MMSI     uint32 `json:"mmsi,omitempty"`      // the station's own vessel, from its !AIVDO
 	Near     string `json:"near,omitempty"`      // coverage label: the town or region nearest the traffic it hears
 	Via      string `json:"via,omitempty"`       // how a volunteer's station last fed: mqtt, http, ws, or udp
-	Client   string `json:"client,omitempty"`    // the software it fed with, from its User-Agent; never set for udp
+	Client   string `json:"client,omitempty"`    // the software it fed with, as it names itself; never set for udp
 
 	mint string // what asked for its token, as mintedBy names it; counted in /v1/stats and never listed
 }
