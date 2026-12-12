@@ -147,6 +147,8 @@ export interface Station {
   vessels: number; // last 30 minutes
   vessels_24h?: number; // optional while a server without them is still deployed
   vessels_exclusive_24h?: number; // of vessels_24h, heard by no other station
+  // position reports the server kept back in the current clock hour and the 23 before it; absent before the station's history is read and when the server could not read them
+  flagged_24h?: { late: number; jumps: number; jump_vessels: number; disputed_vessels: number };
   positions: number;
   first_seen: string;
   last_seen: string;

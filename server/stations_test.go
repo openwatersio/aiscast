@@ -282,3 +282,15 @@ func TestAReceptionBeforeTheRebuiltReportIsNoEcho(t *testing.T) {
 		t.Errorf("the station earned %d events with %d echoes, want both its sentences' and none", n, p.stats.echoes.Load())
 	}
 }
+
+// A station has its flags only when the series' read of them succeeded: a failed read leaves the field out, where
+// zeros would say the station had none.
+func TestStationFlagsAreAbsentUntilRead(t *testing.T) {
+	if r := withSeries(stationRow{}, stationCount{totaled: true}); r.Flagged != nil {
+		t.Errorf("a station whose flags were not read has %+v", *r.Flagged)
+	}
+	r := withSeries(stationRow{}, stationCount{flagged: true, flags: stationFlags{Jumps: 2, JumpVessels: 1}})
+	if r.Flagged == nil || *r.Flagged != (stationFlags{Jumps: 2, JumpVessels: 1}) {
+		t.Errorf("a station whose flags were read has %+v", r.Flagged)
+	}
+}

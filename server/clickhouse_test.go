@@ -802,8 +802,45 @@ func TestClickHouseHoldsACopyUntilTheFoldDecides(t *testing.T) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, folding := p.folding[key]; folding || !p.bad[key].Equal(t0) {
+	if _, folding := p.folding[key]; folding || !p.bad[key].at.Equal(t0) {
 		t.Errorf("the key is settled: folding %v, bad %v", folding, p.bad[key])
+	}
+}
+
+// A report judged an impossible jump names the station that held the vessel's position, and so does every other
+// station's copy of it. A station's own jump names none, and neither does a copy of it, whose station agrees with it,
+// nor a copy from the station that held the position, which then disagrees with itself.
+func TestAnImplausibleReportNamesTheStationItDisagreesWith(t *testing.T) {
+	p := testPipeline(t)
+	p.attachClickHouse(&chStore{w: &fakeCH{}})
+	const mmsi = 257000001
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
+	at := func(station string, d time.Duration, pkt ais.Packet) {
+		p.ingestPacket(station, station, t0.Add(d), t0.Add(d), pkt)
+	}
+	far := posReport(mmsi, 65.0, 10.7)
+	at("udp:first", 0, posReport(mmsi, 59.90, 10.7))
+	at("kystverket", 10*time.Second, far)
+	at("barentswatch", 11*time.Second, far)
+	at("udp:first", 12*time.Second, far)
+	at("udp:first", 20*time.Second, posReport(mmsi, 52.0, 10.7))
+	at("kystverket", 21*time.Second, posReport(mmsi, 52.0, 10.7)) // a copy of the station's own jump, which agrees with it
+
+	q := queued(p, mmsi)
+	if len(q) != 6 {
+		t.Fatalf("%d receptions queued, want 6: %+v", len(q), q)
+	}
+	want := map[string]string{"kystverket": "udp:first", "barentswatch": "udp:first"}
+	if !q[5].implausible || q[5].against != "" {
+		t.Errorf("a copy of a station's own jump disputes no one: %+v", q[5])
+	}
+	for _, pt := range q[1:5] {
+		if !pt.implausible || pt.against != want[pt.station] {
+			t.Errorf("%s at %v: implausible %v against %q, want against %q", pt.station, pt.ts.Sub(t0), pt.implausible, pt.against, want[pt.station])
+		}
+	}
+	if q[0].implausible || q[0].against != "" {
+		t.Errorf("the position the vessel holds is disputed by none: %+v", q[0])
 	}
 }
 
@@ -839,6 +876,9 @@ func TestClickHouseCopiesOfAnUnservedReportAreFlagged(t *testing.T) {
 	q := queued(p, mmsi)
 	if len(q) != 3 || !q[1].implausible || !q[2].dup || !q[2].implausible || txKey(q[2]) != txKey(q[1]) {
 		t.Fatalf("the late report and its copy are both kept out: %+v", q)
+	}
+	if !q[1].stale || !q[2].stale || q[2].against != "" {
+		t.Errorf("the copy of a late report is late too, and no jump from any station: %+v", q[1:])
 	}
 	if p.stats.implausible.Load() != 0 {
 		t.Errorf("the stream counted a stale report implausible")

@@ -56,6 +56,7 @@ type Event struct {
 	Own          bool   // an own-ship sentence (!AIVDO): the sender reporting itself, not a reception
 	Sender       string // the station before a UDP sender is relabeled by the MMSI it claims as its own; empty means Station
 	rebuilt      bool   // from a non-NMEA source (BarentsWatch, Digitraffic, AISHub, aisstream), so near-duplicate in time = duplicate
+	against      string // the other station whose position this report was judged an impossible jump from; none for a station's own jump
 	unserved     bool   // kept out of history by the ClickHouse writer though not implausible to the stream: a stale report it does not believe
 	LowTrust     bool   // from a source that cannot be authenticated (UDP)
 	Corroborated bool   // low-trust event for a vessel a trusted source has also heard recently
@@ -100,7 +101,7 @@ type Pipeline struct {
 	closing     atomic.Bool
 
 	seen       map[string]time.Time
-	bad        map[string]time.Time    // dedupe keys of transmissions the fold judged implausible, by time, pruned with seen
+	bad        map[string]badTx        // dedupe keys of transmissions the fold judged implausible, pruned with seen
 	folding    map[string][]trackPoint // keys whose accepted copy is still folding, with the copies that arrived meanwhile
 	fed        map[string]fedReport    // payloads of the rebuilt reports accepted within echoWindow, by when each arrived
 	fedHW      time.Time               // newest arrival folded into fed; its prune cutoff
@@ -185,7 +186,7 @@ func newPipeline(arch *archive) *Pipeline {
 		pending: map[string][]fragment{},
 		ownOf:   map[string]string{},
 		seen:    map[string]time.Time{},
-		bad:     map[string]time.Time{},
+		bad:     map[string]badTx{},
 		folding: map[string][]trackPoint{},
 		fed:     map[string]fedReport{},
 		vessels: map[uint32]*vessel{},
@@ -492,7 +493,8 @@ func (p *Pipeline) emit(ev *Event) {
 		}
 	}
 	if dup {
-		bad := p.bad[key].Equal(prev)
+		verdict := p.bad[key]
+		bad := verdict.at.Equal(prev)
 		// Until the fold has judged the accepted copy, its verdict is unknown, so this copy waits on the key
 		// and settleFold writes it with the verdict. Both happen under mu, so no copy is written unjudged.
 		held := false
@@ -504,7 +506,7 @@ func (p *Pipeline) emit(ev *Event) {
 		}
 		p.mu.Unlock()
 		if p.chOn.Load() && !held {
-			p.noteCopy(ev, key, prev, bad)
+			p.noteCopy(ev, key, prev, bad, verdict)
 		}
 		p.stats.dup.Add(1)
 		p.usage.dups.add(time.Now())
@@ -540,7 +542,7 @@ func (p *Pipeline) emit(ev *Event) {
 			}
 		}
 		for k, v := range p.bad {
-			if v.Before(cutoff) {
+			if v.at.Before(cutoff) {
 				delete(p.bad, k)
 			}
 		}
@@ -619,21 +621,44 @@ const (
 // position, so they are written implausible too, and so are the copies that arrived while it folded.
 func (p *Pipeline) settleFold(key string, ev *Event) {
 	bad := ev.Implausible || ev.unserved
+	late := ev.unserved && !ev.Implausible
 	p.mu.Lock()
 	waiting, folding := p.folding[key]
 	delete(p.folding, key)
 	if bad {
-		p.bad[key] = ev.Time
+		p.bad[key] = badTx{at: ev.Time, against: ev.against, late: late}
 	}
 	p.mu.Unlock()
 	if !folding {
 		return
 	}
 	for _, pt := range waiting {
-		pt.implausible = bad
+		if bad {
+			pt.implausible, pt.against, pt.stale = true, disputed(ev.against, pt.station), late
+		}
 		p.fromTransmission(&pt)
 		p.noteReception(pt)
 	}
+}
+
+// badTx is the fold's verdict on a transmission it kept out of history: when its accepted copy was stamped, the
+// other station whose position it jumped from, and whether it was instead a late report the fold did not believe.
+// Each copy takes the verdict: a jump's names the station unless it is the copy's own, and a late report's is late
+// too, so no reader takes it for a jump. A station's own jump names none, and neither do its copies: the stations
+// that sent them agree with it.
+type badTx struct {
+	at      time.Time
+	against string
+	late    bool
+}
+
+// disputed is the station a report from station disagreed with, given the one that delivered the vessel's position:
+// none when they are the same station, which is a station's own jump and no dispute between two.
+func disputed(held, station string) string {
+	if held == station {
+		return ""
+	}
+	return held
 }
 
 // fedReport is a rebuilt report dedupe accepted: when it arrived, and the stamp and channel its transmission is
