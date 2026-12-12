@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -171,46 +170,6 @@ func TestNodeStationsShowTheNodesClient(t *testing.T) {
 	n.decorate(&feed)
 	if feed.Via != "" || feed.Client != "" {
 		t.Errorf("a feed has via %q client %q", feed.Via, feed.Client)
-	}
-}
-
-func TestMintRecordsWhatAsked(t *testing.T) {
-	p := mintPipeline(t)
-	st, err := openStore(filepath.Join(t.TempDir(), "aiscast.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.close()
-	if err := p.names.attach(st); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		header, value, want string
-	}{
-		{"User-Agent", "docker-shipfeeder/2026.10 curl/8.7.1", "docker-shipfeeder/2026.10"},
-		{"Origin", "https://openwaters.io", "web:openwaters.io"},
-		{"X-Nothing", "", ""},
-	} {
-		k := newTestKey()
-		r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(k.signed(time.Now().Unix(), false, nil, nil)))
-		r.RemoteAddr = "10.8.0.1:1"
-		r.Header.Set("User-Agent", "Mozilla/5.0 (a browser)") // what a page sends beside its Origin
-		if c.header != "Origin" {
-			r.Header.Del("User-Agent")
-		}
-		r.Header.Set(c.header, c.value)
-		w := httptest.NewRecorder()
-		p.serveKeys(w, r)
-		if w.Code != 200 {
-			t.Fatalf("%s: %d %s", c.header, w.Code, w.Body)
-		}
-		var got string
-		if err := st.db.QueryRow(`SELECT minted_by FROM stations WHERE id = ?`, stationSource(k.sub())).Scan(&got); err != nil || got != c.want {
-			t.Errorf("%s %q: minted_by %q (%v), want %q", c.header, c.value, got, err, c.want)
-		}
-		if strings.Contains(w.Body.String(), "minted") {
-			t.Errorf("the answer names what asked: %s", w.Body)
-		}
 	}
 }
 

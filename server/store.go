@@ -343,7 +343,7 @@ func openStore(path string) (*store, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	for _, col := range []string{"staff_name TEXT NOT NULL DEFAULT ''", "staff_write_marker INTEGER NOT NULL DEFAULT 0",
-		"via TEXT NOT NULL DEFAULT ''", "client TEXT NOT NULL DEFAULT ''", "minted_by TEXT NOT NULL DEFAULT ''"} {
+		"via TEXT NOT NULL DEFAULT ''", "client TEXT NOT NULL DEFAULT ''"} {
 		if _, err := db.Exec("ALTER TABLE stations ADD COLUMN " + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			db.Close()
 			return nil, fmt.Errorf("%s: %w", path, err)

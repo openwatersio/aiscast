@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -35,7 +33,6 @@ type stationMeta struct {
 	SignedAt   int64  // first signed mint, unix seconds
 	Via        string // transport of the last accepted ingest request: mqtt, http, or ws
 	Client     string // that request's User-Agent product, as clientProduct keeps it
-	MintedBy   string // what asked for the station's last token, as mintedBy names it; never served
 
 	ownName string // Own's name from the vessel record, refreshed each pass rather than stored
 }
@@ -71,7 +68,7 @@ func (n *stationNames) meta(id string) *stationMeta {
 
 // attach loads the stations table and writes later changes there.
 func (n *stationNames) attach(s *store) error {
-	rows, err := s.db.Query(`SELECT id, near, own, name, staff_name, vessel_name, signed_ts, signed_at, via, client, minted_by FROM stations`)
+	rows, err := s.db.Query(`SELECT id, near, own, name, staff_name, vessel_name, signed_ts, signed_at, via, client FROM stations`)
 	if err != nil {
 		return err
 	}
@@ -81,7 +78,7 @@ func (n *stationNames) attach(s *store) error {
 	for rows.Next() {
 		var id string
 		m := &stationMeta{}
-		if err := rows.Scan(&id, &m.Near, &m.Own, &m.Name, &m.StaffName, &m.VesselName, &m.SignedTS, &m.SignedAt, &m.Via, &m.Client, &m.MintedBy); err != nil {
+		if err := rows.Scan(&id, &m.Near, &m.Own, &m.Name, &m.StaffName, &m.VesselName, &m.SignedTS, &m.SignedAt, &m.Via, &m.Client); err != nil {
 			return err
 		}
 		n.m[id] = m
@@ -126,12 +123,12 @@ func (n *stationNames) write(ids []string) error {
 	n.mu.Unlock()
 	var errs []error
 	for _, r := range rows {
-		_, err := db.Exec(`INSERT INTO stations (id, near, own, name, staff_name, vessel_name, signed_ts, signed_at, via, client, minted_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		_, err := db.Exec(`INSERT INTO stations (id, near, own, name, staff_name, vessel_name, signed_ts, signed_at, via, client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET near=excluded.near, own=excluded.own, name=excluded.name, vessel_name=excluded.vessel_name,
 			staff_name=excluded.staff_name, staff_write_marker=1-stations.staff_write_marker,
 			signed_ts=excluded.signed_ts, signed_at=excluded.signed_at,
-			via=excluded.via, client=excluded.client, minted_by=excluded.minted_by`,
-			r.id, r.m.Near, r.m.Own, r.m.Name, r.m.StaffName, r.m.VesselName, r.m.SignedTS, r.m.SignedAt, r.m.Via, r.m.Client, r.m.MintedBy)
+			via=excluded.via, client=excluded.client`,
+			r.id, r.m.Near, r.m.Own, r.m.Name, r.m.StaffName, r.m.VesselName, r.m.SignedTS, r.m.SignedAt, r.m.Via, r.m.Client)
 		if err != nil {
 			errs = append(errs, err)
 			n.mu.Lock()
@@ -204,18 +201,6 @@ func clientProduct(ua string) string {
 	return p
 }
 
-// mintedBy names what asked for a token: the page's host for a browser, which sends an Origin and whose
-// User-Agent names only the browser, else the request's User-Agent product.
-func mintedBy(r *http.Request) string {
-	if o := r.Header.Get("Origin"); o != "" {
-		if u, err := url.Parse(o); err == nil && clientProduct(u.Hostname()) != "" {
-			return "web:" + u.Hostname()
-		}
-		return "web"
-	}
-	return clientProduct(r.Header.Get("User-Agent"))
-}
-
 // noteFeed records how a token's station last fed and with what. It is called for each accepted ingest request,
 // so it writes nothing itself: a change waits for the next flush.
 func (n *stationNames) noteFeed(id, via, client string) {
@@ -227,16 +212,6 @@ func (n *stationNames) noteFeed(id, via, client string) {
 	m := n.meta(id)
 	m.Via, m.Client = via, client
 	n.dirty[id] = true
-}
-
-// noteMint records what asked for the tokens of the given stations. The caller saves them.
-func (n *stationNames) noteMint(ids []string, by string) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for _, id := range ids {
-		n.meta(id).MintedBy = by
-		n.dirty[id] = true
-	}
 }
 
 // decideOwn picks a station's own vessel from the MMSIs it sent as !AIVDO and when it last sent each. Only
@@ -529,6 +504,5 @@ CREATE TABLE IF NOT EXISTS stations (
 	signed_ts   INTEGER NOT NULL DEFAULT 0,    -- ts of the last accepted signed mint
 	signed_at   INTEGER NOT NULL DEFAULT 0,    -- first signed mint, unix seconds; unsigned mints refused after
 	via         TEXT    NOT NULL DEFAULT '',   -- transport of the last accepted ingest request
-	client      TEXT    NOT NULL DEFAULT '',   -- that request's User-Agent product
-	minted_by   TEXT    NOT NULL DEFAULT ''    -- what asked for the last token
+	client      TEXT    NOT NULL DEFAULT ''    -- that request's User-Agent product
 );`
