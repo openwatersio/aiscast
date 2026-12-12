@@ -624,9 +624,9 @@ TTL day + INTERVAL ` + chCoverageKeep + ` DELETE`
 
 // chCoverageStation is the station a reception counts toward in coverage: a volunteer's own station, whatever
 // stream it tags (station:mmsi:368168720/n2k), or the whole feed for a government feed or aggregator, whose
-// receivers and paths (barentswatch/terra, kystverket/2573010) are one source. A volunteer's source is its kind,
-// as client/app/lib/ais.ts lists them.
-const chCoverageStation = `if(source IN ('station', 'udp', 'mmsi', 'v1', 'http'), splitByChar('/', station)[1], source)`
+// receivers and paths (barentswatch/terra, kystverket/2573010) are one source. It feeds only the coverage table,
+// which nothing reads, and its SQL is fixed by migrations 8 and 11, so it leaves out the peer kind.
+const chCoverageStation = `if(source IN ` + chDirectVolunteerSources + `, splitByChar('/', station)[1], source)`
 
 // chStreamFoldBefore is when ingest began keeping a volunteer's receptions under its own station whatever
 // stream its TAG block names: the deploy of 2026-10-05 finished at 15:05 UTC, and the cutoff leaves 25 minutes
@@ -634,13 +634,19 @@ const chCoverageStation = `if(source IN ('station', 'udp', 'mmsi', 'v1', 'http')
 // folds away. It goes by the reception's time, so the rows replay writes for those days fold too.
 const chStreamFoldBefore = "2026-10-05 15:30:00"
 
-// chVolunteerSources are the source kinds a volunteer's receiver sends under, as client/app/lib/ais.ts lists them.
-const chVolunteerSources = "('station', 'udp', 'mmsi', 'v1', 'http')"
+// chDirectVolunteerSources are the source kinds a volunteer's receiver sends under to this server.
+const chDirectVolunteerSources = "('station', 'udp', 'mmsi', 'v1', 'http')"
+
+// chVolunteerSources are the volunteer source kinds, as client/app/lib/ais.ts lists them: those above, and peer, a
+// volunteer's receiver relayed by another server: a node's UDP sender, peer:<node>/udp:<hash>, or a hub's volunteer,
+// peer:<hub>/<station>.
+const chVolunteerSources = "('station', 'udp', 'mmsi', 'v1', 'http', 'peer')"
 
 // chStationKey is the station a reception counts toward in station_coverage: the station as receptions holds
 // it, a feed's receiver or path included, and for a volunteer's receptions from before chStreamFoldBefore, the
-// part before the first slash, which can merge two stations whose token subjects hold a slash in that period.
-const chStationKey = `if(source IN ` + chVolunteerSources + ` AND ts < toDateTime64('` + chStreamFoldBefore + `', 3, 'UTC'), splitByChar('/', station)[1], station)`
+// part before the first slash, which can merge two stations whose token subjects hold a slash in that period. A
+// relayed station (peer:<node>/<station>) is never folded, whatever its time.
+const chStationKey = `if(source IN ` + chDirectVolunteerSources + ` AND ts < toDateTime64('` + chStreamFoldBefore + `', 3, 'UTC'), splitByChar('/', station)[1], station)`
 
 // chStationCoverageTable keeps each day's distinct vessels per cell and station at each resolution the map
 // draws, so the network map merges stations per cell and a station's page reads its own cells. Ordered by day
@@ -660,7 +666,7 @@ ORDER BY (day, station, res, cell, source)
 TTL day + INTERVAL ` + chCoverageKeep + ` DELETE`
 
 // chCoverageSources counts a row of station_coverage toward the network's stations: a volunteer's station
-// whole, and a feed or aggregator once by its source, as chCoverageStation does.
+// whole, a relayed one included, and a feed or aggregator once by its source.
 const chCoverageSources = `if(source IN ` + chVolunteerSources + `, station, source)`
 
 // chStationCoverageSelect bins positions from a table into station_coverage rows.
