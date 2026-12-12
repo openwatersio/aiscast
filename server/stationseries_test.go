@@ -479,3 +479,100 @@ func rebuildAll(ctx context.Context, conn *chConn, now time.Time) error {
 	}
 	return err
 }
+
+// A station's flagged receptions are counted per vessel: late reports, jumps, and the vessels it and another station
+// placed too far apart, on both stations' rows. A station's own jump disputes no one, a late report is no jump
+// though a volunteer's is flagged implausible too, and a bad clock's report counts nowhere.
+func TestStationFlagsFromClickHouse(t *testing.T) {
+	url := os.Getenv("CLICKHOUSE_TEST_URL")
+	if url == "" {
+		t.Skip("CLICKHOUSE_TEST_URL is not set")
+	}
+	ctx := context.Background()
+	db := fmt.Sprintf("aiscast_test_%d", time.Now().UnixNano())
+	conn, err := openClickHouse(ctx, strings.TrimRight(url, "/")+"/"+db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.conn.Exec(context.Background(), "DROP DATABASE "+db); conn.conn.Close() })
+	was := stationSeriesSettle
+	stationSeriesSettle = 0
+	t.Cleanup(func() { stationSeriesSettle = was })
+
+	now := time.Now().UTC()
+	cur := now.Truncate(time.Hour)
+	recent := cur.Add(now.Sub(cur) / 2)
+	n := 0
+	at := func(station string, mmsi uint32, flag func(*trackPoint)) trackPoint {
+		n++
+		ts := recent.Add(time.Duration(n) * time.Millisecond)
+		source, _, _ := strings.Cut(station, ":")
+		pt := trackPoint{mmsi: 257000000 + mmsi, ts: ts, lat6: int32(59.9 * 600000), lon6: int32(10.7 * 600000), sog10: 1023, cog10: 3600,
+			heading: 511, navStatus: 15, source: source, station: station, txAt: ts, recv: ts}
+		if flag != nil {
+			flag(&pt)
+		}
+		return pt
+	}
+	jump := func(against string) func(*trackPoint) {
+		return func(pt *trackPoint) { pt.implausible, pt.against = true, against }
+	}
+	late := func(pt *trackPoint) { pt.stale, pt.implausible = true, true }
+	hoursAgo := func(h int, flag func(*trackPoint)) func(*trackPoint) {
+		return func(pt *trackPoint) {
+			pt.ts = cur.Add(-time.Duration(h)*time.Hour + 30*time.Minute)
+			pt.txAt, pt.recv = pt.ts, pt.ts
+			flag(pt)
+		}
+	}
+	pts := []trackPoint{
+		at("udp:held", 1, nil), at("udp:held", 2, nil), at("station:a", 3, nil), at("station:c", 3, nil),
+		// Another station's copy of a late report is late too and says nothing of that station, and neither does a
+		// feed's late copy of a report already heard.
+		at("station:c", 4, func(pt *trackPoint) { pt.dup, pt.stale, pt.implausible = true, true, true }),
+		at("station:c", 3, func(pt *trackPoint) { pt.dup, pt.stale = true, true }),
+		// The window is the current hour and the 23 before it.
+		at("station:a", 8, hoursAgo(23, jump(""))), at("station:a", 9, hoursAgo(24, jump(""))),
+		// The station's own ship, which its vessel counts leave out.
+		at("station:a", 10, jump("")),
+		at("station:a", 1, jump("udp:held")), at("station:a", 1, jump("udp:held")), at("station:a", 2, jump("udp:held")),
+		at("station:a", 3, jump("")), // its own jump
+		at("station:a", 4, late), at("station:a", 4, late), at("station:a", 5, late),
+		at("station:a", 6, func(pt *trackPoint) { pt.implausible, pt.clockBad = true, true }),
+	}
+	if err := conn.insert(ctx, "flags", pts); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.insertOwn(ctx, map[ownKey]time.Time{{"station:a", recent.Unix() / 3600, 257000010}: recent}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rebuildAll(ctx, conn, now); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := seriesCounts(t, conn, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := counts["station:a"].flags, (stationFlags{Late: 3, Jumps: 5, JumpVessels: 4, DisputedVessels: 2}); got != want || !counts["station:a"].flagged {
+		t.Errorf("station:a is flagged %+v, want %+v", got, want)
+	}
+	if got := counts["station:c"]; got.flags != (stationFlags{}) || !got.flagged {
+		t.Errorf("station:c, which sent only copies, is flagged %+v", got.flags)
+	}
+	if got, want := counts["udp:held"].flags, (stationFlags{DisputedVessels: 2}); got != want {
+		t.Errorf("udp:held is flagged %+v, want %+v", got, want)
+	}
+	// A rebuild replaces the hour's rows rather than adding to them.
+	if err := conn.insert(ctx, "flags again", []trackPoint{at("station:a", 7, jump("udp:held"))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rebuildAll(ctx, conn, now); err != nil {
+		t.Fatal(err)
+	}
+	if counts, err = seriesCounts(t, conn, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := counts["station:a"].flags, (stationFlags{Late: 3, Jumps: 6, JumpVessels: 5, DisputedVessels: 3}); got != want {
+		t.Errorf("after a rebuild station:a is flagged %+v, want %+v", got, want)
+	}
+}

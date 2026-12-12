@@ -281,6 +281,8 @@ type stationRow struct {
 	HoursFrom *time.Time        `json:"hours_from,omitempty"` // the first hour of hours, so a reader labels each count by the hour it was counted in
 	Types     map[string][2]int `json:"types,omitempty"`      // the station's own page only: 24 h vessels by ITU ship type or kind, as [vessels, unique]
 
+	Flagged *stationFlags `json:"flagged_24h,omitempty"` // receptions kept out of the stream or history; absent until the series' last read of them succeeded
+
 	Name     string `json:"name,omitempty"`      // see stationNames.decorate for the order names are chosen in
 	NameFrom string `json:"name_from,omitempty"` // "staff", "operator", or "vessel"
 	MMSI     uint32 `json:"mmsi,omitempty"`      // the station's own vessel, from its !AIVDO
@@ -289,6 +291,15 @@ type stationRow struct {
 	Client   string `json:"client,omitempty"`    // the software it fed with, from its User-Agent; never set for udp
 
 	mint string // what asked for its token, as mintedBy names it; counted in /v1/stats and never listed
+}
+
+// stationFlags is what the fold kept back of a station's position reports in the current clock hour and the 23
+// before it, the station's own ship aside.
+type stationFlags struct {
+	Late            uint64 `json:"late"`             // stamped before a report the vessel had already sent
+	Jumps           uint64 `json:"jumps"`            // positions no vessel could have reached from its last
+	JumpVessels     uint64 `json:"jump_vessels"`     // distinct vessels with a jump
+	DisputedVessels uint64 `json:"disputed_vessels"` // distinct vessels this station and another placed too far apart, whichever was heard first
 }
 
 // rows is every station heard within stationKeep: those heard since the start, and from the series those heard
@@ -340,6 +351,9 @@ func (s *stationStats) rows(now time.Time, counts map[string]stationCount) []sta
 // count does, and duplicates the rest.
 func withSeries(r stationRow, c stationCount) stationRow {
 	r.Vessels, r.Vessels24, r.Exclusive = c.live, c.day, c.unique
+	if c.flagged {
+		r.Flagged = &c.flags
+	}
 	if c.totaled {
 		r.Uptime = &c.uptime
 		r.Positions, r.Dups = int64(c.firsts), int64(c.receptions-c.firsts)

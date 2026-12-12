@@ -960,6 +960,17 @@
           "duplicates": { "type": "integer", "description": "Position messages another station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },
           "vessels": { "type": "integer", "description": "Distinct MMSIs whose positions the station heard in the last 30 minutes, its own vessel left out. Counts what is binned, up to about 7 minutes behind. 0 without ClickHouse or after 10 minutes of failed reads, when `uptime_7d` is null too." },
           "vessels_24h": { "type": "integer", "description": "Distinct MMSIs whose positions the station heard in the last 24 hours, its own vessel left out. Up to about 7 minutes behind." },
+          "flagged_24h": {
+            "type": "object",
+            "description": "Position reports from the station that the server kept back in the current clock hour and the 23 before it, up to about 7 minutes behind, leaving out the station's own vessel as `vessels_24h` does. Absent without ClickHouse, before the station's history is read, and when the server could not read them. A few flagged vessels are normal: two vessels sharing an MMSI, or a GPS fault on one vessel, flag every report of that vessel. Compare `jump_vessels` and `disputed_vessels` with `vessels_24h`, not `jumps` with the station's messages.",
+            "required": ["late", "jumps", "jump_vessels", "disputed_vessels"],
+            "properties": {
+              "late": { "type": "integer", "description": "Reports stamped before a report the vessel had already sent, which this station delivered first. They stay out of the stream." },
+              "jumps": { "type": "integer", "description": "Positions more than 10 NM from the vessel's last at more than 120 kn. They stay out of the stream and out of tracks." },
+              "jump_vessels": { "type": "integer", "description": "Distinct vessels with a jump." },
+              "disputed_vessels": { "type": "integer", "description": "Distinct vessels this station and another station placed too far apart, whichever of the two was heard first. A station that repeats another station's report of its own vessel's jump agrees with it and is not counted. The server keeps the first position it hears, so a dispute does not say which station is right. A jump from a position the server restored at its last start names no station and is not counted." }
+            }
+          },
           "vessels_exclusive_24h": { "type": "integer", "description": "Of `vessels_24h`, the vessels no other station heard. A vessel counts whether this station delivered a message first or as a duplicate, and an aggregator's late copy of a report another station already delivered does not count as hearing it." },
           "uptime_7d": { "type": ["number", "null"], "description": "Share of hours with a position reception, from 0 to 1, over the last 7 days or since the station's first hour if later. The current hour counts once it has one. Null without ClickHouse, until the series' hourly totals have the station, while the totals are over 3 hours old, and while ClickHouse has not answered for 10 minutes." },
           "name": { "type": "string", "description": "The staff-applied name, the name its operator chose, or the name of the boat it is on, in that order. Absent when none is set or when moderation has locked it." },
