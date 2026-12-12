@@ -15,21 +15,20 @@ import (
 
 func TestPeerable(t *testing.T) {
 	cases := []struct {
-		source              string
-		lowTrust, corr, syn bool
-		want                bool
+		source string
+		syn    bool
+		want   bool
 	}{
-		{"station:ed25519:k", false, false, false, true},
-		{"udp:abc", false, false, false, true},
-		{"udp:abc", true, false, false, true},
-		{"mmsi:368168720", true, true, false, true},
-		{"station:ed25519:k", false, false, true, false},
-		{"kystverket", false, false, false, false},
-		{"aishub", false, false, false, false},
-		{"peer:openwaters", false, false, false, false},
+		{"station:ed25519:k", false, true},
+		{"udp:abc", false, true},
+		{"mmsi:368168720", false, true},
+		{"station:ed25519:k", true, false},
+		{"kystverket", false, false},
+		{"aishub", false, false},
+		{"peer:openwaters", false, false},
 	}
 	for _, c := range cases {
-		ev := &Event{Source: c.source, LowTrust: c.lowTrust, Corroborated: c.corr, Synthesized: c.syn, Packet: ais.PositionReport{}}
+		ev := &Event{Source: c.source, Synthesized: c.syn, Packet: ais.PositionReport{}}
 		if got := peerable(ev); got != c.want {
 			t.Errorf("peerable(%+v) = %v, want %v", c, got, c.want)
 		}
@@ -286,12 +285,12 @@ func TestOwnStations(t *testing.T) {
 		t.Errorf("s:n2k filed as %s", ev.Station)
 	}
 
-	// A relayed UDP sender is filed as the node's relayed data, low trust, and left out of its own subscription.
+	// A relayed UDP sender is filed as the node's relayed data and left out of its own subscription.
 	f, _ = json.Marshal(v1Frame{Type: "publish", NMEA: []string{tagLine("udp:abc", time.Now(), "!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0*6E")}})
 	relay.Write(ctx, websocket.MessageText, f)
 	relayed := peerSource + ":" + nodeSub(key)
-	if ev := next(t, bSub, func(*Event) bool { return true }); ev.Source != relayed || ev.Station != relayed+"/udp:abc" || !ev.LowTrust {
-		t.Errorf("s:udp:abc filed as %s %s, low trust %v", ev.Source, ev.Station, ev.LowTrust)
+	if ev := next(t, bSub, func(*Event) bool { return true }); ev.Source != relayed || ev.Station != relayed+"/udp:abc" {
+		t.Errorf("s:udp:abc filed as %s %s", ev.Source, ev.Station)
 	}
 	if m := read(relay); m != "" {
 		t.Errorf("own=false got its relayed UDP event: %s", m)

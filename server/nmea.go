@@ -86,9 +86,6 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 			c.Close(websocket.StatusNormalClosure, "")
 			return
 		case ev := <-sub.ch:
-			if ev.LowTrust && !ev.Corroborated {
-				continue // UDP traffic nobody else has heard is not re-served raw
-			}
 			if sub.overflow.Load() {
 				c.Close(websocket.StatusPolicyViolation, "client too slow")
 				return

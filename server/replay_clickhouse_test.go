@@ -147,7 +147,7 @@ func TestReplayReplacesTheNetworksDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := all()
-	warmup := corroborationWindow + vesselTTL
+	warmup := vesselTTL
 	if err := c.replayDay(ctx, dir, day, warmup, true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestReplayKeepsUpWithSnapshots(t *testing.T) {
 	gz.Write([]byte(b.String()))
 	gz.Close()
 	f.Close()
-	if err := c.replayDay(ctx, dir, day, corroborationWindow+vesselTTL, false, true); err != nil {
+	if err := c.replayDay(ctx, dir, day, vesselTTL, false, true); err != nil {
 		t.Fatalf("replaying snapshots: %v", err)
 	}
 	if n, err := chColumn[uint64](ctx, c.conn, "SELECT count() FROM "+db+".receptions"); err != nil || n[0] < vessels*snapshots*9/10 {
@@ -455,7 +455,7 @@ func TestReplaySeedsWhatLiveHeldBeforeTheLeadIn(t *testing.T) {
 	t.Cleanup(func() { c.conn.Exec(context.Background(), "DROP DATABASE "+db); c.conn.Close() })
 
 	day := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
-	warmup := corroborationWindow + vesselTTL
+	warmup := vesselTTL
 	const mmsi = 257000001
 	// What live held: the vessel off Sicily, 5 minutes before the lead-in starts.
 	before := day.Add(-warmup - 5*time.Minute)

@@ -198,6 +198,17 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	counter("aiscast_client_drops_total", "events dropped because a client queue was full", p.stats.clientDrops.Load())
 	counter("aiscast_ping_timeouts_total", "stream connections closed because the client stopped answering pings", p.stats.pingTimeouts.Load())
 	counter("aiscast_ratelimited_total", "requests rejected by rate limits", p.stats.rateLimited.Load())
+	counter("aiscast_blocked_total", "messages dropped because their station is in BLOCKED_STATIONS", p.stats.blocked.Load())
+	if counts, _ := p.rollups(time.Now()); counts != nil { // absent when /v1/stations has no state to show
+		review := 0
+		for _, r := range p.stations.rows(time.Now(), counts) {
+			if r.State == "flagged" {
+				review++
+			}
+		}
+		metricHead(w, "aiscast_stations_flagged", "gauge", "stations /v1/stations lists with state flagged: their jumps cover enough vessels to review")
+		fmt.Fprintf(w, "aiscast_stations_flagged %d\n", review)
+	}
 	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted")
 	fmt.Fprintf(w, "aiscast_keys_minted_total %d\n", p.stats.keysMinted.Load())
 	metricHead(w, "aiscast_keys_unsigned_refused_total", "counter", "personal token requests refused for not being signed with the key: clients that need updating")
@@ -205,7 +216,6 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	counter("aiscast_thinned_total", "events withheld from connections over their per-second rate", p.stats.thinned.Load())
 	counter("aiscast_implausible_total", "positions dropped for implying an impossible speed", p.stats.implausible.Load())
 	counter("aiscast_stale_total", "events withheld from the stream for being older than the vessel's newest", p.stats.stale.Load())
-	counter("aiscast_uncorroborated_total", "low-trust events kept local because no trusted source has heard the vessel", p.stats.uncorroborated.Load())
 	counter("aiscast_invalid_mmsi_total", "messages archived but kept off the map because their MMSI cannot name one station", p.stats.invalidMMSI.Load())
 
 	p.vmu.RLock()

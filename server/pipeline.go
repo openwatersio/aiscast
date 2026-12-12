@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -38,30 +39,28 @@ type Reception struct {
 
 // Event is one decoded AIS message after reassembly and dedupe.
 type Event struct {
-	ID           string
-	Time         time.Time // canonical: validated source time, else receive time
-	RecvTime     time.Time // when this copy arrived; Time can precede it by the source's claim
-	Source       string
-	Station      string
-	Channel      byte // 'A' or 'B'
-	Payload      []byte
-	Packet       ais.Packet
-	Type         string // go-ais struct name == aisstream MessageType
-	MMSI         uint32
-	Name         string // from vessel cache, untrimmed
-	Lat, Lon     float64
-	HasPos       bool
-	Sentences    []string
-	Synthesized  bool
-	Own          bool   // an own-ship sentence (!AIVDO): the sender reporting itself, not a reception
-	Sender       string // the station before a UDP sender is relabeled by the MMSI it claims as its own; empty means Station
-	rebuilt      bool   // from a non-NMEA source (BarentsWatch, Digitraffic, AISHub, aisstream), so near-duplicate in time = duplicate
-	against      string // the other station whose position this report was judged an impossible jump from; none for a station's own jump
-	unserved     bool   // kept out of history by the ClickHouse writer though not implausible to the stream: a stale report it does not believe
-	LowTrust     bool   // from a source that cannot be authenticated (UDP)
-	Corroborated bool   // low-trust event for a vessel a trusted source has also heard recently
-	Implausible  bool   // position implying an impossible speed from the vessel's last; archived, not emitted
-	Stale        bool   // older than the newest event already folded for the vessel; archived, not emitted
+	ID          string
+	Time        time.Time // canonical: validated source time, else receive time
+	RecvTime    time.Time // when this copy arrived; Time can precede it by the source's claim
+	Source      string
+	Station     string
+	Channel     byte // 'A' or 'B'
+	Payload     []byte
+	Packet      ais.Packet
+	Type        string // go-ais struct name == aisstream MessageType
+	MMSI        uint32
+	Name        string // from vessel cache, untrimmed
+	Lat, Lon    float64
+	HasPos      bool
+	Sentences   []string
+	Synthesized bool
+	Own         bool   // an own-ship sentence (!AIVDO): the sender reporting itself, not a reception
+	Sender      string // the station before a UDP sender is relabeled by the MMSI it claims as its own; empty means Station
+	rebuilt     bool   // from a non-NMEA source (BarentsWatch, Digitraffic, AISHub, aisstream), so near-duplicate in time = duplicate
+	against     string // the other station whose position this report was judged an impossible jump from; none for a station's own jump
+	unserved    bool   // kept out of history by the ClickHouse writer though not implausible to the stream: a stale report it does not believe
+	Implausible bool   // position implying an impossible speed from the vessel's last; archived, not emitted
+	Stale       bool   // older than the newest event already folded for the vessel; archived, not emitted
 
 	// Each wire format is rendered on first use and shared by every subscriber after that; an event does
 	// not change once it is broadcast.
@@ -155,6 +154,7 @@ type Pipeline struct {
 	stations     *stationStats
 	feeder       *udpFeeder      // optional: forward received (non-synthesized) events to an aggregator
 	nodeSubs     map[string]bool // NODE_SUBS: token subs of the nodes served without stream limits
+	blocked      map[string]bool // BLOCKED_STATIONS: station ids whose messages are dropped, for a sender no token can be revoked for
 	udp          []*udpListener  // ingest sockets; /metrics counts datagrams per listener
 	last         atomic.Int64
 	probeLast    atomic.Int64 // unix time of the last event the loopback probe received; 0 = probe not running
@@ -170,9 +170,9 @@ type Pipeline struct {
 	names        *stationNames
 	renameAuth   stationRenameAuth
 	stats        struct {
-		keysMinted, keysRefusedUnsigned                                                                                                                       atomic.Int64 // personal-token mints, and requests refused for not being signed
-		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, uncorroborated, pingTimeouts, invalidMMSI atomic.Int64
-		bySource                                                                                                                                              sync.Map // source → *counterT
+		keysMinted, keysRefusedUnsigned                                                                                                                atomic.Int64 // personal-token mints, and requests refused for not being signed
+		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, blocked, pingTimeouts, invalidMMSI atomic.Int64
+		bySource                                                                                                                                       sync.Map // source → *counterT
 	}
 }
 
@@ -181,6 +181,7 @@ func newPipeline(arch *archive) *Pipeline {
 	c.DropSpace = true
 	p := &Pipeline{
 		arch: arch, access: newArchive("", nil), codec: c, auth: verifierFromEnv(), stations: newStationStats(), names: newStationNames(),
+		blocked: parseNodeSubs(os.Getenv("BLOCKED_STATIONS")), // read here so a replay drops what live dropped
 		encoder: aisnmea.NMEACodecNew(c),
 		codecs:  map[string]*aisnmea.NMEACodec{},
 		pending: map[string][]fragment{},
@@ -369,7 +370,7 @@ func (p *Pipeline) ingestLine(rx Reception) {
 		station = rx.Station
 	}
 	// A node's UDP sender, s:udp: or s:mmsi:, is anyone who could reach the node's port: the node relays it, it does
-	// not vouch for it. It is filed as peer:<sub>, low trust like any relayed volunteer data, rather than as the
+	// not vouch for it. It is filed as peer:<sub>, apart from the node's own stations, rather than as the
 	// token's authenticated station, whatever the token's role: one the hub has not listed keeps a single station.
 	tag := vdm.TagBlock.Source
 	relayedUDP := strings.HasPrefix(rx.Source, "station:") && (strings.HasPrefix(tag, "udp:") || strings.HasPrefix(tag, "mmsi:"))
@@ -472,6 +473,10 @@ func (p *Pipeline) emit(ev *Event) {
 		p.stats.decodeFail.Add(1)
 		return
 	}
+	if p.blocked[ev.Station] || ev.Sender != "" && p.blocked[ev.Sender] {
+		p.stats.blocked.Add(1) // the raw archive holds the reception; nothing else does
+		return
+	}
 	p.noteStatic(ev) // every copy, each under its source, whatever dedupe and the fold make of it
 	p.delays.observe(ev, time.Now())
 	key := string(ev.Payload) + string(ev.Channel)
@@ -513,10 +518,6 @@ func (p *Pipeline) emit(ev *Event) {
 		p.stations.dup(ev)
 		if ev.Own {
 			p.noteOwn(ev) // a station's own ship is its own whichever copy dedupe kept
-		}
-		// A trusted source repeating what a UDP station delivered first still corroborates the vessel.
-		if !lowTrust(ev.Source) && isPositionType(typeName(ev.Packet)) {
-			p.markTrusted(ev.Packet.GetHeader().UserID, ev.Time)
 		}
 		return
 	}
@@ -560,7 +561,6 @@ func (p *Pipeline) emit(ev *Event) {
 	ev.ID = eventID(key)
 	ev.Type = typeName(ev.Packet)
 	ev.MMSI = ev.Packet.GetHeader().UserID
-	ev.LowTrust = lowTrust(ev.Source)
 	p.updateVessel(ev)
 	if p.chOn.Load() || ev.Implausible { // without ClickHouse, nothing waits on the verdict
 		p.settleFold(key, ev)

@@ -883,8 +883,8 @@ func (p *Pipeline) refreshRollups(s stationSeries, now time.Time) {
 		return
 	}
 	merged := mergeCounts(counts, totals, now)
-	for id := range merged { // a revoked token's station leaves the list at the restart that revokes it
-		if p.auth.revokedStation(id) {
+	for id := range merged { // a revoked token's station leaves the list at the restart that revokes it, as a blocked one does
+		if p.auth.revokedStation(id) || p.blocked[id] {
 			delete(merged, id)
 		}
 	}

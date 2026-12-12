@@ -51,7 +51,6 @@ type vessel struct {
 	Source      string
 	Station     string
 	MsgType     string
-	TrustedAt   time.Time // last position from a source that is not low-trust
 	PosAt       time.Time // time of the last position folded in (Seen also moves on static messages)
 	StaticAt    time.Time // time of the last static folded in; gates rebuilt copies of the same broadcast
 
@@ -273,11 +272,7 @@ func (p *Pipeline) updateVessel(ev *Event) {
 		p.indexLocked(ev.MMSI, v)
 		v.Cog, v.Sog, v.Heading = u.Cog, u.Sog, u.Heading // sentinels from a position report are real "unknown"s
 		v.lastPos = ev
-		if !ev.LowTrust {
-			v.TrustedAt = ev.Time
-		}
 	}
-	ev.Corroborated = !ev.LowTrust || ev.Time.Sub(v.TrustedAt) < corroborationWindow
 	if hasPos {
 		p.noteFolded(ev, v, u, stale, hadPrev, prevLat, prevLon)
 	}
@@ -379,7 +374,6 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 	// Only a report that enters positions_1m moves the anchor, or later reports would be judged against a place
 	// positions_1m never holds.
 	pt.still = v.moved.still(pt, seed, !stale && !ev.Implausible && !pt.clockBad)
-	pt.uncorroborated = ev.LowTrust && !ev.Corroborated
 	pt.implausible, pt.against = ev.Implausible, disputed(ev.against, ev.Station)
 	pt.stale = stale
 	switch {
@@ -403,18 +397,6 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 		v.remember(pt)
 	}
 	p.noteReception(pt)
-}
-
-// markTrusted records that a trusted source heard the vessel's position at t (used when its copy was deduplicated).
-func (p *Pipeline) markTrusted(mmsi uint32, t time.Time) {
-	p.vmu.Lock()
-	if v := p.vessels[mmsi]; v != nil && t.After(v.TrustedAt) {
-		v.TrustedAt = t
-		if p.dirty != nil {
-			p.dirty[mmsi] = struct{}{}
-		}
-	}
-	p.vmu.Unlock()
 }
 
 // vesselSweep is how much reception time passes between sweeps of the vessel cache.

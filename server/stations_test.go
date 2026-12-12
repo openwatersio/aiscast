@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -292,5 +293,98 @@ func TestStationFlagsAreAbsentUntilRead(t *testing.T) {
 	r := withSeries(stationRow{}, stationCount{flagged: true, flags: stationFlags{Jumps: 2, JumpVessels: 1}})
 	if r.Flagged == nil || *r.Flagged != (stationFlags{Jumps: 2, JumpVessels: 1}) {
 		t.Errorf("a station whose flags were read has %+v", r.Flagged)
+	}
+}
+
+// A station is flagged by the vessels it sent jumps for, when they are both several and a fair share of what it
+// heard; one vessel's thousand jumps flag no one. A station first heard this week is new.
+func TestStationState(t *testing.T) {
+	now := time.Now()
+	old, recent := now.Add(-30*24*time.Hour), now.Add(-time.Hour)
+	for _, c := range []struct {
+		f       stationFlags
+		vessels int
+		first   time.Time
+		want    string
+	}{
+		{stationFlags{}, 100, old, "ok"},
+		{stationFlags{}, 100, recent, "new"},
+		{stationFlags{Jumps: 1000, JumpVessels: 1}, 20, old, "ok"},
+		{stationFlags{JumpVessels: 4}, 10, old, "ok"},     // too few vessels
+		{stationFlags{JumpVessels: 11}, 69000, old, "ok"}, // too small a share
+		{stationFlags{JumpVessels: 5}, 100, old, "flagged"},
+		{stationFlags{DisputedVessels: 6}, 50, old, "ok"},     // disputed on, which the station whose position was kept is too
+		{stationFlags{JumpVessels: 5}, 20, recent, "flagged"}, // flagged before new
+	} {
+		if got := stationState(c.f, c.vessels, c.first, now); got != c.want {
+			t.Errorf("%+v of %d vessels is %s, want %s", c.f, c.vessels, got, c.want)
+		}
+	}
+	if r := withState(stationRow{}, true, now); r.State != "" {
+		t.Errorf("a station without its flags has state %q", r.State)
+	}
+	if r := withState(stationRow{Flagged: &stationFlags{}, FirstSeen: recent}, false, now); r.State != "" {
+		t.Errorf("a station without its first hour has state %q", r.State)
+	}
+	if r := withState(stationRow{Flagged: &stationFlags{JumpVessels: 5}, Vessels24: 20, FirstSeen: recent}, false, now); r.State != "flagged" {
+		t.Errorf("a flagged station without its first hour has state %q", r.State)
+	}
+	if r := withState(stationRow{Flagged: &stationFlags{}, FirstSeen: old}, true, now); r.State != "ok" {
+		t.Errorf("a station with its flags and first hour has state %q", r.State)
+	}
+}
+
+// A station in BLOCKED_STATIONS is dropped before the fold, the stream, and the station list.
+func TestABlockedStationIsDropped(t *testing.T) {
+	t.Setenv("BLOCKED_STATIONS", "udp:bad, udp:other") // read where every pipeline is built, a replay's included
+	p := testPipeline(t)
+	sub := p.subscribe()
+	now := time.Now()
+	p.Ingest(Reception{Source: "udp:bad", Station: "udp:bad", RecvTime: now, Body: testSentence})
+	p.Ingest(Reception{Source: "udp:good", Station: "udp:good", RecvTime: now, Body: testSentence})
+	select {
+	case ev := <-sub.ch:
+		if ev.Station != "udp:good" {
+			t.Errorf("the blocked station's report was emitted: %s", ev.Station)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the other station's copy of the report was not emitted")
+	}
+	if n := p.stats.blocked.Load(); n != 1 {
+		t.Errorf("%d messages counted blocked, want 1", n)
+	}
+	for _, r := range p.stations.rows(time.Now(), nil) {
+		if r.Station == "udp:bad" {
+			t.Error("the blocked station is listed")
+		}
+	}
+}
+
+// A UDP station's report goes to the AISHub feed as a token station's does, though no other source has heard the
+// vessel.
+func TestUDPReportsAreForwardedUncorroborated(t *testing.T) {
+	l, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	f, err := newUDPFeeder(l.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPipeline(t)
+	sub := p.subscribe()
+	p.Ingest(Reception{Source: "udp:only", Station: "udp:only", RecvTime: time.Now(), Body: testSentence})
+	select {
+	case ev := <-sub.ch:
+		f.send(p, ev)
+	case <-time.After(time.Second):
+		t.Fatal("no event")
+	}
+	l.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 256)
+	n, _, err := l.ReadFrom(buf)
+	if err != nil || !strings.HasPrefix(string(buf[:n]), "!AIVDM") {
+		t.Fatalf("the feed got %q, %v", buf[:n], err)
 	}
 }

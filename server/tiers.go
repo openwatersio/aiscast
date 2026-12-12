@@ -21,7 +21,6 @@ const (
 	httpPerMinute, keysPerMinute              = 120, 10      // per address
 	tilesPerMinute                            = 600          // per address: a map view is ~20 tiles, refreshed every 10–30 s
 	udpLinesPerMinute                         = 30000        // ≈500 sentences/s per source address
-	corroborationWindow                       = time.Hour    // a low-trust position counts as corroborated this long after a trusted source heard the vessel
 	implausibleKnots                          = 120.0        // positions implying faster than this are dropped
 	implausibleJumpNM                         = 10.0         // ...but only once the jump is this far; nearer than that, source jitter dominates
 )
@@ -84,13 +83,6 @@ func netKey(ip string) string {
 		return v4.String()
 	}
 	return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
-}
-
-// lowTrust marks sources that cannot be authenticated: UDP senders, named by hash or by their own AIVDO, and the
-// volunteer receptions a node gets from its hub, which the hub streams before it has corroborated a UDP sender's and
-// which name no station this node can check. None corroborates a vessel, and all wait for corroboration.
-func lowTrust(source string) bool {
-	return strings.HasPrefix(source, "udp:") || strings.HasPrefix(source, "mmsi:") || strings.HasPrefix(source, peerSource+":")
 }
 
 // ---- concurrent stream accounting: per token sub and per address ----
