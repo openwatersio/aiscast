@@ -123,16 +123,16 @@ func TestStaffStationRename(t *testing.T) {
 	p = makePipeline()
 	readName(operator, "operator")
 
-	tokens := func(pk ed25519.PublicKey) *http.Request {
-		body := fmt.Sprintf(`{"pubkey":%q}`, base64.RawURLEncoding.EncodeToString(pk))
-		return httptest.NewRequest("POST", "/v1/keys", strings.NewReader(body))
+	tokens := func(pk ed25519.PublicKey, sk ed25519.PrivateKey) *http.Request {
+		k := testKey{pub: base64.RawURLEncoding.EncodeToString(pk), sign: func(m []byte) []byte { return ed25519.Sign(sk, m) }}
+		return httptest.NewRequest("POST", "/v1/keys", strings.NewReader(k.signed(time.Now().Unix(), false, nil, nil)))
 	}
-	issue(tokens(pub), 403)
-	ordinaryPub, _, err := ed25519.GenerateKey(rand.Reader)
+	issue(tokens(pub, key), 403)
+	ordinaryPub, ordinaryKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	issue(tokens(ordinaryPub), 200)
+	issue(tokens(ordinaryPub, ordinaryKey), 200)
 
 	var old, updated, outcome, keyID string
 	var recordedAt int64

@@ -147,6 +147,8 @@ export interface Station {
   vessels: number; // last 30 minutes
   vessels_24h?: number; // optional while a server without them is still deployed
   vessels_exclusive_24h?: number; // of vessels_24h, heard by no other station
+  // position reports the server kept back in the current clock hour and the 23 before it; absent before the station's history is read and when the server could not read them
+  flagged_24h?: { late: number; jumps: number; jump_vessels: number; disputed_vessels: number };
   positions: number;
   first_seen: string;
   last_seen: string;
@@ -156,6 +158,8 @@ export interface Station {
   name_from?: "staff" | "operator" | "vessel";
   mmsi?: number; // the station's own vessel
   near?: string; // the town or region nearest the traffic it hears
+  via?: "mqtt" | "http" | "ws" | "udp"; // how a volunteer's station last fed
+  client?: string; // the software it last fed with, such as "AIS-catcher/0.61"
   uptime_7d?: number | null; // share of the last 7 days' hours it sent in, 0 to 1; null while unknown
   hours?: number[]; // a station's own page only: messages in each hour of 7 days, oldest first
   hours_from?: string; // a station's own page only: the UTC hour hours starts at
@@ -319,7 +323,16 @@ export async function getStation(
 
 export interface Stats {
   time: string;
-  stations: { total: number; active: number; by_source: Record<string, number> };
+  stations: {
+    total: number;
+    active: number;
+    volunteer_total: number;
+    volunteer_active: number;
+    by_source: Record<string, number>;
+    by_via: Record<string, number>; // volunteer stations by how each last fed
+    by_client: Record<string, number>; // and by the software each last fed with
+    by_mint: Record<string, number>; // and by what asked for each one's token
+  };
   vessels: {
     total: number; // every vessel the network has heard
     active: number; // heard in the last 30 minutes; with_position and by_kind describe these

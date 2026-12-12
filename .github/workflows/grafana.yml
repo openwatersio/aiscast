@@ -1,0 +1,43 @@
+name: grafana
+
+on:
+  push:
+    branches: [main]
+    paths: [server/deploy/grafana/**, .github/workflows/grafana.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: grafana
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: grafana
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mimirtool
+        env:
+          MIMIRTOOL_VERSION: 3.2.6
+          MIMIRTOOL_SHA256: cda603adc7af1c08a29fcfaee5d91db467d4c5c908ab68c1299a63f8514a4039
+        run: |
+          download="$RUNNER_TEMP/mimirtool.download"
+          curl --fail --location --silent --show-error \
+            "https://github.com/grafana/mimir/releases/download/mimir-${MIMIRTOOL_VERSION}/mimirtool-linux-amd64" \
+            --output "$download"
+          echo "$MIMIRTOOL_SHA256  $download" | sha256sum --check
+          install -m 0755 "$download" "$RUNNER_TEMP/mimirtool"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Deploy Grafana rules and dashboard
+        run: server/deploy/grafana/push.sh
+        env:
+          GRAFANA_URL: ${{ secrets.GRAFANA_URL }}
+          GRAFANA_TOKEN: ${{ secrets.GRAFANA_TOKEN }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}

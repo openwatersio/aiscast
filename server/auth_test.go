@@ -175,8 +175,9 @@ func TestPersonalKeys(t *testing.T) {
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	pb, _ := base64.RawURLEncoding.DecodeString(pub)
 	p.auth = &verifier{keys: map[string]ed25519.PublicKey{"p": ed25519.PublicKey(pb)}, revoked: map[string]bool{}}
-	devPub, _ := newIssuerKey()
-	r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(`{"pubkey":"`+devPub+`"}`))
+	dev := newTestKey()
+	devPub := dev.pub
+	r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(dev.signed(time.Now().Unix(), false, nil, nil)))
 	r.RemoteAddr = "9.9.9.9:1"
 	w := httptest.NewRecorder()
 	p.serveKeys(w, r)
@@ -247,9 +248,18 @@ func registerConn(t *testing.T, keysPerMin int) (*Pipeline, func(string), func()
 	return p, write, read
 }
 
+// registerFrame is a register frame signed by k.
+func registerFrame(k testKey, req mintRequest) string {
+	if req.TS == 0 {
+		req.TS = time.Now().Unix()
+	}
+	return `{"type":"register",` + strings.TrimPrefix(k.body(req), "{")
+}
+
 func TestV1Register(t *testing.T) {
 	p, write, read := registerConn(t, keysPerMinute)
-	devPub, _ := newIssuerKey()
+	dev := newTestKey()
+	devPub := dev.pub
 
 	write(`{"type":"register","pubkey":"nope"}`)
 	if m := read(); m["error"] != "pubkey must be a base64url ed25519 public key" {
@@ -261,6 +271,10 @@ func TestV1Register(t *testing.T) {
 	}
 
 	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	if m := read(); m["type"] != "error" || !strings.Contains(m["error"].(string), "must be signed") {
+		t.Fatalf("unsigned register: %v", m)
+	}
+	write(registerFrame(dev, mintRequest{}))
 	key := read()
 	if key["type"] != "key" {
 		t.Fatalf("key frame: %v", key)
@@ -286,7 +300,7 @@ func TestV1Register(t *testing.T) {
 	if m := read(); m["type"] != "ack" {
 		t.Errorf("publish after register: %v", m)
 	}
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	write(registerFrame(dev, mintRequest{TS: time.Now().Unix() + 1}))
 	if m := read(); m["error"] != "already registered" {
 		t.Errorf("second register: %v", m)
 	}
@@ -319,10 +333,12 @@ func TestV1RegisterRateLimited(t *testing.T) {
 
 func TestV1RegisterSlotFull(t *testing.T) {
 	_, write, read := registerConn(t, keysPerMinute)
-	devPub, _ := newIssuerKey()
+	dev := newTestKey()
+	devPub := dev.pub
 	rel1, _ := conns.acquire("ed25519:"+devPub, 0)
 	rel2, _ := conns.acquire("ed25519:"+devPub, 0) // personalConns live entries: the upgrade slot is refused
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	now := time.Now().Unix()
+	write(registerFrame(dev, mintRequest{TS: now}))
 	if m := read(); m["error"] != "concurrent connections per key exceeded" {
 		t.Fatalf("register with full slots: %v", m)
 	}
@@ -332,7 +348,8 @@ func TestV1RegisterSlotFull(t *testing.T) {
 	}
 	rel1()
 	rel2()
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	write(registerFrame(dev, mintRequest{TS: now + 1})) // the refused upgrade spent the first ts
+
 	if m := read(); m["type"] != "key" {
 		t.Errorf("register after slots freed: %v", m)
 	}
@@ -351,8 +368,7 @@ func TestV1RegisterAtAddressCap(t *testing.T) {
 		}
 		t.Cleanup(rel)
 	}
-	devPub, _ := newIssuerKey()
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	write(registerFrame(newTestKey(), mintRequest{}))
 	if m := read(); m["type"] != "key" {
 		t.Fatalf("register at address cap: %v", m)
 	}

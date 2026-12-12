@@ -8,12 +8,22 @@ import { defineConfig } from "vite";
 // for the old ones fail with 504 "Outdated Optimize Dep". The dev server keeps its own.
 const cacheDir = process.argv.includes("dev") ? "node_modules/.vite-dev" : undefined;
 
+const ogConfig = process.env.OG_WORKER_CONFIG ??
+  (process.env.CLOUDFLARE_ENV === "e2e" ? "./e2e/og-worker/wrangler.jsonc" : undefined);
+
 export default defineConfig({
   cacheDir,
   // Written under ais/ as well as requested from there. The assets binding serves a file at
   // its path in the build, so `base: "/ais/"` alone would link /ais/assets/ and write /assets/.
   build: { assetsDir: "ais/assets" },
-  plugins: [cloudflare({ viteEnvironment: { name: "ssr" } }), tailwindcss(), reactRouter()],
+  plugins: [
+    cloudflare({
+      viteEnvironment: { name: "ssr" },
+      auxiliaryWorkers: ogConfig ? [{ configPath: ogConfig }] : [],
+    }),
+    tailwindcss(),
+    reactRouter(),
+  ],
   // MapLibre's worker is an ES module and imports a shared chunk.
   worker: { format: "es" },
   // Bundled when the dev server starts. Vite's scan misses these, because the app's client

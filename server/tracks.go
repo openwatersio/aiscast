@@ -47,12 +47,13 @@ type trackPoint struct {
 	txDisc         uint8     // and discOf that copy's event id, telling apart transmissions stamped in the same millisecond
 	recv           time.Time // when this copy arrived
 	station        string
-	dup            bool // a later copy of a transmission another copy delivered first
-	uncorroborated bool // from an unauthenticated sender, for a vessel no trusted source heard lately
-	implausible    bool // the fold judged it an impossible jump from the vessel's last position
-	clockBad       bool // stamped clockBadAge or more before it arrived
-	still          bool // not moving: reporting half a knot or less, and within movedM of where the vessel was last moving
-	stale          bool // the fold judged it older than a report the vessel had already sent, so the stream and the station counts left it out; dedupe's copies are not judged, and count as heard
+	dup            bool   // a later copy of a transmission another copy delivered first
+	uncorroborated bool   // from an unauthenticated sender, for a vessel no trusted source heard lately
+	implausible    bool   // the fold judged it an impossible jump from the vessel's last position
+	against        string // the station that delivered that last position, when it is another and the fold knows it
+	clockBad       bool   // stamped clockBadAge or more before it arrived
+	still          bool   // not moving: reporting half a knot or less, and within movedM of where the vessel was last moving
+	stale          bool   // the fold judged it older than a report the vessel had already sent, so the stream and the station counts left it out; of dedupe's copies only those of a late report the fold did not believe, the rest count as heard
 }
 
 // discOf is one byte of an event id, the low byte of its first 64 bits, which with the vessel and the time its
@@ -411,9 +412,11 @@ func (p *Pipeline) pruneClaims(before int64) {
 // noteCopy queues a copy that dedupe matched by payload to the transmission accepted at tx. It decodes to the
 // accepted copy's position, so it needs no fold, and it is implausible when that copy was: otherwise a read that
 // skips flagged copies would serve the position through this one.
-func (p *Pipeline) noteCopy(ev *Event, key string, tx time.Time, implausible bool) {
+func (p *Pipeline) noteCopy(ev *Event, key string, tx time.Time, implausible bool, verdict badTx) {
 	if pt, ok := copyPoint(ev, key, tx); ok {
-		pt.implausible = implausible
+		if implausible {
+			pt.implausible, pt.against, pt.stale = true, disputed(verdict.against, pt.station), verdict.late
+		}
 		p.fromTransmission(&pt)
 		p.noteReception(pt)
 	}

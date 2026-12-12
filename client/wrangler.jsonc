@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "aiscast-web",
   "main": "./workers/app.ts",
+  "services": [{ "binding": "OG", "service": "openwaters-og" }],
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat"],
   // openwaters.io is the website Worker's Custom Domain. Route Workers run in front of a
@@ -35,6 +36,7 @@
     // the .dev.vars.e2e that playwright.config.ts writes overrides this address with it. Nothing
     // listens on port 0, so a render fails rather than reaching production if the override is lost.
     "e2e": {
+      "services": [{ "binding": "OG", "service": "openwaters-og" }],
       "vars": { "AIS_API": "http://127.0.0.1:0" },
     },
   },

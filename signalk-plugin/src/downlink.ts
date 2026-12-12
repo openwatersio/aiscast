@@ -1,7 +1,7 @@
 import type { Delta, Path, ServerAPI } from "@signalk/server-api";
 import { Parser } from "@signalk/nmea0183-signalk";
 import type { Frame, Link } from "./link.js";
-import { stripTag, xorChecksum } from "./nmea.js";
+import { asVDM, stripTag } from "./nmea.js";
 import { ownPosition } from "./ownship.js";
 
 export type ReceiveMode = "off" | "auto" | "always";
@@ -10,7 +10,6 @@ export interface DownlinkOptions {
   mode: ReceiveMode;
   radiusNm: number;
   source: string; // namespace for network $source values
-  selfSub: () => string | null; // our token's sub: aiscast files our own publishes under it, and they are dropped on the way back
   onReceived?: (sentence: string) => void; // loop guard hook
   onInjected?: (sentence: string) => void; // relay to NMEA 0183 output, for chartplotters and tablets
 }
@@ -24,6 +23,7 @@ export interface DownlinkStats {
 interface SubscribeFrame {
   type: "subscribe";
   snapshot: true;
+  own: false; // aiscast leaves out what this boat's own token published
   bbox?: [number, number, number, number][];
   mmsi?: number[];
   [key: string]: unknown; // Frame compatibility
@@ -158,7 +158,7 @@ export class Downlink {
     if (this.subscribed && !boxChanged && mmsi.join() === this.sentMmsi) return;
     // snapshot: the server replays its cache for the new coverage, so targets appear at connect
     // instead of one by one as they next transmit (a moored class B is minutes between reports).
-    const frame: SubscribeFrame = { type: "subscribe", snapshot: true };
+    const frame: SubscribeFrame = { type: "subscribe", snapshot: true, own: false };
     if (box) frame.bbox = [bbox(box)];
     if (mmsi.length > 0) frame.mmsi = mmsi;
     const encoded = JSON.stringify(frame);
@@ -189,11 +189,9 @@ export class Downlink {
     if (f.type !== "event") return;
     const ev = f as unknown as AisEvent;
     if (!Array.isArray(ev.nmea) || ev.nmea.length === 0) return;
-    // Own-vessel echoes (our publishes, or another station hearing our transmission) skip the loop guard:
-    // marking them seen would swallow our own future uplink of an identical payload (re-synthesized s:self
-    // position, type 24 rebroadcast unchanged every few minutes). Self is never injected, so there is no loop.
-    const self = this.opts.selfSub();
-    if (self && sourceSub(ev.source) === self) return;
+    // Another station hearing our transmission skips the loop guard: marking it seen would hold back our own
+    // uplink of an identical payload for 30 s. Self is never injected, so there is no loop. Our own publishes
+    // never arrive: the subscription asks for own: false.
     if (!ev.mmsi || String(ev.mmsi) === this.selfMmsi) return;
     for (const s of ev.nmea) this.opts.onReceived?.(s);
     const isPosition = POSITION_TYPES.has(ev.msg_type ?? "");
@@ -302,11 +300,6 @@ const LIVE_POSITION_FOR = 120_000;
 const STATIC_EVERY = 6 * 60_000; // a class A's own static interval
 
 // Cache key for a static event: type 5, or type 24 part A/B, which arrive as separate events.
-// sourceSub is the station behind a `source`: what follows the kind before the first colon.
-function sourceSub(source: string | undefined): string {
-  return source ? source.slice(source.indexOf(":") + 1) : "";
-}
-
 function staticKind(ev: AisEvent): string | null {
   if (ev.msg_type === "ShipStaticData") return "5";
   if (ev.msg_type !== "StaticDataReport") return null;
@@ -319,13 +312,6 @@ function isLive(time: string | undefined, now = Date.now()): boolean {
   const t = time ? Date.parse(time) : NaN;
   const age = now - t;
   return age >= 0 && age < LIVE_POSITION_FOR;
-}
-
-function asVDM(sentence: string): string {
-  const vdm = sentence.replace(/^([!$][A-Z]{2})VDO,/, "$1VDM,");
-  if (vdm === sentence) return sentence;
-  const body = vdm.split("*", 1)[0];
-  return `${body}*${xorChecksum(body.slice(1))}`;
 }
 
 const POSITION_TYPES = new Set([

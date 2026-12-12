@@ -611,6 +611,7 @@ describe("volunteerReceiver", () => {
   it("leaves feed stations and plain ids alone", () => {
     expect(volunteerReceiver("barentswatch/terra")).toBeUndefined();
     expect(volunteerReceiver("station:mmsi:368168720")).toBeUndefined();
+    expect(volunteerReceiver("station:mldsa44:N/station:ed25519:x")).toBeUndefined();
   });
 });
 

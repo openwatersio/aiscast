@@ -4,6 +4,7 @@
 node_modules/
 signalk-plugin/dist/
 client/build/
+client/dist/
 client/.react-router/
 client/worker-configuration.d.ts
 spec

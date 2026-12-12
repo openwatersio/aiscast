@@ -32,6 +32,7 @@ const (
 	stationSeriesEvery  = 5 * time.Minute
 	stationWindow       = 7 * 24 // hours of uptime
 	chStationVesselDays = 35
+	stationFlagHours    = 24 // clock hours flagged_24h covers, the current one included
 )
 
 // chStationHours keeps, per station and hour, its usable receptions and how many of them were the copy delivered
@@ -62,12 +63,32 @@ PARTITION BY toYYYYMM(hour)
 ORDER BY (station, hour, mmsi)
 TTL hour + INTERVAL ` + fmt.Sprint(chStationVesselDays) + ` DAY DELETE`
 
+// chStationFlags keeps, per station, hour, and vessel, the receptions the fold kept out of the stream or history:
+// late ones, stamped before a report the vessel had already sent, and jumps, positions no vessel could have reached
+// from its last. disputed counts the jumps that were from another station's position, on that station's row as
+// well as on the row of the station that sent the jump: the fold takes the first position it hears, so a dispute
+// says two stations disagree about a vessel, not which is right. Only flagged receptions have a row. It is rebuilt
+// with station_hours and kept as long as station_vessels.
+var chStationFlags = `CREATE TABLE IF NOT EXISTS {db}.station_flags (
+	hour     DateTime('UTC'),
+	station  LowCardinality(String),
+	mmsi     UInt32,
+	late     UInt32,
+	jumps    UInt32,
+	disputed UInt32,
+	built    DateTime64(3, 'UTC') -- the rebuild that wrote the row; reads take each hour's newest
+) ENGINE = MergeTree
+PARTITION BY toYYYYMM(hour)
+ORDER BY (station, hour, mmsi)
+TTL hour + INTERVAL ` + fmt.Sprint(chStationVesselDays) + ` DAY DELETE`
+
 // chStationDirty marks the hour of every reception inserted, with when; chStationBuilt records, per hour, the
 // newest marker its last rebuild took in. An hour whose newest settled marker is newer is rebuilt. Markers outlive
 // the copies that trickle in for a day or two after their hour, and a server down or failing for up to two weeks;
 // the built record outlives the markers.
 const (
-	chStationDirty   = `CREATE TABLE IF NOT EXISTS {db}.station_dirty (hour DateTime('UTC'), marked DateTime64(3, 'UTC') DEFAULT now64(3)) ENGINE = MergeTree ORDER BY (hour, marked) TTL toDateTime(marked) + INTERVAL 14 DAY DELETE`
+	chStationDirty = `CREATE TABLE IF NOT EXISTS {db}.station_dirty (hour DateTime('UTC'), marked DateTime64(3, 'UTC') DEFAULT now64(3)) ENGINE = MergeTree ORDER BY (hour, marked) TTL toDateTime(marked) + INTERVAL 14 DAY DELETE`
+	// chStationDirtyMV as first created; migration 29 widens it to every reception but a bad clock's.
 	chStationDirtyMV = `CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.station_dirty_mv TO {db}.station_dirty AS SELECT DISTINCT toStartOfHour(toDateTime(ts, 'UTC')) AS hour FROM {db}.receptions WHERE ` + chUsable
 	chStationBuilt   = `CREATE TABLE IF NOT EXISTS {db}.station_built (hour DateTime('UTC'), marker DateTime64(3, 'UTC')) ENGINE = ReplacingMergeTree(marker) ORDER BY hour TTL toDateTime(marker) + INTERVAL 15 DAY DELETE`
 	chSeriesLedger   = `CREATE TABLE IF NOT EXISTS {db}.station_series_backfilled (day Date) ENGINE = ReplacingMergeTree ORDER BY day`
@@ -105,15 +126,17 @@ type stationSeries interface {
 
 // stationCount is one station's figures from the series.
 type stationCount struct {
-	source             string    // its source kind, as the series keeps it
-	last               time.Time // its latest reception, within stationKeep; zero for a station only the totals have
-	first              time.Time // its first hour: within stationKeep from stationCounts, ever from stationTotals
-	receptions, firsts uint64    // ever, from stationTotals
-	totaled            bool      // whether the totals ever have the station, which a station new since their read does not
-	past               int       // hours of the window before the current one with a reception
-	now                bool      // whether the current hour has one
-	uptime             float64   // share of the hours since the later of 7 days ago and its first hour with a reception
-	live, day, unique  int       // vessels within vesselTTL and stationVesselTTL, and of the latter, heard by no other station
+	source             string       // its source kind, as the series keeps it
+	last               time.Time    // its latest reception, within stationKeep; zero for a station only the totals have
+	first              time.Time    // its first hour: within stationKeep from stationCounts, ever from stationTotals
+	receptions, firsts uint64       // ever, from stationTotals
+	totaled            bool         // whether the totals ever have the station, which a station new since their read does not
+	past               int          // hours of the window before the current one with a reception
+	now                bool         // whether the current hour has one
+	uptime             float64      // share of the hours since the later of 7 days ago and its first hour with a reception
+	flags              stationFlags // its flagged receptions in the last stationFlagHours clock hours
+	flagged            bool         // whether flags was read
+	live, day, unique  int          // vessels within vesselTTL and stationVesselTTL, and of the latter, heard by no other station
 }
 
 // withTotals is s with a station's totals ever and its uptime: every hour since the later of the window's start and
@@ -412,7 +435,8 @@ var chValidMMSI = func() string {
 // binHoursFails, when set by a test, fails the binning of the day it names.
 var binHoursFails func(day time.Time) error
 
-// binHours replaces the rows of hours, all within one UTC day, in both tables with what receptions holds for them.
+// binHours replaces the rows of hours, all within one UTC day, in the series' tables with what receptions holds for
+// them.
 func (c *chConn) binHours(ctx context.Context, hours []time.Time, now time.Time) error {
 	slices.SortFunc(hours, func(a, b time.Time) int { return a.Compare(b) })
 	if binHoursFails != nil {
@@ -421,15 +445,16 @@ func (c *chConn) binHours(ctx context.Context, hours []time.Time, now time.Time)
 		}
 	}
 	from, to := hours[0], hours[len(hours)-1].Add(time.Hour)
-	where := "ts >= ? AND ts < ? AND toStartOfHour(toDateTime(ts, 'UTC')) IN ? AND " + chUsable + " AND " + chValidMMSI
+	in := "ts >= ? AND ts < ? AND toStartOfHour(toDateTime(ts, 'UTC')) IN ? AND " + chValidMMSI
 	legacy, err := c.legacy(ctx)
 	if err != nil {
 		return err
 	}
 	if legacy {
-		where += " AND (tx = 0 OR toDate(ts) NOT IN (SELECT day FROM " + c.db + ".receptions_converted))"
+		in += " AND (tx = 0 OR toDate(ts) NOT IN (SELECT day FROM " + c.db + ".receptions_converted))"
 	}
-	// Both tables get the hours' new version, which is recorded once both inserts are whole, and then the older
+	where, flagged := in+" AND "+chUsable, in+" AND NOT clock_bad"
+	// Each table gets the hours' new version, which is recorded once every insert is whole, and then the older
 	// versions go. Reads take each hour's newest recorded version, so they see the old rows or the new, never part
 	// of either or both, and an insert that fails leaves the old in place. An hour whose receptions were all deleted
 	// records a version with no rows, and reads as empty.
@@ -452,12 +477,26 @@ func (c *chConn) binHours(ctx context.Context, hours []time.Time, now time.Time)
 			FROM `+c.db+`.receptions WHERE `+where+` AND NOT stale GROUP BY hour, station, source, mmsi`, built, from, to, hours); err != nil {
 			return fmt.Errorf("station_vessels: %w", err)
 		}
+		// A late report is flagged implausible as well when the fold does not believe it, so a jump is one that is
+		// not late. A late report counts for the station that delivered it first: a later copy says nothing of the
+		// station that sent it, and a feed's late copy of a report already heard is no report of its own. The second
+		// half gives the station that delivered the position a row for each jump from it.
+		if err := c.conn.Exec(bctx, `INSERT INTO `+c.db+`.station_flags (hour, station, mmsi, late, jumps, disputed, built)
+			SELECT toStartOfHour(toDateTime(ts, 'UTC')) AS hour, `+chStationKey+` AS station, mmsi, countIf(stale AND accepted), countIf(implausible AND NOT stale),
+				countIf(implausible AND NOT stale AND against != ''), toDateTime64(?, 3, 'UTC')
+			FROM `+c.db+`.receptions WHERE `+flagged+` AND (stale OR implausible) GROUP BY hour, station, mmsi
+			UNION ALL
+			SELECT toStartOfHour(toDateTime(ts, 'UTC')) AS hour, against AS station, mmsi, 0, 0, count(), toDateTime64(?, 3, 'UTC')
+			FROM `+c.db+`.receptions WHERE `+flagged+` AND implausible AND NOT stale AND against != '' GROUP BY hour, station, mmsi`,
+			built, from, to, hours, built, from, to, hours); err != nil {
+			return fmt.Errorf("station_flags: %w", err)
+		}
 	}
 	if err := c.conn.Exec(ctx, "INSERT INTO "+c.db+".station_versions (hour, built) SELECT arrayJoin(?), toDateTime64(?, 3, 'UTC')", hours, built); err != nil {
 		return fmt.Errorf("station_versions: %w", err)
 	}
 	del := chDeleteSync(bctx)
-	for _, table := range []string{"station_hours", "station_vessels", "station_versions"} {
+	for _, table := range []string{"station_hours", "station_vessels", "station_flags", "station_versions"} {
 		if err := c.conn.Exec(del, "DELETE FROM "+c.db+"."+table+" WHERE hour IN ? AND built < toDateTime64(?, 3, 'UTC')", hours, built); err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}
@@ -465,7 +504,7 @@ func (c *chConn) binHours(ctx context.Context, hours []time.Time, now time.Time)
 	return nil
 }
 
-// chOwnIn leaves out, from station_vessels rows, each vessel a station sent as its own ship within a window starting
+// chOwnIn leaves out, from station_vessels and station_flags rows, each vessel a station sent as its own ship within a window starting
 // at the query's first two arguments: a boat hearing itself is not reception, and every row of it goes.
 const chOwnIn = `(station, mmsi) NOT IN (SELECT station, mmsi FROM {db}.station_own WHERE hour >= toStartOfHour(?) - INTERVAL 1 HOUR AND last_ts > ?)`
 
@@ -505,6 +544,12 @@ func (c *chConn) stationCounts(ctx context.Context, now time.Time) (map[string]s
 		log.Printf("station series: last receptions: %v", err) // each station keeps its last hour
 	}
 	live, day := now.Add(-vesselTTL), now.Add(-stationVesselTTL)
+	fctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	err = c.stationFlags(fctx, cur.Add(-(stationFlagHours-1)*time.Hour), cur, out)
+	cancel()
+	if err != nil {
+		log.Printf("station series: flags: %v", err) // every station goes without its flags, none reads as unflagged
+	}
 	rows, err = c.conn.Query(ctx, strings.ReplaceAll(`SELECT station, countIf(last > ?), count(), countIf(hearers = 1) FROM (
 			SELECT station, last, count() OVER (PARTITION BY mmsi) AS hearers FROM (
 				SELECT station, mmsi, max(last_ts) AS last FROM {db}.station_vessels
@@ -525,6 +570,36 @@ func (c *chConn) stationCounts(ctx context.Context, now time.Time) (map[string]s
 		out[id] = s
 	}
 	return out, rows.Err()
+}
+
+// stationFlags gives each station in out its flagged receptions in the clock hours from one through another, its own
+// ship's left out as its vessel counts leave them. The end leaves out the next hour's reports, stamped a little
+// ahead of their arrival. It changes out only once the whole read is in, so a read that fails leaves
+// every station without flags, and none with part of them.
+func (c *chConn) stationFlags(ctx context.Context, from, through time.Time, out map[string]stationCount) error {
+	rows, err := c.conn.Query(ctx, strings.ReplaceAll(`SELECT station, sum(late), sum(jumps), uniqExactIf(mmsi, jumps > 0), uniqExactIf(mmsi, disputed > 0)
+		FROM {db}.station_flags WHERE hour >= ? AND hour <= ? AND `+chNewestFrom+` AND `+chOwnIn+` GROUP BY station`, "{db}", c.db), from, through, from, from, from)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	flags := map[string]stationFlags{}
+	for rows.Next() {
+		var id string
+		var f stationFlags
+		if err := rows.Scan(&id, &f.Late, &f.Jumps, &f.JumpVessels, &f.DisputedVessels); err != nil {
+			return err
+		}
+		flags[id] = f
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, s := range out {
+		s.flags, s.flagged = flags[id], true
+		out[id] = s
+	}
+	return nil
 }
 
 // stationHours counts every usable reception, as uptime does, so an hour with any is never 0.

@@ -41,8 +41,9 @@ fi
 if ! command -v clickhouse-server >/dev/null; then
 	apt-get install -yq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold clickhouse-client clickhouse-server
 fi
+# Validate both narrowly scoped ops rules before either can replace its installed copy.
 command -v visudo >/dev/null || apt-get install -yq sudo
-# Validate the narrowly scoped ops rule before it can replace the installed copy.
+visudo -cf rootfs/etc/sudoers.d/aiscast-clickhouse-read >/dev/null
 visudo -cf aiscast-ops.sudoers >/dev/null
 
 id aiscast >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin aiscast
@@ -57,6 +58,9 @@ if [ -f "$drop" ]; then
 	cp "$drop" "$drop.bak"
 fi
 cp -R rootfs/. /
+chown root:root /etc/sudoers.d/aiscast-clickhouse-read /usr/local/sbin/aiscast-clickhouse-read
+chmod 0440 /etc/sudoers.d/aiscast-clickhouse-read
+chmod 0755 /usr/local/sbin/aiscast-clickhouse-read
 if ! sshd -t; then
 	if [ -f "$drop.bak" ]; then
 		mv "$drop.bak" "$drop"
@@ -120,16 +124,18 @@ systemctl enable aiscast caddy clickhouse-server fail2ban
 # ClickHouse restarts only when its own files differ from the ones it last restarted with, recorded in a
 # stamp, so a deploy does not interrupt it for nothing and one that stopped partway is caught up by the next.
 # aiscast runs without ClickHouse, answering tracks with 503, so a ClickHouse that will not start warns and
-# never fails the deploy;
-# --no-block keeps a slow start from holding it up.
+# never fails the deploy. A changed config uses a synchronous restart: write the stamp only after systemd has
+# confirmed that ClickHouse started, so a rejected config is retried by the next deploy.
 ch_sum=$(cat /etc/clickhouse-server/config.d/aiscast.xml /etc/systemd/system/clickhouse-server.service.d/10-aiscast.conf \
-	/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/config.d/r2.xml /etc/clickhouse-server/r2.env 2>/dev/null | md5sum)
+	/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/users.d/loader.xml \
+	/etc/clickhouse-server/users.d/ops-readonly.xml /etc/clickhouse-server/config.d/r2.xml \
+	/etc/clickhouse-server/r2.env 2>/dev/null | md5sum)
 ch_stamp=/var/lib/aiscast/clickhouse-config.md5
 if [ "$ch_sum" != "$(cat "$ch_stamp" 2>/dev/null)" ]; then
-	if systemctl --no-block restart clickhouse-server; then
+	if systemctl restart clickhouse-server && systemctl is-active --quiet clickhouse-server; then
 		echo "$ch_sum" >"$ch_stamp"
 	else
-		echo 'clickhouse-server did not restart' >&2
+		echo 'clickhouse-server did not restart; config will be retried on the next deploy' >&2
 	fi
 else
 	systemctl --no-block start clickhouse-server || echo 'clickhouse-server did not start' >&2

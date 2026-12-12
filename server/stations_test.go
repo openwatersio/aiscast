@@ -30,6 +30,8 @@ func TestTagSplitsFeedStationsOnly(t *testing.T) {
 	p := testPipeline(t)
 	now := time.Now()
 	p.Ingest(Reception{Source: "station:mmsi:368168720", Station: "station:mmsi:368168720", RecvTime: now, Body: `\s:n2k*7E\!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23`})
+	// Only a peer-role publish (Stations) files an s: that is a station id as a station of its own.
+	p.Ingest(Reception{Source: "station:mmsi:368168720", Station: "station:mmsi:368168720", RecvTime: now, Body: tagLine("station:ed25519:x", now, "!AIVDM,1,1,,B,14eGkT002lo<6sfL22EC<2Qn080A,0*11")})
 	p.Ingest(Reception{Source: "udp:abc", Station: "udp:abc", RecvTime: now, Body: `\s:n2k*7E\!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0*6E`})
 	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now, Body: `\s:2573010*7B\!BSVDM,1,1,,B,13noH:00000H@P@RSPEakGK@0D33,0*43`})
 	var ids []string
@@ -215,5 +217,80 @@ func TestUnknownStationWaitsForTheSeries(t *testing.T) {
 	p.refreshRollups(&fakeSeries{counts: map[string]stationCount{}}, time.Now())
 	if code := get(); code != http.StatusNotFound {
 		t.Errorf("once the series answers without it: %d, want 404", code)
+	}
+}
+
+// A sentence carrying a payload a feed's rebuilt report already delivered is a copy of that report, most often the
+// report itself, returned by a client of the stream. It earns the station nothing and reaches no subscriber again,
+// whether the feed stamped the report as it arrived or a minute before, as AISHub does, and whether the report was
+// built here or came built from a hub, with a channel. What the station hears itself still counts, and so does the
+// same payload once the window has passed.
+func TestAnEchoOfARebuiltReportEarnsNothing(t *testing.T) {
+	const station = "station:ed25519:echo"
+	sentence := func(p *Pipeline, mmsi uint32) string {
+		return p.encoder.EncodeSentence(aisnmeaPacket('A', p.codec.EncodePacket(posReport(mmsi, 59.9, 10.7))))[0]
+	}
+	for _, c := range []struct {
+		name          string
+		stampedBefore time.Duration // how long before it arrived the feed stamped the report
+		fromHub       bool
+		after         time.Duration // how long after it arrived the station sent it back
+		echo          bool
+	}{
+		{"at once", 0, false, time.Second, true},
+		{"after a batch", 0, false, 30 * time.Second, true},
+		{"of a report stamped a minute before", 65 * time.Second, false, 50 * time.Second, true},
+		{"of a hub's report", 0, true, 30 * time.Second, true},
+		{"of a hub's report at once", 0, true, time.Second, true},
+		{"past the window", 0, false, echoWindow, false},
+	} {
+		p := testPipeline(t)
+		sub := p.subscribe()
+		t0 := time.Now().Add(-10 * time.Minute)
+		if c.fromHub {
+			p.Ingest(Reception{Source: "aishub:hub", Station: "aishub:hub", RecvTime: t0, Synthesized: true, Body: sentence(p, 257000001)})
+		} else {
+			p.ingestPacket("aishub", "aishub", t0.Add(-c.stampedBefore), t0, posReport(257000001, 59.9, 10.7))
+		}
+		ev := <-sub.ch
+		p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(c.after), Body: ev.Sentences[0]})
+		echoes, events := int64(1), int64(0)
+		if !c.echo {
+			echoes, events = 0, 1
+		}
+		if n := p.stations.events24h([]string{station}, time.Now()); n != events || int64(len(sub.ch)) != events || p.stats.echoes.Load() != echoes {
+			t.Errorf("%s: the sentence earned %d events, %d reached the stream, %d echoes; want %d events and %d echoes",
+				c.name, n, len(sub.ch), p.stats.echoes.Load(), events, echoes)
+		}
+		p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(c.after), Body: sentence(p, 257000002)})
+		if n := p.stations.events24h([]string{station}, time.Now()); n != events+1 || p.stats.echoes.Load() != echoes {
+			t.Errorf("%s: the station's own reception left it %d events and %d echoes", c.name, n, p.stats.echoes.Load())
+		}
+	}
+}
+
+// A station's sentence that arrives before a feed's rebuilt copy of the same report is the first copy, not an echo.
+func TestAReceptionBeforeTheRebuiltReportIsNoEcho(t *testing.T) {
+	const station = "station:ed25519:first"
+	p := testPipeline(t)
+	t0 := time.Now().Add(-10 * time.Minute)
+	body := p.encoder.EncodeSentence(aisnmeaPacket('A', p.codec.EncodePacket(posReport(257000001, 59.9, 10.7))))[0]
+	p.Ingest(Reception{Source: station, Station: station, RecvTime: t0, Body: body})
+	p.ingestPacket("aishub", "aishub", t0, t0.Add(20*time.Second), posReport(257000001, 59.9, 10.7))
+	p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(-time.Second), Body: p.encoder.EncodeSentence(aisnmeaPacket('B', p.codec.EncodePacket(posReport(257000001, 59.9, 10.7))))[0]})
+	if n := p.stations.events24h([]string{station}, time.Now()); n != 2 || p.stats.echoes.Load() != 0 {
+		t.Errorf("the station earned %d events with %d echoes, want both its sentences' and none", n, p.stats.echoes.Load())
+	}
+}
+
+// A station has its flags only when the series' read of them succeeded: a failed read leaves the field out, where
+// zeros would say the station had none.
+func TestStationFlagsAreAbsentUntilRead(t *testing.T) {
+	if r := withSeries(stationRow{}, stationCount{totaled: true}); r.Flagged != nil {
+		t.Errorf("a station whose flags were not read has %+v", *r.Flagged)
+	}
+	r := withSeries(stationRow{}, stationCount{flagged: true, flags: stationFlags{Jumps: 2, JumpVessels: 1}})
+	if r.Flagged == nil || *r.Flagged != (stationFlags{Jumps: 2, JumpVessels: 1}) {
+		t.Errorf("a station whose flags were read has %+v", r.Flagged)
 	}
 }

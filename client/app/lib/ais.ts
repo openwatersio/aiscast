@@ -841,8 +841,12 @@ export function uptimePercent(u: number | null | undefined): number | undefined 
  * `barentswatch/terra`, is a station of its own.
  */
 export function volunteerReceiver(id: string): string | undefined {
-  const [base, path] = id.split("/", 2);
-  return path != null && isVolunteer(base) ? base : undefined;
+  const i = id.indexOf("/");
+  if (i < 0) return undefined;
+  const base = id.slice(0, i);
+  const path = id.slice(i + 1);
+  // A federated node's receiver, station:<node>/station:<receiver>, is a station of its own, not a path.
+  return isVolunteer(base) && !isVolunteer(path) ? base : undefined;
 }
 
 /**

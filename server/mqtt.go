@@ -162,22 +162,22 @@ func (f *mqttFields) string() string { return string(f.bytes()) }
 // mqttConnect validates a CONNECT body: protocol, then the token in the password (or the username, for a
 // client that puts it there as AIS-catcher's USERPWD may). A CONNECT without credentials falls back to
 // the request's own token (`?key=` or a header), already verified as reqClaims or refused as reqErr. The
-// client id is ignored: the token names the station. A malformed packet is an error, answered by closing
-// without a CONNACK as the spec requires.
-func (p *Pipeline) mqttConnect(body []byte, ip string, reqClaims *Claims, reqErr error) (cl *Claims, code byte, keepAlive time.Duration, err error) {
+// client id is returned and plays no part in who the station is: the token names it. A malformed packet
+// is an error, answered by closing without a CONNACK as the spec requires.
+func (p *Pipeline) mqttConnect(body []byte, ip string, reqClaims *Claims, reqErr error) (cl *Claims, clientID string, code byte, keepAlive time.Duration, err error) {
 	f := mqttFields{b: body}
 	name, level, flags := f.string(), f.byte(), f.byte()
 	keepAlive = time.Duration(f.uint16()) * time.Second
 	if f.err != nil {
-		return nil, 0, 0, f.err
+		return nil, "", 0, 0, f.err
 	}
 	if !(name == "MQTT" && level == 4) && !(name == "MQIsdp" && level == 3) {
-		return nil, mqttBadProtocol, 0, nil
+		return nil, "", mqttBadProtocol, 0, nil
 	}
 	if flags&0x01 != 0 {
-		return nil, 0, 0, errors.New("mqtt: reserved connect flag set")
+		return nil, "", 0, 0, errors.New("mqtt: reserved connect flag set")
 	}
-	f.string()           // client id
+	clientID = f.string()
 	if flags&0x04 != 0 { // will topic and message: accepted and ignored, there is nothing to deliver them to
 		f.string()
 		f.bytes()
@@ -190,7 +190,7 @@ func (p *Pipeline) mqttConnect(body []byte, ip string, reqClaims *Claims, reqErr
 		pass = string(f.bytes())
 	}
 	if f.err != nil {
-		return nil, 0, 0, f.err
+		return nil, "", 0, 0, f.err
 	}
 	tok := pass
 	if !strings.HasPrefix(tok, tokenPrefix) && strings.HasPrefix(user, tokenPrefix) {
@@ -207,12 +207,12 @@ func (p *Pipeline) mqttConnect(body []byte, ip string, reqClaims *Claims, reqErr
 		cl = reqClaims
 	}
 	if errors.As(err, new(forbiddenError)) {
-		return nil, mqttNotAuthorized, 0, nil
+		return nil, "", mqttNotAuthorized, 0, nil
 	}
 	if err != nil {
-		return nil, mqttBadCredentials, 0, nil
+		return nil, "", mqttBadCredentials, 0, nil
 	}
-	return cl, mqttAccepted, keepAlive, nil
+	return cl, clientID, mqttAccepted, keepAlive, nil
 }
 
 // serveMQTT runs the MQTT session on an accepted /v1/stream socket whose subprotocol is mqtt. The caller has
@@ -236,7 +236,7 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 	if err != nil || pk.typ != mqttConnect {
 		return
 	}
-	cl, code, keepAlive, err := p.mqttConnect(pk.body, ip, reqClaims, reqErr)
+	cl, connectID, code, keepAlive, err := p.mqttConnect(pk.body, ip, reqClaims, reqErr)
 	if err != nil {
 		return
 	}
@@ -275,6 +275,10 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 	// up to 65,536 packets per session. Sessions are clean, so nothing survives a reconnect on either side;
 	// a retransmit across one is a repeat like any other, and the pipeline's dedupe window catches it.
 	inflight := map[uint16]struct{}{}
+	client := clientProduct(r.Header.Get("User-Agent"))
+	if client == "" { // AIS-catcher sends no User-Agent; a feeder can name itself in the client id it sets
+		client = clientIDProduct(connectID)
+	}
 	for {
 		readDeadline()
 		pk, err := readMQTTPacket(br)
@@ -298,6 +302,7 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 				inflight[id] = struct{}{}
 			}
 			now := time.Now()
+			fed := false
 			for _, line := range bytes.Split(f.b, []byte{'\n'}) {
 				if qos == 2 && redelivered {
 					break
@@ -310,6 +315,10 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 					break
 				}
 				p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: string(line), Published: true})
+				fed = true
+			}
+			if fed { // every publish, so a station another client fed meanwhile shows this one again
+				p.names.noteFeed(src, "mqtt", client)
 			}
 			var ack []byte
 			switch qos {

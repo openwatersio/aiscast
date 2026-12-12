@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"runtime"
@@ -190,14 +191,17 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	counter("aiscast_events_total", "decoded, deduplicated AIS messages", p.stats.events.Load())
 	counter("aiscast_duplicates_total", "messages dropped as duplicates", p.stats.dup.Load())
+	counter("aiscast_echoes_total", "of those, received sentences carrying a payload a feed's rebuilt report delivered up to two minutes before", p.stats.echoes.Load())
 	counter("aiscast_parse_errors_total", "unparseable input lines", p.stats.parseErr.Load())
 	counter("aiscast_replayed_total", "buffered sentences archived without live emit (TAG time older than 60 s)", p.stats.replayed.Load())
 	counter("aiscast_decode_failures_total", "sentences that did not decode to an AIS message, and base station reports dropped as corrupt", p.stats.decodeFail.Load())
 	counter("aiscast_client_drops_total", "events dropped because a client queue was full", p.stats.clientDrops.Load())
 	counter("aiscast_ping_timeouts_total", "stream connections closed because the client stopped answering pings", p.stats.pingTimeouts.Load())
 	counter("aiscast_ratelimited_total", "requests rejected by rate limits", p.stats.rateLimited.Load())
-	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted, by whether the request was signed with the key; unsigned mints are refused once these stop")
-	fmt.Fprintf(w, "aiscast_keys_minted_total{signed=\"true\"} %d\naiscast_keys_minted_total{signed=\"false\"} %d\n", p.stats.keysSigned.Load(), p.stats.keysUnsigned.Load())
+	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted")
+	fmt.Fprintf(w, "aiscast_keys_minted_total %d\n", p.stats.keysMinted.Load())
+	metricHead(w, "aiscast_keys_unsigned_refused_total", "counter", "personal token requests refused for not being signed with the key: clients that need updating")
+	fmt.Fprintf(w, "aiscast_keys_unsigned_refused_total %d\n", p.stats.keysRefusedUnsigned.Load())
 	counter("aiscast_thinned_total", "events withheld from connections over their per-second rate", p.stats.thinned.Load())
 	counter("aiscast_implausible_total", "positions dropped for implying an impossible speed", p.stats.implausible.Load())
 	counter("aiscast_stale_total", "events withheld from the stream for being older than the vessel's newest", p.stats.stale.Load())
@@ -460,6 +464,8 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	p.writeStationMetrics(w, time.Now())
+
 	metricHead(w, "aiscast_unmapped_fields_total", "counter", "source fields outside the capture set and the waiver ledger")
 	unmappedFld.Range(func(k, v any) bool {
 		site, field, _ := strings.Cut(k.(string), "\t")
@@ -504,6 +510,42 @@ func (p *Pipeline) writeRequestMetrics(w io.Writer) {
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_bucket{route=%q,le=\"+Inf\"} %d\n", route, cum)
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_sum{route=%q} %g\n", route, h.sum)
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_count{route=%q} %d\n", route, cum)
+	}
+}
+
+// stationClientSeries bounds the labels of aiscast_stations_by_client and aiscast_stations_by_mint: each is
+// a request's User-Agent product, or "web", so the busiest keep their own series and the rest share
+// "(other)", a value no request can produce: clientProduct refuses the brackets.
+const stationClientSeries = 30
+
+// writeStationMetrics writes the volunteer station counts /v1/stats serves as by_via, by_client, and by_mint.
+func (p *Pipeline) writeStationMetrics(w io.Writer, now time.Time) {
+	byVia, byClient, byMint := feedCounts(p.stationRows(now))
+	metricHead(w, "aiscast_stations_by_via", "gauge", "volunteer stations heard in 30 days by how each last fed, as in /v1/stats")
+	for _, via := range slices.Sorted(maps.Keys(byVia)) {
+		fmt.Fprintf(w, "aiscast_stations_by_via{via=%q} %d\n", via, byVia[via])
+	}
+	metricHead(w, "aiscast_stations_by_client", "gauge", "volunteer stations heard in 30 days by the software each last fed with, as in /v1/stats")
+	writeBusiest(w, "aiscast_stations_by_client", "client", byClient)
+	metricHead(w, "aiscast_stations_by_mint", "gauge", "volunteer stations heard in 30 days by what asked for each one's token, as in /v1/stats")
+	writeBusiest(w, "aiscast_stations_by_mint", "by", byMint)
+}
+
+// writeBusiest writes a gauge's stationClientSeries largest counts, ties by name, and the rest as one "(other)"
+// series, a label value no client can send.
+func writeBusiest(w io.Writer, name, label string, counts map[string]int) {
+	keys := slices.Sorted(maps.Keys(counts))
+	sort.SliceStable(keys, func(i, j int) bool { return counts[keys[i]] > counts[keys[j]] })
+	other := 0
+	for len(keys) > stationClientSeries {
+		other += counts[keys[len(keys)-1]]
+		keys = keys[:len(keys)-1]
+	}
+	for _, k := range keys {
+		fmt.Fprintf(w, "%s{%s=%q} %d\n", name, label, k, counts[k])
+	}
+	if other > 0 {
+		fmt.Fprintf(w, "%s{%s=\"(other)\"} %d\n", name, label, other)
 	}
 }
 

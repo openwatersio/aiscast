@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -32,7 +31,10 @@ type stationMeta struct {
 	StaffName  string // set by staff until cleared or the operator next sets a name
 	VesselName string // the boat's name, sent by the Signal K plugin at mint
 	SignedTS   int64  // ts of the last accepted signed mint: a signed request is never accepted twice
-	SignedAt   int64  // first signed mint, unix seconds: unsigned mints for the key are refused from then on
+	SignedAt   int64  // first signed mint, unix seconds
+	Via        string // transport of the last accepted ingest request: mqtt, http, or ws
+	Client     string // the software that request named, as clientProduct keeps it
+	MintedBy   string // what asked for the station's last token, as mintedBy names it; served only as counts
 
 	ownName string // Own's name from the vessel record, refreshed each pass rather than stored
 }
@@ -68,7 +70,7 @@ func (n *stationNames) meta(id string) *stationMeta {
 
 // attach loads the stations table and writes later changes there.
 func (n *stationNames) attach(s *store) error {
-	rows, err := s.db.Query(`SELECT id, near, own, name, staff_name, vessel_name, signed_ts, signed_at FROM stations`)
+	rows, err := s.db.Query(`SELECT id, near, own, name, staff_name, vessel_name, signed_ts, signed_at, via, client, minted_by FROM stations`)
 	if err != nil {
 		return err
 	}
@@ -78,7 +80,7 @@ func (n *stationNames) attach(s *store) error {
 	for rows.Next() {
 		var id string
 		m := &stationMeta{}
-		if err := rows.Scan(&id, &m.Near, &m.Own, &m.Name, &m.StaffName, &m.VesselName, &m.SignedTS, &m.SignedAt); err != nil {
+		if err := rows.Scan(&id, &m.Near, &m.Own, &m.Name, &m.StaffName, &m.VesselName, &m.SignedTS, &m.SignedAt, &m.Via, &m.Client, &m.MintedBy); err != nil {
 			return err
 		}
 		n.m[id] = m
@@ -123,11 +125,12 @@ func (n *stationNames) write(ids []string) error {
 	n.mu.Unlock()
 	var errs []error
 	for _, r := range rows {
-		_, err := db.Exec(`INSERT INTO stations (id, near, own, name, staff_name, vessel_name, signed_ts, signed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		_, err := db.Exec(`INSERT INTO stations (id, near, own, name, staff_name, vessel_name, signed_ts, signed_at, via, client, minted_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET near=excluded.near, own=excluded.own, name=excluded.name, vessel_name=excluded.vessel_name,
 			staff_name=excluded.staff_name, staff_write_marker=1-stations.staff_write_marker,
-			signed_ts=excluded.signed_ts, signed_at=excluded.signed_at`,
-			r.id, r.m.Near, r.m.Own, r.m.Name, r.m.StaffName, r.m.VesselName, r.m.SignedTS, r.m.SignedAt)
+			signed_ts=excluded.signed_ts, signed_at=excluded.signed_at,
+			via=excluded.via, client=excluded.client, minted_by=excluded.minted_by`,
+			r.id, r.m.Near, r.m.Own, r.m.Name, r.m.StaffName, r.m.VesselName, r.m.SignedTS, r.m.SignedAt, r.m.Via, r.m.Client, r.m.MintedBy)
 		if err != nil {
 			errs = append(errs, err)
 			n.mu.Lock()
@@ -143,6 +146,21 @@ func (n *stationNames) decorate(r *stationRow) {
 	id := r.Station
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	switch sourceKind(r.Source) {
+	case "udp", "mmsi": // mmsi: is a UDP station its own !AIVDO re-keyed
+		r.Via = "udp"
+		if m := n.m[r.Source]; m != nil && !n.locked[r.Source] && !n.locked[id] {
+			r.mint = m.MintedBy // a UDP station a token claimed with bind_ip
+		}
+	case "station":
+		// By the source, the token's own station, so a node's stations show how the node feeds.
+		if m := n.m[r.Source]; m != nil {
+			r.Via = m.Via
+			if !n.locked[r.Source] && !n.locked[id] { // the client's own words, as a name is
+				r.Client, r.mint = m.Client, m.MintedBy
+			}
+		}
+	}
 	m := n.m[id]
 	if m == nil {
 		return
@@ -166,6 +184,94 @@ func (m *stationMeta) displayName() (string, string) {
 		return m.ownName, "vessel"
 	}
 	return "", ""
+}
+
+// clientMax bounds a stored User-Agent product. AIS-catcher/0.61 and signalk-aiscast/1.4.0 are well inside it,
+// and a node's aiscast/<revision>-modified fits.
+const clientMax = 64
+
+// clientProduct is the leading product of a User-Agent, its name and version such as AIS-catcher/0.61, and ""
+// for one that is absent, too long, or holds anything but the characters a product is written in. The rest of
+// the header, which describes the machine, is never kept.
+func clientProduct(ua string) string {
+	f := strings.Fields(ua) // a tab separates a product from what follows as a space does
+	if len(f) == 0 || len(f[0]) > clientMax {
+		return ""
+	}
+	p := f[0]
+	for _, r := range p {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-._+/", r)) {
+			return ""
+		}
+	}
+	return p
+}
+
+// knownFeeders are the products a receiver description or an MQTT client id may name. Both are text an operator
+// can type, and a shape alone would publish a vessel's number or a person's callsign written as name/123, so a
+// name outside this list names nothing. A User-Agent is not held to it: software writes that.
+var knownFeeders = map[string]bool{"AIS-catcher": true, "docker-shipfeeder": true}
+
+// feederProduct is name/version as a client, or "" unless name is a known feeder and version starts with a digit
+// and holds no slash.
+func feederProduct(name, version string) string {
+	if !knownFeeders[name] || version == "" || version[0] < '0' || version[0] > '9' || strings.Contains(version, "/") {
+		return ""
+	}
+	return clientProduct(name + "/" + version)
+}
+
+// receiverProduct is the client an AIS-catcher envelope's receiver description names, in the form a User-Agent
+// product takes: "AIS-catcher v0.71" is AIS-catcher/0.71.
+func receiverProduct(description string) string {
+	f := strings.Fields(description)
+	if len(f) < 2 {
+		return ""
+	}
+	return feederProduct(f[0], strings.TrimPrefix(f[1], "v"))
+}
+
+// clientIDProduct is the client an MQTT client id names when a feeder set it to its product and version, as
+// docker-shipfeeder/2026.10. Most client ids are random or name a host, and name nothing.
+func clientIDProduct(id string) string {
+	name, version, ok := strings.Cut(id, "/")
+	if !ok || feederProduct(name, version) != id {
+		return ""
+	}
+	return id
+}
+
+// mintedBy names what asked for a token: "web" for a browser page, which sends an Origin and whose User-Agent
+// names only the browser, else the request's User-Agent product. /v1/stats publishes the value, and a page's
+// host can name one station's operator, so no host is kept.
+func mintedBy(r *http.Request) string {
+	if r.Header.Get("Origin") != "" {
+		return "web"
+	}
+	return clientProduct(r.Header.Get("User-Agent"))
+}
+
+// noteFeed records how a token's station last fed and with what. It is called for each accepted ingest request,
+// so it writes nothing itself: a change waits for the next flush.
+func (n *stationNames) noteFeed(id, via, client string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if m := n.m[id]; m != nil && m.Via == via && m.Client == client {
+		return
+	}
+	m := n.meta(id)
+	m.Via, m.Client = via, client
+	n.dirty[id] = true
+}
+
+// noteMint records what asked for the tokens of the given stations. The caller saves them.
+func (n *stationNames) noteMint(ids []string, by string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, id := range ids {
+		n.meta(id).MintedBy = by
+		n.dirty[id] = true
+	}
 }
 
 // decideOwn picks a station's own vessel from the MMSIs it sent as !AIVDO and when it last sent each. Only
@@ -344,40 +450,18 @@ func reservedName(lower string) bool {
 	return false
 }
 
-// mintSignature is what a signed mint signs: plain lines, so no JSON canonicalization is needed.
-func mintSignature(pubkey string, ts int64, bindIP bool, name, vesselName string) []byte {
-	b := "0"
-	if bindIP {
-		b = "1"
+// checkMint decides whether a signed mint for the station id may go ahead: the signature must verify, and its ts
+// must be within mintSkew and later than the last one accepted for the key, so a request is never accepted twice.
+func (n *stationNames) checkMint(id string, k mintKey, req mintRequest, now time.Time) error {
+	if d := now.Sub(time.Unix(req.TS, 0)); d > mintSkew || d < -mintSkew { // before the signature: it costs nothing
+		return errors.New("ts must be within 5 minutes of the server clock")
 	}
-	return []byte(strings.Join([]string{"aiscast-key", pubkey, strconv.FormatInt(ts, 10), b, name, vesselName}, "\n"))
-}
-
-// checkMint decides whether a mint for pubkey may go ahead. A signed request must verify, carry a ts within
-// mintSkew, and be newer than the last one accepted for the key; it then locks the key to signed mints. An
-// unsigned request is refused when it names the station or when the key has signed before.
-func (n *stationNames) checkMint(req mintRequest, now time.Time) error {
-	id := "station:ed25519:" + req.Pubkey
+	if !k.verify(mintSignature(req), req.Sig) {
+		return errors.New("signature does not verify")
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	m := n.m[id]
-	if req.Sig == "" {
-		if req.Name != nil || req.VesselName != nil {
-			return errors.New("a name needs a signed request")
-		}
-		if m != nil && m.SignedAt != 0 {
-			return errors.New("this key signs its requests: update the client so it signs this one too")
-		}
-		return nil
-	}
-	pk, _ := base64.RawURLEncoding.DecodeString(req.Pubkey) // mintPersonal has already checked it
-	sig, err := base64.RawURLEncoding.DecodeString(req.Sig)
-	if err != nil || len(pk) != ed25519.PublicKeySize || !ed25519.Verify(pk, mintSignature(req.Pubkey, req.TS, req.BindIP, deref(req.Name), deref(req.VesselName)), sig) {
-		return errors.New("signature does not verify")
-	}
-	if d := now.Sub(time.Unix(req.TS, 0)); d > mintSkew || d < -mintSkew {
-		return errors.New("ts must be within 5 minutes of the server clock")
-	}
 	if m != nil && req.TS <= m.SignedTS {
 		return errors.New("ts must be later than the last signed request")
 	}
@@ -408,7 +492,8 @@ func (n *stationNames) nameTaken(name string, mine map[string]bool) bool {
 
 // applyNames stores a signed mint's names on its stations: the token's own, and the UDP station of the
 // requester's address when it binds it. A name that breaks a rule is skipped and the reason returned; the
-// mint still goes ahead, because a refused name must never stop a station sharing data.
+// mint still goes ahead, because a refused name must never stop a station sharing data. A line break is the
+// exception: checkMintFields refuses it before here, since the signed lines could not tell it from the next field.
 func (n *stationNames) applyNames(ids []string, req mintRequest, now time.Time) string {
 	if req.Name == nil && req.VesselName == nil {
 		return ""
@@ -469,7 +554,7 @@ func (n *stationNames) applyNames(ids []string, req mintRequest, now time.Time) 
 // stationsSchema is the stations table in the vessel record.
 const stationsSchema = `
 CREATE TABLE IF NOT EXISTS stations (
-	id          TEXT    PRIMARY KEY,           -- base station id: station:ed25519:<key>, udp:<hash>, mmsi:<n>
+	id          TEXT    PRIMARY KEY,           -- base station id: station:ed25519:<key>, station:mldsa44:<key hash>, udp:<hash>, mmsi:<n>
 	near        TEXT    NOT NULL DEFAULT '',   -- coverage label
 	own         INTEGER NOT NULL DEFAULT 0,    -- own vessel's MMSI, from its !AIVDO
 	name        TEXT    NOT NULL DEFAULT '',   -- chosen by the operator
@@ -477,5 +562,8 @@ CREATE TABLE IF NOT EXISTS stations (
 	staff_write_marker INTEGER NOT NULL DEFAULT 0, -- flips on writes that know about staff_name
 	vessel_name TEXT    NOT NULL DEFAULT '',   -- sent by the Signal K plugin
 	signed_ts   INTEGER NOT NULL DEFAULT 0,    -- ts of the last accepted signed mint
-	signed_at   INTEGER NOT NULL DEFAULT 0     -- first signed mint, unix seconds; unsigned mints refused after
+	signed_at   INTEGER NOT NULL DEFAULT 0,    -- first signed mint, unix seconds; unsigned mints refused after
+	via         TEXT    NOT NULL DEFAULT '',   -- transport of the last accepted ingest request
+	client      TEXT    NOT NULL DEFAULT '',   -- the software that request named
+	minted_by   TEXT    NOT NULL DEFAULT ''    -- what asked for the last token
 );`

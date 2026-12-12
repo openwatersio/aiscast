@@ -1,7 +1,5 @@
-# Signal K's shared plugin CI: installs, builds and tests signalk-plugin/ on Linux, macOS and Windows. The
-# Signal K plugin registry looks for this run on the commit each release is published from and scores the
-# plugin by it, so release tags trigger it whatever they touch. The root manifest and lockfile decide what the
-# plugin installs, since it is an npm workspace.
+# The Signal K plugin registry scores the plugin using the CI run on the commit each release is published from.
+# Release tags trigger this workflow regardless of which files change. The plugin is an npm workspace, so the root manifest and lockfile govern installation.
 name: signalk-plugin-ci
 
 on:
@@ -18,6 +16,6 @@ permissions:
 
 jobs:
   plugin-ci:
-    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@db5c8403bacb624a098612d7d35a15a92e5c150b # master
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@40e02eadf761d77fa20ae4df453c20ed80e6941e # master
     with:
       working-directory: signalk-plugin

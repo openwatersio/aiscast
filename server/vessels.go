@@ -258,6 +258,9 @@ func (p *Pipeline) updateVessel(ev *Event) {
 		if dt := ev.Time.Sub(v.PosAt).Seconds(); dt >= 1 { // dt first: nm() is trig, and tied stamps are common
 			if d := nm(v.Lat, v.Lon, u.Lat, u.Lon); d > implausibleJumpNM && d/(dt/3600) > implausibleKnots {
 				ev.Implausible = true
+				if v.lastPos != nil {
+					ev.against = disputed(v.lastPos.Station, ev.Station)
+				}
 				p.noteFolded(ev, v, u, false, hadPrev, prevLat, prevLon)
 				p.vmu.Unlock()
 				return
@@ -377,7 +380,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 	// positions_1m never holds.
 	pt.still = v.moved.still(pt, seed, !stale && !ev.Implausible && !pt.clockBad)
 	pt.uncorroborated = ev.LowTrust && !ev.Corroborated
-	pt.implausible = ev.Implausible
+	pt.implausible, pt.against = ev.Implausible, disputed(ev.against, ev.Station)
 	pt.stale = stale
 	switch {
 	case ev.Implausible, !stale:
@@ -390,7 +393,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 			}
 			p.ch.rebuiltLate.Add(1)
 		}
-		pt.implausible = volunteer(ev.Source) || v.jumps(pt)
+		pt.implausible = selfReported(ev.Source) || v.jumps(pt)
 		ev.unserved = pt.implausible // its dedupe copies inherit it; the stream's own flags stay as they were
 	}
 	// A transmission of its own takes a byte free in its millisecond and joins the recent ones its copies find it
