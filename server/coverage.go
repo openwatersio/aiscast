@@ -34,7 +34,7 @@ var waivers = map[string][]string{
 		"msgs.*",
 		// envelope-level receiver details, likewise kept only in raw; receiver.description also names
 		// the station's client
-		"encodetime", "stationid", "station_lat", "station_lon", "receiver.*", "device",
+		"encodetime", "stationid", "station_lat", "station_lon", "receiver", "device",
 	},
 }
 

@@ -207,19 +207,38 @@ func clientProduct(ua string) string {
 	return p
 }
 
+// knownFeeders are the products a receiver description or an MQTT client id may name. Both are text an operator
+// can type, and a shape alone would publish a vessel's number or a person's callsign written as name/123, so a
+// name outside this list names nothing. A User-Agent is not held to it: software writes that.
+var knownFeeders = map[string]bool{"AIS-catcher": true, "docker-shipfeeder": true}
+
+// feederProduct is name/version as a client, or "" unless name is a known feeder and version starts with a digit
+// and holds no slash.
+func feederProduct(name, version string) string {
+	if !knownFeeders[name] || version == "" || version[0] < '0' || version[0] > '9' || strings.Contains(version, "/") {
+		return ""
+	}
+	return clientProduct(name + "/" + version)
+}
+
 // receiverProduct is the client an AIS-catcher envelope's receiver description names, in the form a User-Agent
-// product takes: "AIS-catcher v0.71" is AIS-catcher/0.71. A description is free text an operator may have
-// written, so one that is not a name followed by a version names nothing.
+// product takes: "AIS-catcher v0.71" is AIS-catcher/0.71.
 func receiverProduct(description string) string {
 	f := strings.Fields(description)
-	if len(f) < 2 || strings.Contains(f[0], "/") {
+	if len(f) < 2 {
 		return ""
 	}
-	v := strings.TrimPrefix(f[1], "v")
-	if v == "" || v[0] < '0' || v[0] > '9' {
+	return feederProduct(f[0], strings.TrimPrefix(f[1], "v"))
+}
+
+// clientIDProduct is the client an MQTT client id names when a feeder set it to its product and version, as
+// docker-shipfeeder/2026.10. Most client ids are random or name a host, and name nothing.
+func clientIDProduct(id string) string {
+	name, version, ok := strings.Cut(id, "/")
+	if !ok || feederProduct(name, version) != id {
 		return ""
 	}
-	return clientProduct(f[0] + "/" + v)
+	return id
 }
 
 // mintedBy names what asked for a token: "web" for a browser page, which sends an Origin and whose User-Agent

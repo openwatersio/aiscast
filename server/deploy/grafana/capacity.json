@@ -1213,7 +1213,7 @@
       "id": 18,
       "type": "timeseries",
       "title": "Stations by client",
-      "description": "Volunteer stations heard in the last 30 days by the software each last fed with, as its User-Agent or AIS-catcher envelope names it. A node's stations count once. Stations whose client names nothing, UDP senders and AIS-catcher's MQTT feed among them, are left out.",
+      "description": "Volunteer stations heard in the last 30 days by the software each last fed with, as its User-Agent, AIS-catcher envelope, or MQTT client id names it. A node's stations count once. Stations whose client names nothing, UDP senders and AIS-catcher's MQTT feed as it ships among them, are left out.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
