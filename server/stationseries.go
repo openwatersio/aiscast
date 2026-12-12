@@ -545,7 +545,7 @@ func (c *chConn) stationCounts(ctx context.Context, now time.Time) (map[string]s
 	}
 	live, day := now.Add(-vesselTTL), now.Add(-stationVesselTTL)
 	fctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = c.stationFlags(fctx, cur.Add(-(stationFlagHours-1)*time.Hour), out)
+	err = c.stationFlags(fctx, cur.Add(-(stationFlagHours-1)*time.Hour), cur, out)
 	cancel()
 	if err != nil {
 		log.Printf("station series: flags: %v", err) // every station goes without its flags, none reads as unflagged
@@ -572,12 +572,13 @@ func (c *chConn) stationCounts(ctx context.Context, now time.Time) (map[string]s
 	return out, rows.Err()
 }
 
-// stationFlags gives each station in out its flagged receptions in the clock hours from one on, its own ship's left
-// out as its vessel counts leave them. It changes out only once the whole read is in, so a read that fails leaves
+// stationFlags gives each station in out its flagged receptions in the clock hours from one through another, its own
+// ship's left out as its vessel counts leave them. The end leaves out the next hour's reports, stamped a little
+// ahead of their arrival. It changes out only once the whole read is in, so a read that fails leaves
 // every station without flags, and none with part of them.
-func (c *chConn) stationFlags(ctx context.Context, from time.Time, out map[string]stationCount) error {
+func (c *chConn) stationFlags(ctx context.Context, from, through time.Time, out map[string]stationCount) error {
 	rows, err := c.conn.Query(ctx, strings.ReplaceAll(`SELECT station, sum(late), sum(jumps), uniqExactIf(mmsi, jumps > 0), uniqExactIf(mmsi, disputed > 0)
-		FROM {db}.station_flags WHERE hour >= ? AND `+chNewestFrom+` AND `+chOwnIn+` GROUP BY station`, "{db}", c.db), from, from, from, from)
+		FROM {db}.station_flags WHERE hour >= ? AND hour <= ? AND `+chNewestFrom+` AND `+chOwnIn+` GROUP BY station`, "{db}", c.db), from, through, from, from, from)
 	if err != nil {
 		return err
 	}

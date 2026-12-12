@@ -531,8 +531,8 @@ func TestStationFlagsFromClickHouse(t *testing.T) {
 		// feed's late copy of a report already heard.
 		at("station:c", 4, func(pt *trackPoint) { pt.dup, pt.stale, pt.implausible = true, true, true }),
 		at("station:c", 3, func(pt *trackPoint) { pt.dup, pt.stale = true, true }),
-		// The window is the current hour and the 23 before it.
-		at("station:a", 8, hoursAgo(23, jump(""))), at("station:a", 9, hoursAgo(24, jump(""))),
+		// The window is the current hour and the 23 before it, and no hour after it.
+		at("station:a", 8, hoursAgo(23, jump(""))), at("station:a", 9, hoursAgo(24, jump(""))), at("station:a", 11, hoursAgo(-1, jump(""))),
 		// The station's own ship, which its vessel counts leave out.
 		at("station:a", 10, jump("")),
 		at("station:a", 1, jump("udp:held")), at("station:a", 1, jump("udp:held")), at("station:a", 2, jump("udp:held")),
