@@ -25,7 +25,10 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp "$bin" "$stage/aiscast-linux"
+# Finish and validate the local archive before touching the remote staging directory. A tar error in a
+# pipeline can otherwise be hidden by a successful ssh and leave the box with a partial bundle.
+bundle="$stage/aiscast-deploy.tar.gz"
+tar czf "$bundle" apply.sh apt-update.sh aiscast-ops.sudoers aiscast.env.example alloy.env.example clickhouse-r2.env.example clickhouse-r2.xml rootfs -C "$stage" aiscast-linux
 # The box is silent for most of the converge and GitHub-hosted runners drop idle TCP after
 # about four minutes, so keep the session alive from this side.
-tar czf - apply.sh apt-update.sh aiscast.env.example alloy.env.example clickhouse-r2.env.example clickhouse-r2.xml rootfs -C "$stage" aiscast-linux |
-	ssh -o ServerAliveInterval=30 "$host" 'rm -rf aiscast-deploy && mkdir aiscast-deploy && tar xzf - -C aiscast-deploy && sh aiscast-deploy/apply.sh'
+ssh -o ServerAliveInterval=30 "$host" 'set -eu; stage=$(mktemp -d /tmp/aiscast-deploy.XXXXXX); [ -n "$stage" ]; trap "rm -rf $stage" EXIT; tar xzf - -C "$stage"; flock /var/lock/aiscast-deploy.lock sh "$stage/apply.sh"' <"$bundle"
