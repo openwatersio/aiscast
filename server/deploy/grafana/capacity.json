@@ -1357,7 +1357,7 @@
       "id": 21,
       "type": "timeseries",
       "title": "Distinct tiles and boxes",
-      "description": "Per hour, not enforced: times an address went past the distinct tile budget (600 vessel tiles in 8 to 10 minutes) or box budget (200 area boxes on /v1/vessels and /mcp in the same window, below the feeder tier), by tier, and addresses dropped from a full table while still counting. An address crosses again only after falling to three quarters of the budget. The access log's distinct field has the count on each request.",
+      "description": "Per hour, not enforced: times an address went past the distinct tile budget (600 vessel tiles in 8 to 10 minutes) or box budget (100 area boxes on /v1/vessels and /mcp in the same window, below the feeder tier), by tier, and addresses dropped from a full table while still counting. An address crosses again only after falling to three quarters of the budget. The access log's distinct field has the count on each request.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

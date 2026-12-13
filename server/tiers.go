@@ -25,7 +25,7 @@ const (
 	keysPerMinute, keysPerHour                = 10, 5        // per address: token requests a minute, and distinct keys given a token an hour
 	tilesPerMinute                            = 600          // per address: a map view is ~20 tiles, refreshed every 10–30 s
 	distinctTilesPer10Min                     = 600          // per address: distinct vessel tiles in the last 8 to 10 minutes; a map view is ~20, and the world at z5 is 1,024 (distinct.go, not enforced)
-	distinctBoxesPer10Min                     = 200          // per address below the feeder tier: distinct area boxes on /v1/vessels and /mcp in the same window; 648 boxes of anonArea cover the world (distinct.go, not enforced)
+	distinctBoxesPer10Min                     = 100          // per address below the feeder tier: distinct area boxes on /v1/vessels and /mcp in the same window; 648 boxes of anonArea cover the world, and anonAreaPerMinute reaches this in 5 minutes (distinct.go, not enforced)
 	udpLinesPerMinute                         = 30000        // ≈500 sentences/s per source address
 	corroborationWindow                       = time.Hour    // a low-trust position counts as corroborated this long after a trusted source heard the vessel
 	implausibleKnots                          = 120.0        // positions implying faster than this are dropped
