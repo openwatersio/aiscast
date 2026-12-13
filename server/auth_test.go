@@ -215,7 +215,7 @@ func registerConn(t *testing.T, keysPerMin int) (*Pipeline, func(string), func()
 	pb, _ := base64.RawURLEncoding.DecodeString(pub)
 	p.auth = &verifier{keys: map[string]ed25519.PublicKey{"p": ed25519.PublicKey(pb)}, revoked: map[string]bool{}}
 	old := keysLimit
-	keysLimit = newLimiter(keysPerMin) // fresh window: the loopback address is shared across the package
+	keysLimit = newLimiter("keys", keysPerMin) // fresh window: the loopback address is shared across the package
 	t.Cleanup(func() { keysLimit = old })
 	srv := httptest.NewServer(httpHandler(p))
 	t.Cleanup(srv.Close)

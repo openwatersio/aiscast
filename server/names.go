@@ -33,7 +33,7 @@ type stationMeta struct {
 	SignedTS   int64  // ts of the last accepted signed mint: a signed request is never accepted twice
 	SignedAt   int64  // first signed mint, unix seconds
 	Via        string // transport of the last accepted ingest request: mqtt, http, or ws
-	Client     string // that request's User-Agent product, as clientProduct keeps it
+	Client     string // the software that request named, as clientProduct keeps it
 	MintedBy   string // what asked for the station's last token, as mintedBy names it; served only as counts
 
 	ownName string // Own's name from the vessel record, refreshed each pass rather than stored
@@ -205,6 +205,40 @@ func clientProduct(ua string) string {
 		}
 	}
 	return p
+}
+
+// knownFeeders are the products a receiver description or an MQTT client id may name. Both are text an operator
+// can type, and a shape alone would publish a vessel's number or a person's callsign written as name/123, so a
+// name outside this list names nothing. A User-Agent is not held to it: software writes that.
+var knownFeeders = map[string]bool{"AIS-catcher": true, "docker-shipfeeder": true}
+
+// feederProduct is name/version as a client, or "" unless name is a known feeder and version starts with a digit
+// and holds no slash.
+func feederProduct(name, version string) string {
+	if !knownFeeders[name] || version == "" || version[0] < '0' || version[0] > '9' || strings.Contains(version, "/") {
+		return ""
+	}
+	return clientProduct(name + "/" + version)
+}
+
+// receiverProduct is the client an AIS-catcher envelope's receiver description names, in the form a User-Agent
+// product takes: "AIS-catcher v0.71" is AIS-catcher/0.71.
+func receiverProduct(description string) string {
+	f := strings.Fields(description)
+	if len(f) < 2 {
+		return ""
+	}
+	return feederProduct(f[0], strings.TrimPrefix(f[1], "v"))
+}
+
+// clientIDProduct is the client an MQTT client id names when a feeder set it to its product and version, as
+// docker-shipfeeder/2026.10. Most client ids are random or name a host, and name nothing.
+func clientIDProduct(id string) string {
+	name, version, ok := strings.Cut(id, "/")
+	if !ok || feederProduct(name, version) != id {
+		return ""
+	}
+	return id
 }
 
 // mintedBy names what asked for a token: "web" for a browser page, which sends an Origin and whose User-Agent
@@ -416,6 +450,14 @@ func reservedName(lower string) bool {
 	return false
 }
 
+// signedBefore reports whether a signed mint has been accepted for the station id: its key has held a token.
+func (n *stationNames) signedBefore(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	m := n.m[id]
+	return m != nil && m.SignedTS > 0
+}
+
 // checkMint decides whether a signed mint for the station id may go ahead: the signature must verify, and its ts
 // must be within mintSkew and later than the last one accepted for the key, so a request is never accepted twice.
 func (n *stationNames) checkMint(id string, k mintKey, req mintRequest, now time.Time) error {
@@ -530,6 +572,6 @@ CREATE TABLE IF NOT EXISTS stations (
 	signed_ts   INTEGER NOT NULL DEFAULT 0,    -- ts of the last accepted signed mint
 	signed_at   INTEGER NOT NULL DEFAULT 0,    -- first signed mint, unix seconds; unsigned mints refused after
 	via         TEXT    NOT NULL DEFAULT '',   -- transport of the last accepted ingest request
-	client      TEXT    NOT NULL DEFAULT '',   -- that request's User-Agent product
+	client      TEXT    NOT NULL DEFAULT '',   -- the software that request named
 	minted_by   TEXT    NOT NULL DEFAULT ''    -- what asked for the last token
 );`

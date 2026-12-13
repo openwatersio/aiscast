@@ -88,7 +88,7 @@ func (p *Pipeline) serveVesselTile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cl, err := p.socketClaims(r)
-	if rpm, ok := ownRPM(cl, err); !(ok && rpm == 0) && p.limited(w, tileLimit, clientIP(r)) {
+	if rpm, ok := ownRPM(cl, err); !(ok && rpm == 0) && p.limited(w, tileLimit, limitKey(r)) {
 		return
 	}
 	if err != nil {

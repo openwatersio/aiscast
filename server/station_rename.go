@@ -33,7 +33,7 @@ func newStationRenameAuth() stationRenameAuth {
 		return stationRenameAuth{}
 	}
 	digest := sha256.Sum256(key)
-	return stationRenameAuth{key, fmt.Sprintf("%x", digest), newLimiter(30), newLimiter(10)}
+	return stationRenameAuth{key, fmt.Sprintf("%x", digest), newLimiter("rename", 30), newLimiter("rename", 10)}
 }
 
 type stationRenameResult struct {
@@ -71,7 +71,7 @@ func (p *Pipeline) serveStationRename(w http.ResponseWriter, r *http.Request) {
 	case len(p.renameAuth.key) == 0:
 		fail(http.StatusServiceUnavailable, "station rename is disabled")
 		return
-	case !p.renameAuth.addresses.allow(clientIP(r)):
+	case !p.renameAuth.addresses.allow(limitKey(r)):
 		w.Header().Set("Retry-After", "60")
 		fail(http.StatusTooManyRequests, "too many station rename requests")
 		return

@@ -17,7 +17,7 @@
   "servers": [{ "url": "https://ais.openwaters.io" }],
   "tags": [
     { "name": "Authentication", "description": "Create a token over HTTP. Feeder, peer, partner, and admin tokens are issued by the operator." },
-    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed, 120 requests per minute per address. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
+    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed. One address gets 120 requests per minute. Without a token it also gets 20 area or list queries and 12 track requests per minute, counted apart from the 120. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
     { "name": "Stations", "description": "The receivers that feed the network and the areas they cover. No token needed, 120 requests per minute per address. A token can carry its own limit." },
     { "name": "Contributing", "description": "Send what your receiver hears. Everything you feed is credited to your station, and 1,000 messages a day earns a personal token the feeder tier. A UDP station that delivers as much earns it for every connection from its network." },
     { "name": "Status", "description": "For status pages and monitors. No token needed." }
@@ -654,6 +654,13 @@
                 "type": "object",
                 "description": "AIS-catcher `jsonaiscatcher` envelope.",
                 "properties": {
+                  "receiver": {
+                    "type": "object",
+                    "description": "The software that sent the envelope. Optional.",
+                    "properties": {
+                      "description": { "type": "string", "description": "Its name and version, as AIS-catcher writes them: `AIS-catcher v0.71`. Names the station's `client` when the request's `User-Agent` names nothing." }
+                    }
+                  },
                   "msgs": {
                     "type": "array",
                     "items": {
@@ -833,8 +840,9 @@
         "content": { "text/plain": { "schema": { "type": "string" } } }
       },
       "RateLimited": {
-        "description": "Over the per-address or per-station request limit.",
-        "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited" } }
+        "description": "Over the per-address or per-station request limit. The body names the limit and says what to do instead.",
+        "headers": { "Retry-After": { "description": "Seconds until the limit's window ends.", "schema": { "type": "integer" } } },
+        "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited: 20 area and list queries on /v1/vessels a minute without a token. Retry in 41 s. For continuous updates subscribe to /v1/stream instead of polling. Limits and plans: https://github.com/openwatersio/aiscast/blob/main/docs/limits.md" } }
       }
     },
     "schemas": {
@@ -979,7 +987,7 @@
           "mmsi": { "type": "integer", "description": "The station's own vessel, from the `!AIVDO` sentences it sends." },
           "near": { "type": "string", "description": "The town or region nearest the traffic the station hears, such as `Santa Monica, CA` or `Munster, Ireland`. Volunteer stations only. Place names from GeoNames, CC BY 4.0." },
           "via": { "type": "string", "enum": ["mqtt", "http", "ws", "udp"], "description": "How a volunteer's station last fed: `mqtt` and `ws` over `/v1/stream`, `http` over `/v1/receive`, or `udp`. A node's stations show how the node feeds. Absent for a feed's station and for a token's station that has not fed since the server began recording it." },
-          "client": { "type": "string", "description": "The software the station last fed with, such as `AIS-catcher/0.61` or `signalk-aiscast/1.4.0`: the product and version that open the `User-Agent` of its last accepted feed request, and nothing else of that header. Reported by the client and not verified. Absent when the client sent none, when moderation has locked the station's name, and always for `udp`." },
+          "client": { "type": "string", "description": "The software the station last fed with, such as `AIS-catcher/0.61` or `signalk-aiscast/1.4.0`: the product and version that open the `User-Agent` of its last accepted feed request, and nothing else of that header. A `/v1/receive` post whose `User-Agent` names nothing is named by the software and version in its AIS-catcher envelope's `receiver.description`, and an MQTT connection by a client id of the form `name/version`; both count only for feeder software this server knows by name. Reported by the client and not verified. Absent when the client named itself in none of these, as AIS-catcher's MQTT feed does not by default, when moderation has locked the station's name, and always for `udp`." },
           "positions": { "type": "integer", "description": "Position messages the station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },
           "first_seen": { "type": "string", "format": "date-time", "description": "The station's first hour in its history, or when this server first heard it if earlier, or while `uptime_7d` is null; for a station not heard since the server started, its first hour in the last 30 days until its history is read. During the first backfill the history is partial, so the first hour can read later than it was." },
           "last_seen": { "type": "string", "format": "date-time", "description": "The last message. For a station not heard since the server started, its last position reception the history holds, up to about 7 minutes behind, or the start of its last hour when that hour held only stale copies or the read of its last reception failed." },
@@ -1045,7 +1053,7 @@
               },
               "by_client": {
                 "type": "object",
-                "description": "Volunteer station counts by `client`, the software each last fed with, such as `AIS-catcher/0.61`, as the clients report it. A station whose client named nothing, every `udp` station among them, is in `by_via` only.",
+                "description": "Volunteer station counts by `client`, the software each last fed with, such as `AIS-catcher/0.61`, as the clients report it. A station whose client named nothing, every `udp` station and AIS-catcher's MQTT feed as it ships among them, is in `by_via` only.",
                 "additionalProperties": { "type": "integer" }
               },
               "by_mint": {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -287,5 +288,161 @@ func TestStatsCountANodeOnce(t *testing.T) {
 	}
 	if n := strings.Count(b.String(), "aiscast_stations_by_client{"); n != stationClientSeries+1 {
 		t.Errorf("%d client series, want %d and other", n, stationClientSeries)
+	}
+}
+
+func TestReceiverProduct(t *testing.T) {
+	for desc, want := range map[string]string{
+		"AIS-catcher v0.71":                    "AIS-catcher/0.71",
+		"AIS-catcher v0.71-12-gabc1234":        "AIS-catcher/0.71-12-gabc1234",
+		"  AIS-catcher\tv0.70 extra":           "AIS-catcher/0.70",
+		"OtherFeeder 2.1":                      "", // not a feeder this server knows
+		"Marina 3":                             "",
+		"mmsi 367123456":                       "",
+		"AIS-catcher v1/2":                     "",
+		"docker-shipfeeder 2026.10":            "docker-shipfeeder/2026.10",
+		"AIS-catcher":                          "",
+		"My receiver in the shed":              "",
+		"Foo/1 v2":                             "",
+		"AIS-catcher v":                        "",
+		"":                                     "",
+		"<b>x</b> v1":                          "",
+		"name v1\x00":                          "",
+		strings.Repeat("a", clientMax) + " v1": "",
+	} {
+		if got := receiverProduct(desc); got != want {
+			t.Errorf("receiverProduct(%q) = %q, want %q", desc, got, want)
+		}
+	}
+}
+
+// AIS-catcher sends no User-Agent: its envelope's receiver description names it.
+func TestEnvelopeNamesTheClient(t *testing.T) {
+	p := testPipeline(t)
+	srv := httptest.NewServer(httpHandler(p))
+	defer srv.Close()
+	post := func(body, ua string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", srv.URL+"/v1/receive", strings.NewReader(body))
+		req.Header.Set("User-Agent", ua) // empty sends none
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("receive %s: %d", body, res.StatusCode)
+		}
+	}
+	client := func() string { return rowOf(t, p.stationRows(time.Now()), "station:anon").Client }
+	envelope := func(receiver, nmea string) string {
+		return `{"protocol":"jsonaiscatcher","receiver":` + receiver + `,"msgs":[{"rxtime":"20260901120039","nmea":["` + nmea + `"]}]}`
+	}
+
+	post(envelope(`{"description":"AIS-catcher v0.70","version":70,"engine":null}`, sentence), "")
+	if got := client(); got != "AIS-catcher/0.70" {
+		t.Errorf("envelope alone: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.70"}`, sentence), "docker-shipfeeder/2026.10")
+	if got := client(); got != "docker-shipfeeder/2026.10" { // a User-Agent that names a product wins
+		t.Errorf("with a User-Agent: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, ""), "")
+	if got := client(); got != "docker-shipfeeder/2026.10" { // an envelope with no sentence is not a feed
+		t.Errorf("an empty envelope changed the client to %q", got)
+	}
+	post(envelope(`{"description":"<script>"}`, sentence), "")
+	if got := client(); got != "" {
+		t.Errorf("a description that is no product: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "(custom agent)") // a User-Agent that names nothing
+	if got := client(); got != "AIS-catcher/0.71" {
+		t.Errorf("a refused User-Agent: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "Mozilla/5.0 (X11)")
+	if got := client(); got != "Mozilla/5.0" {
+		t.Errorf("a browser User-Agent: client %q", got)
+	}
+	post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "")
+	// A receiver block of another shape names nothing, and the post is still taken.
+	for _, receiver := range []string{`{}`, `null`, `"AIS-catcher v0.71"`, `{"description":71}`, `[1]`} {
+		post(envelope(receiver, sentence), "")
+		if got := client(); got != "" {
+			t.Errorf("receiver %s: client %q", receiver, got)
+		}
+		post(envelope(`{"description":"AIS-catcher v0.71"}`, sentence), "")
+	}
+	post(sentence, "") // plain lines carry no envelope
+	if got := client(); got != "" {
+		t.Errorf("plain lines: client %q", got)
+	}
+}
+
+func TestClientIDProduct(t *testing.T) {
+	for id, want := range map[string]string{
+		"docker-shipfeeder/2026.10":            "docker-shipfeeder/2026.10",
+		"docker-shipfeeder/20261212-1430_ab_m": "docker-shipfeeder/20261212-1430_ab_m",
+		"AIS-catcher/0.71":                     "AIS-catcher/0.71",
+		"":                                     "",
+		"mqttjs_3f2a1b9c":                      "", // a random id
+		"raspberrypi-ais":                      "", // a host's name
+		"boat/aft":                             "", // no version
+		"mmsi/367123456":                       "", // not a feeder: a vessel's number
+		"KD2ABC/1":                             "",
+		"docker-shipfeeder/v1":                 "",
+		"AIS-catcher/1/b":                      "",
+		"/1":                                   "",
+		"AIS-catcher/1 extra":                  "",
+		"AIS-catcher/1\x00":                    "",
+		"AIS-catcher/1" + strings.Repeat("0", clientMax): "",
+	} {
+		if got := clientIDProduct(id); got != want {
+			t.Errorf("clientIDProduct(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// AIS-catcher's MQTT connection sends no User-Agent: a client id set to a product and version names the client.
+func TestMQTTClientIDNamesTheClient(t *testing.T) {
+	p := testPipeline(t)
+	srv := httptest.NewServer(httpHandler(p))
+	defer srv.Close()
+	feed := func(ua, clientID string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/stream", &websocket.DialOptions{
+			Subprotocols: []string{"mqtt"}, HTTPHeader: http.Header{"User-Agent": {ua}}, // empty sends none
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		nc := websocket.NetConn(ctx, c, websocket.MessageBinary)
+		m := &mqttClient{t: t, nc: nc, br: bufio.NewReader(nc), ws: c}
+		body := append(mqttStr("MQTT"), 4, 0x02|0x80|0x40, 0, 0)
+		body = append(body, mqttStr(clientID)...)
+		body = append(append(body, mqttStr("x")...), mqttStr("anything")...)
+		m.send(mqttConnect, 0, body)
+		m.expect(mqttConnack)
+		m.send(mqttPublish, 0x02, publishPacket("ais/data", 7, sentence+"\n"))
+		m.expect(mqttPuback)
+		r := rowOf(t, p.stationRows(time.Now()), "station:anon")
+		if r.Via != "mqtt" {
+			t.Errorf("via %q", r.Via)
+		}
+		return r.Client
+	}
+	if got := feed("", "docker-shipfeeder/2026.10"); got != "docker-shipfeeder/2026.10" {
+		t.Errorf("client id alone: client %q", got)
+	}
+	if got := feed("", ""); got != "" { // AIS-catcher as it ships
+		t.Errorf("empty client id: client %q", got)
+	}
+	if got := feed("", "mqttjs_3f2a1b9c"); got != "" {
+		t.Errorf("a random client id: client %q", got)
+	}
+	if got := feed("AIS-catcher/0.72", "docker-shipfeeder/2026.10"); got != "AIS-catcher/0.72" { // a User-Agent wins
+		t.Errorf("with a User-Agent: client %q", got)
 	}
 }

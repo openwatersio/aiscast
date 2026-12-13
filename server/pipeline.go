@@ -169,6 +169,8 @@ type Pipeline struct {
 	fanout       struct{ v0, v1, sse, nmea fanoutCounter }
 	names        *stationNames
 	renameAuth   stationRenameAuth
+	mintKeys     mintBudget     // distinct keys given a token, per address
+	refusals     refusalCounter // requests refused by a limit, by limit and tier
 	stats        struct {
 		keysMinted, keysRefusedUnsigned                                                                                                                atomic.Int64 // personal-token mints, and requests refused for not being signed
 		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, blocked, pingTimeouts, invalidMMSI atomic.Int64

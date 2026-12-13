@@ -666,8 +666,8 @@
             "uid": "${datasource}"
           },
           "refId": "D",
-          "expr": "sum(rate(aiscast_ratelimited_total[$__rate_interval]))",
-          "legendFormat": "rate limited"
+          "expr": "sum by (limit) (rate(aiscast_limit_refusals_total[$__rate_interval]))",
+          "legendFormat": "refused: {{limit}}"
         }
       ],
       "fieldConfig": {
@@ -1213,7 +1213,7 @@
       "id": 18,
       "type": "timeseries",
       "title": "Stations by client",
-      "description": "Volunteer stations heard in the last 30 days by the software each last fed with, as its User-Agent names it. A node's stations count once. Stations whose client names nothing, UDP senders among them, are left out.",
+      "description": "Volunteer stations heard in the last 30 days by the software each last fed with, as its User-Agent, AIS-catcher envelope, or MQTT client id names it. A node's stations count once. Stations whose client names nothing, UDP senders and AIS-catcher's MQTT feed as it ships among them, are left out.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

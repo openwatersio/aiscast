@@ -21,7 +21,7 @@ import (
 // nmeaRoles: reciprocity. Feeders get the raw feed back, personal and anonymous callers only once they earn the tier.
 func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	cl, err := p.socketClaims(r)
-	if p.limited(w, wsConnectLimit, connectKey(cl, r)) {
+	if p.connectLimited(w, cl, r) {
 		return
 	}
 	if err == nil {

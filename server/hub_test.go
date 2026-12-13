@@ -20,8 +20,11 @@ import (
 
 func testPipeline(t *testing.T) *Pipeline {
 	allowAnon = true
-	wsConnectLimit = newLimiter(wsConnectLimit.max) // package-level, so connects otherwise accumulate across tests
-	httpLimit = newLimiter(httpLimit.max)           // and requests
+	wsConnectLimit = newLimiter("connect", wsConnectLimit.max) // package-level, so connects otherwise accumulate across tests
+	anonConnectLimit = newLimiter("connect", anonConnectLimit.max)
+	httpLimit = newLimiter("http", httpLimit.max) // and requests
+	anonAreaLimit, personalAreaLimit = newLimiter("area", anonAreaLimit.max), newLimiter("area", personalAreaLimit.max)
+	anonTrackLimit = newLimiter("track", anonTrackLimit.max)
 	return newPipeline(newArchive("", nil))
 }
 
@@ -792,8 +795,8 @@ func TestV1ConnectLimitSharedAcrossTransports(t *testing.T) {
 	p := testPipeline(t)
 	allowAnon = false
 	defer func() { allowAnon = true }()
-	wsConnectLimit = newLimiter(1)
-	defer func() { wsConnectLimit = newLimiter(20) }()
+	anonConnectLimit = newLimiter("connect", 1)
+	defer func() { anonConnectLimit = newLimiter("connect", anonConnectsPerMinute) }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 

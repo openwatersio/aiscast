@@ -115,4 +115,4 @@ func checkMintFields(req mintRequest) error {
 	return nil
 }
 
-func mintErrorf(status int, msg string) *mintError { return &mintError{status, msg} }
+func mintErrorf(status int, msg string) *mintError { return &mintError{status: status, msg: msg} }
