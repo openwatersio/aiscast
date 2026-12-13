@@ -501,6 +501,9 @@ type mcpTrack struct {
 }
 
 func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest, in mcpTrackIn) (*mcp.CallToolResult, mcpTrack, error) {
+	if err := p.mcpCharge(ctx, trackLimitFor); err != nil {
+		return nil, mcpTrack{}, err
+	}
 	cl := p.effective(mcpClaims(ctx), "")
 	limit := mcpTrackDefaultLimit
 	if in.Limit != 0 {

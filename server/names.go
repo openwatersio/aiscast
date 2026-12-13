@@ -450,6 +450,14 @@ func reservedName(lower string) bool {
 	return false
 }
 
+// signedBefore reports whether a signed mint has been accepted for the station id: its key has held a token.
+func (n *stationNames) signedBefore(id string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	m := n.m[id]
+	return m != nil && m.SignedTS > 0
+}
+
 // checkMint decides whether a signed mint for the station id may go ahead: the signature must verify, and its ts
 // must be within mintSkew and later than the last one accepted for the key, so a request is never accepted twice.
 func (n *stationNames) checkMint(id string, k mintKey, req mintRequest, now time.Time) error {

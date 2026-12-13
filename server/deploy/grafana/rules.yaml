@@ -120,12 +120,12 @@ groups:
           description: Sustained request load above the normal distributed polling baseline. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
-        expr: sum(rate(aiscast_ratelimited_total[5m])) > 5
+        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track"}[5m])) > 5
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: '{{ $value | printf "%.1f" }} rate-limited requests per second'
-          description: Someone is hammering the API. Identify the addresses in the Caddy log.
+          description: Someone is hammering the API. The limit and tier labels say where; identify the addresses in the access log. Area and track refusals are left out, since pollers past those budgets are refused all day.
 
       # /health and Upptime cover total silence; these catch the big sources going away.
       - alert: EventRateLow

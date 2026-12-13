@@ -234,7 +234,7 @@ func serveUDP(p *Pipeline, l *udpListener, pc net.PacketConn) {
 		now := time.Now()
 		for _, line := range strings.Split(string(buf[:n]), "\n") {
 			if !udpLimit.allow(ip) {
-				p.stats.rateLimited.Add(1)
+				p.refuse("udp", "")
 				break
 			}
 			p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line})

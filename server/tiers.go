@@ -18,7 +18,11 @@ const (
 	feederMinEvents24h                        = 1000         // events credited to the token's stations, or the network's UDP stations, in the last 24 h
 	anonMMSIs, personalMMSIs, feederMMSIs     = 10, 50, 200  // vessels that may be followed by MMSI or IMO per subscription
 	addrMaxStreams                            = 32           // concurrent streams per address across all tokens; roomy for a shared egress (CGNAT, marina wifi)
-	httpPerMinute, keysPerMinute              = 120, 10      // per address
+	httpPerMinute                             = 120          // per address: the JSON endpoints share it
+	anonAreaPerMinute, personalAreaPerMinute  = 20, 60       // per address: area and list queries on /v1/vessels, which the map's in-view list sends 10 to 20 times a minute while panning
+	anonTracksPerMinute                       = 12           // per address: a vessel page asks once per range
+	connectsPerMinute, anonConnectsPerMinute  = 20, 10       // stream connects per token, and per address without one
+	keysPerMinute, keysPerHour                = 10, 5        // per address: token requests a minute, and distinct keys given a token an hour
 	tilesPerMinute                            = 600          // per address: a map view is ~20 tiles, refreshed every 10–30 s
 	udpLinesPerMinute                         = 30000        // ≈500 sentences/s per source address
 	corroborationWindow                       = time.Hour    // a low-trust position counts as corroborated this long after a trusted source heard the vessel
@@ -127,11 +131,15 @@ func (cc *connCounter) acquire(key string, max int) (func(), bool) {
 // message naming the cap. Anonymous claims are keyed by address, so their per-key cap is an address cap too.
 // The slots come back separately so an in-place tier upgrade can re-key the sub slot alone.
 func acquireStreamSlots(c *Claims, ip string) (relSub, relAddr func(), err error) {
-	relAddr, ok := addrConns.acquire(ip, addrMaxStreams)
+	relAddr, ok := addrConns.acquire(addrKey(ip), addrMaxStreams)
 	if !ok {
 		return nil, nil, errors.New("concurrent streams per address exceeded")
 	}
-	relSub, ok = conns.acquire(c.Sub, c.Conns)
+	sub := c.Sub
+	if c.Role == "anonymous" { // its subject holds the full address, and the cap is per addrKey
+		sub = "anon:" + addrKey(ip)
+	}
+	relSub, ok = conns.acquire(sub, c.Conns)
 	if !ok {
 		relAddr()
 		if c.Role == "anonymous" {

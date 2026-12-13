@@ -666,8 +666,8 @@
             "uid": "${datasource}"
           },
           "refId": "D",
-          "expr": "sum(rate(aiscast_ratelimited_total[$__rate_interval]))",
-          "legendFormat": "rate limited"
+          "expr": "sum by (limit) (rate(aiscast_limit_refusals_total[$__rate_interval]))",
+          "legendFormat": "refused: {{limit}}"
         }
       ],
       "fieldConfig": {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -198,6 +199,16 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	counter("aiscast_client_drops_total", "events dropped because a client queue was full", p.stats.clientDrops.Load())
 	counter("aiscast_ping_timeouts_total", "stream connections closed because the client stopped answering pings", p.stats.pingTimeouts.Load())
 	counter("aiscast_ratelimited_total", "requests rejected by rate limits", p.stats.rateLimited.Load())
+	metricHead(w, "aiscast_limit_refusals_total", "counter", "requests refused by a rate limit, by the limit and the caller's tier; tier is empty where the limit applies before the caller is known")
+	refusals := p.refusals.snapshot()
+	rkeys := make([][2]string, 0, len(refusals))
+	for k := range refusals {
+		rkeys = append(rkeys, k)
+	}
+	slices.SortFunc(rkeys, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+	for _, k := range rkeys {
+		fmt.Fprintf(w, "aiscast_limit_refusals_total{limit=%q,tier=%q} %d\n", k[0], k[1], refusals[k])
+	}
 	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted")
 	fmt.Fprintf(w, "aiscast_keys_minted_total %d\n", p.stats.keysMinted.Load())
 	metricHead(w, "aiscast_keys_unsigned_refused_total", "counter", "personal token requests refused for not being signed with the key: clients that need updating")
