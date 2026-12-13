@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// The binding hands its requests to whatever fetch a test stubs.
+vi.mock("cloudflare:workers", () => ({ env: { STATIONS: { fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args) } } }));
+
 import { forgetStationIndex, nearbyResponse, nearestStations, slackwaterStations, type StationIndex } from "./slackwater.server";
 
 const INDEX: StationIndex = {

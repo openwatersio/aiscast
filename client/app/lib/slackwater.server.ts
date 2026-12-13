@@ -4,6 +4,7 @@
  * nothing else links to.
  */
 
+import { env } from "cloudflare:workers";
 import { isStationId, type NearbyStation } from "./slackwater";
 
 export type { NearbyStation };
@@ -120,7 +121,13 @@ function readIndex(body: unknown): StationIndex | undefined {
 
 async function fetchIndex(): Promise<StationIndex | undefined> {
   try {
-    const res = await fetch(INDEX_URL, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(FETCH_MS) });
+    // Deployed, through the stations Worker's binding: a plain fetch to openwaters.io from this
+    // Worker reaches the website Worker, which has no such file and answers 404. The browser
+    // tests' build runs outside Cloudflare with no stations Worker to bind, and fetches the
+    // published index over the internet.
+    const stations = env.STATIONS as Fetcher | undefined;
+    const init = { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(FETCH_MS) };
+    const res = await (stations ? stations.fetch(INDEX_URL, init) : fetch(INDEX_URL, init));
     if (!res.ok) {
       console.warn(`slackwater: stations.json answered ${res.status}`);
       return undefined;

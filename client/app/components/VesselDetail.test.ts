@@ -1,10 +1,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VesselFeature } from "../lib/api";
 import { meta } from "../routes/vessel";
 import { VesselDetail } from "./VesselDetail";
+
+// The route's station lookup reads the Worker's bindings, which these tests never call.
+vi.mock("cloudflare:workers", () => ({ env: {} }));
 
 const ferry: VesselFeature = {
   type: "Feature",
