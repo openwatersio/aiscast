@@ -190,6 +190,17 @@ func (s *stationStats) event(ev *Event) {
 
 // dup records an event another station delivered first. The station did hear the vessel, as its rows in
 // ClickHouse's series say.
+// rejected lists the station an implausible report came from and credits it nothing, so a station that sends
+// nothing else is still there to be flagged.
+func (s *stationStats) rejected(ev *Event) {
+	s.mu.Lock()
+	st := s.get(ev.Station, ev.Source, ev.Time)
+	if ev.Time.After(st.Last) {
+		st.Last = ev.Time
+	}
+	s.mu.Unlock()
+}
+
 func (s *stationStats) dup(ev *Event) {
 	s.mu.Lock()
 	st := s.get(ev.Station, ev.Source, ev.Time)

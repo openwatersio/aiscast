@@ -388,3 +388,26 @@ func TestUDPReportsAreForwardedUncorroborated(t *testing.T) {
 		t.Fatalf("the feed got %q, %v", buf[:n], err)
 	}
 }
+
+// A station whose every report is an impossible jump is listed, credited nothing, so its flags have a row to show on.
+func TestAStationOfOnlyJumpsIsListed(t *testing.T) {
+	p := testPipeline(t)
+	const mmsi = 257000001
+	now := time.Now().Add(-time.Minute)
+	p.ingestPacket("kystverket", "kystverket", now, now, posReport(mmsi, 59.9, 10.7))
+	p.ingestPacket("udp:far", "udp:far", now.Add(5*time.Second), now.Add(5*time.Second), posReport(mmsi, 20.0, 10.7))
+	var row *stationRow
+	for _, r := range p.stations.rows(time.Now(), map[string]stationCount{
+		"udp:far": {flagged: true, flags: stationFlags{Jumps: 9, JumpVessels: 5}},
+	}) {
+		if r.Station == "udp:far" {
+			row = &r
+		}
+	}
+	if row == nil {
+		t.Fatal("the station is not listed")
+	}
+	if row.State != "flagged" || row.Events["last_24h"] != 0 {
+		t.Errorf("the station has state %q and %d events, want flagged and none", row.State, row.Events["last_24h"])
+	}
+}

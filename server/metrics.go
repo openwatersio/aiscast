@@ -200,7 +200,15 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	counter("aiscast_ping_timeouts_total", "stream connections closed because the client stopped answering pings", p.stats.pingTimeouts.Load())
 	counter("aiscast_ratelimited_total", "requests rejected by rate limits", p.stats.rateLimited.Load())
 	counter("aiscast_blocked_total", "messages dropped because their station is in BLOCKED_STATIONS", p.stats.blocked.Load())
-	if counts, _ := p.rollups(time.Now()); counts != nil { // absent when /v1/stations has no state to show
+	counts, _ := p.rollups(time.Now())
+	read := false // a failed read of the flags leaves every station without them, which is not none flagged
+	for _, c := range counts {
+		if c.flagged {
+			read = true
+			break
+		}
+	}
+	if read { // absent when /v1/stations has no state to show
 		review := 0
 		for _, r := range p.stations.rows(time.Now(), counts) {
 			if r.State == "flagged" {

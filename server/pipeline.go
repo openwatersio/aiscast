@@ -574,6 +574,7 @@ func (p *Pipeline) emit(ev *Event) {
 	}
 	if ev.Implausible {
 		p.stats.implausible.Add(1)
+		p.stations.rejected(ev)
 		return
 	}
 	// Per-vessel monotonic stream: a late copy of an already-superseded report (AISHub lags minutes)
