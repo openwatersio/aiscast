@@ -2,7 +2,13 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "aiscast-web",
   "main": "./workers/app.ts",
-  "services": [{ "binding": "OG", "service": "openwaters-og" }],
+  // STATIONS serves the station index (app/lib/slackwater.server.ts). A fetch to openwaters.io
+  // from this Worker skips the zone's other Worker routes and lands on the website, so the index
+  // comes through the binding.
+  "services": [
+    { "binding": "OG", "service": "openwaters-og" },
+    { "binding": "STATIONS", "service": "openwaters-stations" },
+  ],
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat"],
   // openwaters.io is the website Worker's Custom Domain. Route Workers run in front of a
@@ -36,6 +42,7 @@
     // the .dev.vars.e2e that playwright.config.ts writes overrides this address with it. Nothing
     // listens on port 0, so a render fails rather than reaching production if the override is lost.
     "e2e": {
+      // No STATIONS: a local stations binding answers 503, so the index comes from openwaters.io.
       "services": [{ "binding": "OG", "service": "openwaters-og" }],
       "vars": { "AIS_API": "http://127.0.0.1:0" },
     },
