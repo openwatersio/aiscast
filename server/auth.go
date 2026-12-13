@@ -547,13 +547,16 @@ func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c
 	}
 	// An address under penalty mints no new keys. A key that held a token before the penalty began, with no
 	// strikes of its own, may renew, so a neighbor whose short-lived token expires keeps working.
+	// The transports ask mintHeld first, before charging the mint limit; this asks again, uncounted, since a
+	// penalty can begin in between. first is read once, before checkMint stamps a first mint's time.
 	sub := k.sub()
-	if wait := p.bans.mintHold(ip, sub, p.names.lastSigned(stationSource(sub))); wait > 0 {
-		return "", Claims{}, "", &mintError{status: http.StatusTooManyRequests, retry: wait, msg: fmt.Sprintf("held: this address is under a penalty and cannot be given a token for a new key. Retry in %d s. Limits: %s", retrySecs(wait), limitsURL)}
+	first := p.names.firstSigned(stationSource(sub))
+	if wait, key := p.bans.mintHold(ip, sub, first, false); wait > 0 {
+		return "", Claims{}, "", p.mintHeldError(key, wait)
 	}
 	defer func() {
-		if err == nil {
-			p.bans.renewed(ip, sub) // its new token carries the penalty's time, and must pass it like the old one
+		if err == nil { // its new token carries the penalty's time, and must pass it like the old one
+			p.bans.renewed(ip, sub, first)
 		}
 	}()
 	now := time.Now()
@@ -597,6 +600,27 @@ func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c
 	return token, c, nameErr, nil
 }
 
+// mintHeld is how long a mint request from ip must wait for a penalty, and the penalty's key, checked before
+// the request is charged to the mint limit, so a held request is not counted there. It counts the request
+// in aiscast_ban_held_total. A request whose key does not parse is not held here; mintPersonal refuses it.
+func (p *Pipeline) mintHeld(ip string, req mintRequest) (time.Duration, string) {
+	k, err := parseMintKey(req.Alg, req.Pubkey)
+	if err != nil {
+		return 0, ""
+	}
+	sub := k.sub()
+	return p.bans.mintHold(ip, sub, p.names.firstSigned(stationSource(sub)), true)
+}
+
+// mintHeldError is the refusal of a mint a penalty holds.
+func (p *Pipeline) mintHeldError(key string, wait time.Duration) *mintError {
+	msg := p.bans.heldText(key, wait)
+	if !strings.HasPrefix(key, "t:") {
+		msg = fmt.Sprintf("held: this address is under a penalty, and cannot be given a token for a new key, or for a key with strikes of its own, for %d s. A key that held a token before the penalty began may renew. Limits: %s", retrySecs(wait), limitsURL)
+	}
+	return &mintError{status: http.StatusTooManyRequests, retry: wait, msg: msg}
+}
+
 func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 	if preflight(w, r, corsHeaders) {
 		return
@@ -605,15 +629,21 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST {\"pubkey\": \"<base64url public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
 		return
 	}
-	// Minting is the address's act, whatever token the request carries. A penalty is checked in mintPersonal,
-	// once the key is known, since a key that held a token before the penalty may renew.
-	who := addrWho(r)
-	if p.limited(w, keysLimit, limitKey(r), who) {
-		return
-	}
+	// Minting is the address's act, whatever token the request carries. The penalty is checked once the key
+	// is known, since a key that held a token before the penalty may renew, and before the mint limit, so a
+	// held request is not counted there.
 	var req mintRequest
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req) != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if wait, key := p.mintHeld(clientIP(r), req); wait > 0 {
+		me := p.mintHeldError(key, wait)
+		w.Header().Set("Retry-After", strconv.Itoa(retrySecs(me.retry)))
+		http.Error(w, me.msg, me.status)
+		return
+	}
+	if p.limited(w, keysLimit, limitKey(r), addrWho(r)) {
 		return
 	}
 	tok, c, nameErr, err := p.mintPersonal(clientIP(r), mintedBy(r), req)

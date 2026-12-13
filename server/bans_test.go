@@ -415,33 +415,102 @@ func TestHeldPersonalTokensOverHTTP(t *testing.T) {
 
 // An address under penalty mints nothing, over either transport.
 // A key that held a token before the address's penalty began, with no strikes of its own, renews during it,
-// and its new token passes the penalty; a new key, or one with strikes, does not.
+// and its new token, issued inside the penalty, passes it through the renewed set; a new key, a key with
+// strikes, or a key first given a token after the penalty began does not. Times are the server's own.
 func TestRenewalDuringAddressPenalty(t *testing.T) {
 	p := banPipeline(t)
 	_, seed := newIssuerKey()
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	const ip = "198.51.100.73"
 	now := time.Now()
-	old, struck := newTestKey(), newTestKey()
-	for _, k := range []testKey{old, struck} {
+	old, struck, fresh := newTestKey(), newTestKey(), newTestKey()
+	for _, k := range []testKey{old, struck, fresh} {
 		if _, _, _, err := p.mintPersonal("198.51.100.74", "test", k.signReq(mintRequest{TS: now.Add(-2 * time.Minute).Unix()})); err != nil {
 			t.Fatal(err)
 		}
 	}
-	p.bans.strike(banWho{class: banAddress, addr: ip}, "test")
+	setFirst := func(k testKey, at int64) {
+		p.names.mu.Lock()
+		p.names.m[stationSource(k.sub())].SignedAt = at
+		p.names.mu.Unlock()
+	}
+	setFirst(old, now.Add(-time.Hour).Unix())
+	setFirst(struck, now.Add(-time.Hour).Unix())
+	p.bans.strike(banWho{class: banAddress, addr: ip}, "test") // since = now, the real clock
 	p.bans.strike(banWho{class: banToken, sub: struck.sub()}, "test")
+	setFirst(fresh, now.Unix()+1) // first given a token after the penalty began, whatever ts it signed
+
 	_, c, _, err := p.mintPersonal(ip, "test", old.signReq(mintRequest{TS: now.Unix()}))
 	if err != nil {
 		t.Fatalf("renewal of a key from before the penalty: %v", err)
 	}
+	if c.Iat < now.Unix() {
+		t.Fatalf("the renewed token's iat %d is before the penalty", c.Iat)
+	}
 	if wait, _ := p.bans.hold(banWho{class: banPersonal, addr: ip, sub: c.Sub, iat: c.Iat}); wait != 0 {
 		t.Errorf("the renewed token is held: %v", wait)
 	}
-	if _, _, _, err := p.mintPersonal(ip, "test", struck.signReq(mintRequest{TS: now.Unix()})); err == nil {
-		t.Error("a key with strikes renewed")
+	for name, k := range map[string]testKey{"a key with strikes": struck, "a key first given a token after the penalty": fresh, "a new key": newTestKey()} {
+		if _, _, _, err := p.mintPersonal(ip, "test", k.signReq(mintRequest{TS: now.Unix()})); err == nil {
+			t.Errorf("%s renewed", name)
+		}
 	}
-	if _, _, _, err := p.mintPersonal(ip, "test", newTestKey().signReq(mintRequest{TS: now.Unix()})); err == nil {
-		t.Error("a new key minted")
+}
+
+// A held mint is refused before the mint limit is charged, over either transport, so held requests cannot
+// use up a neighbor's room to renew.
+func TestHeldMintNotChargedToTheMintLimit(t *testing.T) {
+	p := banPipeline(t)
+	_, seed := newIssuerKey()
+	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
+	keysLimit = newLimiter("keys", 2)
+	t.Cleanup(func() { keysLimit = newLimiter("keys", keysPerMinute) })
+	const ip = "198.51.100.77"
+	p.bans.strike(banWho{class: banAddress, addr: ip}, "test")
+	h := httpHandler(p)
+	for range 5 {
+		r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(newTestKey().body(mintRequest{TS: time.Now().Unix()})))
+		r.RemoteAddr = ip + ":1"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "new key") {
+			t.Fatalf("held mint: %d %q", w.Code, w.Body.String())
+		}
+	}
+	if ok, _ := keysLimit.check(addrKey(ip), keysLimit.max); !ok {
+		t.Error("held mints were charged to the mint limit")
+	}
+}
+
+// The renewed set takes only keys that held a token before the penalty in force now, with no strikes: not a
+// key whose mint passed before a penalty began, nor every mint in log mode.
+func TestRenewedChecksEligibility(t *testing.T) {
+	b, clk := clockedTable(bansLog)
+	ip := "198.51.100.76"
+	b.strike(banWho{class: banAddress, addr: ip}, "test")
+	since := clk.now().Unix()
+	b.renewed(ip, "ed25519:new", since+1)
+	b.renewed(ip, "ed25519:never", 0)
+	b.strike(banWho{class: banToken, sub: "ed25519:struck"}, "test")
+	b.renewed(ip, "ed25519:struck", since-100)
+	b.renewed(ip, "ed25519:old", since-100)
+	if got := b.m["a:"+ip].renewed; len(got) != 1 || !got["ed25519:old"] {
+		t.Errorf("renewed = %v, want only ed25519:old", got)
+	}
+}
+
+// A /v0/stream reconnect loop is refused by the connect limit but strikes no one: every /v0 caller has a
+// token, and most tokens pass an address penalty that would hold their tokenless neighbors.
+func TestV0ConnectLoopDoesNotStrikeTheAddress(t *testing.T) {
+	p := banPipeline(t)
+	wsConnectLimit = newLimiter("connect", 1)
+	t.Cleanup(func() { wsConnectLimit = newLimiter("connect", connectsPerMinute) })
+	h := httpHandler(p)
+	for range 1 + 3*strikeFloor {
+		h.ServeHTTP(httptest.NewRecorder(), reqFrom("GET", "/v0/stream", "203.0.113.95", ""))
+	}
+	if strikes, _ := p.bans.counters(); len(strikes) != 0 {
+		t.Errorf("strikes: %v", strikes)
 	}
 }
 
@@ -626,6 +695,10 @@ func TestV0HeldAfterHandshake(t *testing.T) {
 	_, msg, err := c.Read(ctx)
 	if err != nil || !strings.Contains(string(msg), "penalty") {
 		t.Errorf("v0 subscribe with a penalized token: %s %v", msg, err)
+	}
+	_, _, err = c.Read(ctx)
+	if ce := websocket.CloseStatus(err); ce != websocket.StatusPolicyViolation { // a reason past 123 bytes would close with 1011
+		t.Errorf("close status %v (%v), want policy violation", ce, err)
 	}
 }
 

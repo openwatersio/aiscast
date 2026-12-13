@@ -888,7 +888,7 @@
         "content": { "text/plain": { "schema": { "type": "string" } } }
       },
       "RateLimited": {
-        "description": "Over the per-address or per-station request limit, or held by a penalty. The body names the limit or the penalty and says what to do instead. On the endpoints that read data, a caller that keeps sending after its 429s earns strikes, and each strike holds every request from it for longer: 1 minute, 5 minutes, 30 minutes, 6 hours, then 24 hours. A held request's body starts with `held:`. A client that waits for `Retry-After` gets one penalty at most.",
+        "description": "Over the per-address or per-station request limit, or held by a penalty. The body names the limit or the penalty and says what to do instead. Everywhere but `/v1/receive`, a caller that keeps sending after its 429s earns strikes, and each strike holds every request from it for longer: 1 minute, 5 minutes, 30 minutes, 6 hours, then 24 hours. A held request's body starts with `held:`. A client that waits for `Retry-After` gets one penalty at most.",
         "headers": { "Retry-After": { "description": "Seconds until the limit's window or the penalty ends.", "schema": { "type": "integer" } } },
         "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited: 20 area and list queries on /v1/vessels a minute without a token. Retry in 41 s. For continuous updates subscribe to /v1/stream instead of polling. Limits and plans: https://github.com/openwatersio/aiscast/blob/main/docs/limits.md" } }
       }

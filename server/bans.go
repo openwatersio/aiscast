@@ -284,26 +284,28 @@ func (b *banTable) holdingLocked(who banWho, now time.Time) (string, time.Time) 
 	return "", time.Time{}
 }
 
-// mintHold is how long ip must wait before it may mint a token for the key sub, whose last token was signed
-// at signed (unix seconds, 0 for a new key): the time left on a penalty of the address or its /48, unless
-// the key held a token before the penalty began and has no strikes of its own, which is a renewal the
-// penalty passes as it passes the old token. 0 in log mode.
-func (b *banTable) mintHold(ip, sub string, signed int64) time.Duration {
+// mintHold is how long ip must wait before it may mint a token for the key sub, and the key of the penalty
+// that holds it. first is when the server first gave the key a token (unix seconds, 0 for a new key; see
+// stationNames.firstSigned). A penalty on the key's own token holds it anywhere. A penalty on the address or
+// its /48 holds it unless the key held a token before the penalty began and has no strikes of its own, which
+// is a renewal the penalty passes as it passes the old token. 0 in log mode. count counts a held request in
+// aiscast_ban_held_total.
+func (b *banTable) mintHold(ip, sub string, first int64, count bool) (time.Duration, string) {
 	who := whoAt(ip, nil)
 	if who.class == banExempt {
-		return 0
+		return 0, ""
 	}
-	iat := signed
-	if signed == 0 {
-		iat = math.MaxInt64 // a new key, held by any penalty
+	if first == 0 {
+		first = math.MaxInt64 // a new key, held by any penalty
 	}
-	wait, _ := b.hold(banWho{class: banPersonal, addr: who.addr, sub: sub, iat: iat})
-	return wait
+	return b.check(banWho{class: banPersonal, addr: who.addr, sub: sub, iat: first}, count)
 }
 
-// renewed notes that sub renewed at ip, so the address penalty holding ip, if any, passes its new token,
-// whose issue time falls inside the penalty.
-func (b *banTable) renewed(ip, sub string) {
+// renewed notes that sub was given a token at ip, so the address penalty holding ip, if any, passes the new
+// token, whose issue time falls inside the penalty. It checks again, under the lock and against the penalty
+// in force now, that the key held a token before that penalty began and has no strikes, since a penalty can
+// begin while a mint is under way, and log mode lets every mint through. first is as for mintHold.
+func (b *banTable) renewed(ip, sub string, first int64) {
 	who := whoAt(ip, nil)
 	if who.class == banExempt || b.n.Load() == 0 {
 		return
@@ -311,8 +313,11 @@ func (b *banTable) renewed(ip, sub string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
+	if t := b.m["t:"+sub]; first == 0 || (t != nil && (t.penalized(now) || t.decayed(now) > 0)) {
+		return
+	}
 	for _, k := range []string{"a:" + who.addr, wideKey(who.addr)} {
-		if e := b.m[k]; k != "" && e != nil && e.penalized(now) && len(e.renewed) < maxRenewed {
+		if e := b.m[k]; k != "" && e != nil && e.penalized(now) && first < e.since.Unix() && len(e.renewed) < maxRenewed {
 			if e.renewed == nil {
 				e.renewed = map[string]bool{}
 			}
@@ -324,8 +329,9 @@ func (b *banTable) renewed(ip, sub string) {
 // refused records that l refused the caller, and strikes each of the caller's subjects that has now been
 // refused strikeAfter(max) times inside a minute. Refusals are counted per limiter, since the anonymous and
 // personal budgets share a name. A subject already under penalty gains nothing: its refusals come from a
-// path that checks the penalty only later, as /v0/stream does, or from a token its address penalty passes,
-// and it escalates only by going past a limit again once the penalty ends. byAddr says the limit counts by address:
+// token its address penalty passes, and it escalates only by going past a limit again once the penalty ends.
+// That token's own strikes still count, from its own refusals, so a token that existed before the penalty
+// and keeps going is held too. byAddr says the limit counts by address:
 // the refusal is then the address's, and a personal token's too, since the token itself was refused, but
 // not a feeder, partner or paid token's, whose strikes come only from limits of its own. A limit that counts
 // by token leaves the address alone, since only the token went past it.
@@ -588,7 +594,7 @@ func (p *Pipeline) held(w http.ResponseWriter, who banWho) bool {
 	return true
 }
 
-// heldText is what a held caller reads, over HTTP, a stream, or MQTT's log.
+// heldText is what a held caller reads, over HTTP, in a stream's error frame, or from a refused mint.
 func (b *banTable) heldText(key string, wait time.Duration) string {
 	b.mu.Lock()
 	var d time.Duration
