@@ -1352,6 +1352,63 @@
           "sort": "desc"
         }
       }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Distinct tiles and boxes",
+      "description": "Per hour, not enforced: times an address went past the distinct tile budget (600 vessel tiles in 8 to 10 minutes) or box budget (200 area boxes on /v1/vessels and /mcp in the same window, below the feeder tier), by tier, and addresses dropped from a full table while still counting. An address crosses again only after falling to three quarters of the budget. The access log's distinct field has the count on each request.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 80
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum by (budget, tier) (increase(aiscast_distinct_crossings_total[1h]))",
+          "legendFormat": "crossed {{budget}}: {{tier}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "expr": "sum by (budget) (increase(aiscast_distinct_evicted_total[1h]))",
+          "legendFormat": "dropped from full table: {{budget}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
     }
   ]
 }

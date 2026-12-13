@@ -673,6 +673,7 @@ func (p *Pipeline) mcpFindInArea(ctx context.Context, _ *mcp.CallToolRequest, in
 	if err := mcpCheckBox(cl, b); err != nil {
 		return nil, mcpVessels{}, err
 	}
+	mcpCountBoxes(ctx, []bbox{b})
 	rows := p.mcpCollectIn(time.Now(), []bbox{b}, func(m uint32, v *vessel) bool {
 		return mcpMatch(in.Kind, in.Types, flag, m, v)
 	})
@@ -761,6 +762,7 @@ func (p *Pipeline) mcpFindNear(ctx context.Context, _ *mcp.CallToolRequest, in m
 	if err := mcpCheckBoxes(cl, boxes); err != nil {
 		return nil, mcpVessels{}, err
 	}
+	mcpCountBoxes(ctx, boxes)
 	rows := p.mcpCollectIn(time.Now(), boxes, func(m uint32, v *vessel) bool {
 		return m != in.MMSI && mcpMatch(in.Kind, in.Types, flag, m, v) && nm(lat, lon, v.Lat, v.Lon) <= radius
 	})
