@@ -463,6 +463,17 @@ groups:
           summary: ISED rounds are failing and no vessel has been checked in two days
           description: The registry endpoint is refusing every ask. journalctl -u aiscast | grep 'ised:' on the box for the error, and mind the pending bulk-access request before raising the rate.
 
+      # A station is flagged when its impossible jumps cover at least 5 vessels and 5% of what it heard in a day.
+      # Nothing acts on that but this alert. The gauge is absent while the station figures are stale, and a
+      # station heard first for a vessel makes another's honest reports jumps, so read both stations before acting.
+      - alert: StationFlagged
+        expr: max(aiscast_stations_flagged) > 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} stations are flagged for sending impossible jumps for many vessels'
+          description: Find them with state flagged in https://ais.openwaters.io/v1/stations and compare jump_vessels with vessels_24h. Revoke a token station with REVOKED_SUBS or block a UDP station with BLOCKED_STATIONS in /etc/aiscast.env, then restart.
+
       # Every rule above reads nothing when the samples stop, so their silence needs its own alert.
       - alert: MetricsMissing
         expr: absent(up{job="aiscast"} == 1)

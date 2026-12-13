@@ -239,23 +239,6 @@ func TestHistoricalContributorSourcesStayCC0(t *testing.T) {
 	}
 }
 
-// Corroboration is runtime state the archive cannot derive again, so each copy records it: set for a position only
-// an unauthenticated sender heard, clear for one from a trusted source.
-func TestCopiesRecordCorroboration(t *testing.T) {
-	recv := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
-	for _, c := range []struct {
-		source string
-		want   bool
-	}{{"udp:aaaa", true}, {"kystverket", false}} {
-		p, written := recordingPipeline(t)
-		p.ingestLine(Reception{Source: c.source, Station: c.source, RecvTime: recv, Body: testSentence})
-		pts := written()
-		if len(pts) != 1 || pts[0].uncorroborated != c.want {
-			t.Fatalf("%s: written %+v, want one copy with uncorroborated %v", c.source, pts, c.want)
-		}
-	}
-}
-
 // A multipart message's sentences are exactly its own. Real traffic from one station: part 1 of sequence 7
 // never completed, then sequence 9 arrived whole. And another station sends parts in reverse order, which still
 // assembles with both sentences.

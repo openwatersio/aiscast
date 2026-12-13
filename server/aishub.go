@@ -60,10 +60,6 @@ func (f *udpFeeder) send(p *Pipeline, ev *Event) {
 	if !feedable(ev) {
 		return
 	}
-	if ev.LowTrust && !ev.Corroborated { // UDP traffic nobody else has heard stays local until corroborated
-		p.stats.uncorroborated.Add(1)
-		return
-	}
 	ch := ev.Channel
 	if ch == 0 {
 		ch = 'A'

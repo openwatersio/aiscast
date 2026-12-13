@@ -27,7 +27,6 @@ const (
 	distinctTilesPer10Min                     = 600          // per address: distinct vessel tiles in the last 8 to 10 minutes; a map view is ~20, and the world at z5 is 1,024 (distinct.go, not enforced)
 	distinctBoxesPer10Min                     = 100          // per address below the feeder tier: distinct area boxes on /v1/vessels and /mcp in the same window; 648 boxes of anonArea cover the world, and anonAreaPerMinute reaches this in 5 minutes (distinct.go, not enforced)
 	udpLinesPerMinute                         = 30000        // ≈500 sentences/s per source address
-	corroborationWindow                       = time.Hour    // a low-trust position counts as corroborated this long after a trusted source heard the vessel
 	implausibleKnots                          = 120.0        // positions implying faster than this are dropped
 	implausibleJumpNM                         = 10.0         // ...but only once the jump is this far; nearer than that, source jitter dominates
 )
@@ -90,13 +89,6 @@ func netKey(ip string) string {
 		return v4.String()
 	}
 	return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
-}
-
-// lowTrust marks sources that cannot be authenticated: UDP senders, named by hash or by their own AIVDO, and the
-// volunteer receptions a node gets from its hub, which the hub streams before it has corroborated a UDP sender's and
-// which name no station this node can check. None corroborates a vessel, and all wait for corroboration.
-func lowTrust(source string) bool {
-	return strings.HasPrefix(source, "udp:") || strings.HasPrefix(source, "mmsi:") || strings.HasPrefix(source, peerSource+":")
 }
 
 // ---- concurrent stream accounting: per token sub and per address ----

@@ -527,6 +527,7 @@ func TestStationFlagsFromClickHouse(t *testing.T) {
 	}
 	pts := []trackPoint{
 		at("udp:held", 1, nil), at("udp:held", 2, nil), at("station:a", 3, nil), at("station:c", 3, nil),
+		at("udp:jumpsonly", 12, jump("")), // a station with no usable report has no hour, and is counted all the same
 		// Another station's copy of a late report is late too and says nothing of that station, and neither does a
 		// feed's late copy of a report already heard.
 		at("station:c", 4, func(pt *trackPoint) { pt.dup, pt.stale, pt.implausible = true, true, true }),
@@ -555,6 +556,9 @@ func TestStationFlagsFromClickHouse(t *testing.T) {
 	}
 	if got, want := counts["station:a"].flags, (stationFlags{Late: 3, Jumps: 5, JumpVessels: 4, DisputedVessels: 2}); got != want || !counts["station:a"].flagged {
 		t.Errorf("station:a is flagged %+v, want %+v", got, want)
+	}
+	if got := counts["udp:jumpsonly"]; got.flags != (stationFlags{Jumps: 1, JumpVessels: 1}) || !got.flagged {
+		t.Errorf("udp:jumpsonly, which sent only a jump, is flagged %+v", got.flags)
 	}
 	if got := counts["station:c"]; got.flags != (stationFlags{}) || !got.flagged {
 		t.Errorf("station:c, which sent only copies, is flagged %+v", got.flags)
