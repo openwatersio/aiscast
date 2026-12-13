@@ -42,10 +42,8 @@
     // the .dev.vars.e2e that playwright.config.ts writes overrides this address with it. Nothing
     // listens on port 0, so a render fails rather than reaching production if the override is lost.
     "e2e": {
-      "services": [
-        { "binding": "OG", "service": "openwaters-og" },
-        { "binding": "STATIONS", "service": "openwaters-stations" },
-      ],
+      // No STATIONS: a local stations binding answers 503, so the index comes from openwaters.io.
+      "services": [{ "binding": "OG", "service": "openwaters-og" }],
       "vars": { "AIS_API": "http://127.0.0.1:0" },
     },
   },
