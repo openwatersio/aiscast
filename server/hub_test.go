@@ -25,6 +25,8 @@ func testPipeline(t *testing.T) *Pipeline {
 	httpLimit = newLimiter("http", httpLimit.max) // and requests
 	anonAreaLimit, personalAreaLimit = newLimiter("area", anonAreaLimit.max), newLimiter("area", personalAreaLimit.max)
 	anonTrackLimit = newLimiter("track", anonTrackLimit.max)
+	tileLimit = newLimiter("tiles", tileLimit.max)
+	distinctTiles, distinctBoxes = newDistinctBudget("tiles", distinctTiles.max), newDistinctBudget("boxes", distinctBoxes.max)
 	return newPipeline(newArchive("", nil))
 }
 
