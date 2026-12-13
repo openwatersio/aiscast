@@ -115,6 +115,7 @@ func (p *Pipeline) serveVesselTile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "tile not allowed for this key", http.StatusBadRequest)
 		return
 	}
+	countDistinctTile(r, z, x, y, cl)
 	// Everything above is about the caller; the tile itself depends only on the coordinates and filters.
 	vals.Del("key")
 	now := time.Now()

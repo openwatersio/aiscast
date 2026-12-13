@@ -210,6 +210,7 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "aiscast_limit_refusals_total{limit=%q,tier=%q} %d\n", k[0], k[1], refusals[k])
 	}
 	p.writeBanMetrics(w)
+	writeDistinctMetrics(w)
 	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted")
 	fmt.Fprintf(w, "aiscast_keys_minted_total %d\n", p.stats.keysMinted.Load())
 	metricHead(w, "aiscast_keys_unsigned_refused_total", "counter", "personal token requests refused for not being signed with the key: clients that need updating")

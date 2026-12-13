@@ -570,6 +570,7 @@ func (p *Pipeline) serveVessels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
+	countDistinctBoxes(r.Context(), limitKey(r), s.boxes, cl)
 	now := time.Now()
 	deep := (rules.areaAge == 0 || rules.areaAge > vesselTTL) && (len(s.boxes) > 0 || s.everything)
 	var emitted map[uint32]int // each vessel the cache answered, and its index in features
