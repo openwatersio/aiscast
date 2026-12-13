@@ -1,5 +1,5 @@
 /**
- * The Slackwater station pages near a vessel, from the index slackwater.xyz publishes beside
+ * The Slackwater station pages near a vessel, from the index openwaters.io publishes beside
  * its sitemaps. Linking them from vessel pages gives crawlers paths into station pages that
  * nothing else links to.
  */
@@ -8,13 +8,13 @@ import { isStationId, type NearbyStation } from "./slackwater";
 
 export type { NearbyStation };
 
-const ORIGIN = "https://slackwater.xyz";
-const INDEX_URL = `${ORIGIN}/stations.json`;
+const ORIGIN = "https://openwaters.io";
+const INDEX_URL = `${ORIGIN}/tides/_app/stations.json`;
 
 /** Past this, a station describes some other water than the vessel's. */
 const REACH_KM = 50;
 
-// The index changes when the station database does, a few times a month. slackwater.xyz serves it
+// The index changes when the station database does, a few times a month. openwaters.io serves it
 // as a static asset in about a tenth of a second and asks for revalidation on every fetch, so the
 // edge keeps no copy of its own; an isolate keeps its parsed copy for six hours. After a failure
 // an isolate goes five minutes without asking and keeps linking its last copy, for a day at most,
@@ -55,8 +55,8 @@ export interface StationIndex {
 }
 
 // The site's own station URLs. The origin is ours, never the index's, so a bad index can only
-// ever point at a slackwater.xyz path.
-const STATION_PATH = /^\/(tides|currents)\/[a-z0-9-]+(\/[a-z0-9-]+)*\/$/;
+// ever point at an openwaters.io path.
+const STATION_PATH = /^\/(tides|currents)\/en\/[a-z0-9-]+(\/[a-z0-9-]+)*\/$/;
 
 function km(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const rad = Math.PI / 180;
@@ -106,7 +106,7 @@ const isStation = (s: unknown): s is IndexedStation => {
 function readIndex(body: unknown): StationIndex | undefined {
   const listed = (body as { stations?: unknown } | null)?.stations;
   const stations = Array.isArray(listed) ? listed.filter(isStation) : [];
-  // Entries this can't read mean slackwater.xyz changed its format, which nothing else would show.
+  // Entries this can't read mean the index changed its format, which nothing else would show.
   const unread = (Array.isArray(listed) ? listed.length : 0) - stations.length;
   if (unread) console.warn(`slackwater: stations.json has ${unread} of ${Array.isArray(listed) ? listed.length : 0} entries this can't read`);
   if (!stations.length) {

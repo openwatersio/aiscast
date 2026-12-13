@@ -103,7 +103,7 @@ test.describe("Slackwater tide widget", () => {
   });
 
   // The ferry's synthetic position is beside Port Angeles, a NOAA tide station the tides API
-  // predicts, so slackwater.xyz's index gives its page a station to draw.
+  // predicts, so the openwaters.io station index gives its page a station to draw.
   async function openFerry(page: Page) {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -132,7 +132,7 @@ test.describe("Slackwater tide widget", () => {
     // takes it is out of the accessibility tree, so the station's own link stays the one way there.
     const station = await card.getByRole("link", { name: /^Tides: / }).first().getAttribute("href");
     await expect(card.getByRole("link", { name: /Slackwater database/ })).toHaveCount(0);
-    await page.context().route("https://slackwater.xyz/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>Station</title>" }));
+    await page.context().route("https://openwaters.io/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>Station</title>" }));
     const opened = page.context().waitForEvent("page");
     // A real click at the curve's middle, which the link laid over it has to catch. The card sits
     // below the vessel's photos in the panel, so the curve is scrolled into view first.

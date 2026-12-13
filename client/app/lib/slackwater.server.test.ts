@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetStationIndex, nearbyResponse, nearestStations, slackwaterStations, type StationIndex } from "./slackwater.server";
 
 const INDEX: StationIndex = {
-  origin: "https://slackwater.xyz",
+  origin: "https://openwaters.io",
   stations: [
-    { id: "chs-active-pass", kind: "current", predictions: false, path: "/currents/ca/bc/active-pass/", name: "Active Pass", latitude: 48.8617, longitude: -123.3133 },
-    { id: "chs-porlier-pass", kind: "current", predictions: false, path: "/currents/ca/bc/porlier-pass/", name: "Porlier Pass", latitude: 49.0133, longitude: -123.585 },
-    { id: "chs-fulford-harbour", kind: "tide", predictions: false, path: "/tides/ca/bc/fulford-harbour/", name: "Fulford Harbour", latitude: 48.7694, longitude: -123.45 },
-    { id: "ticon/crofton_bc-7450-can-meds", kind: "tide", predictions: true, path: "/tides/ca/bc/crofton/", name: "Crofton", latitude: 48.8667, longitude: -123.6333 },
-    { id: "noaa/9447130", kind: "tide", predictions: true, path: "/tides/us/wa/seattle/", name: "Seattle", latitude: 47.6026, longitude: -122.3393 },
+    { id: "chs-active-pass", kind: "current", predictions: false, path: "/currents/en/ca/bc/active-pass/", name: "Active Pass", latitude: 48.8617, longitude: -123.3133 },
+    { id: "chs-porlier-pass", kind: "current", predictions: false, path: "/currents/en/ca/bc/porlier-pass/", name: "Porlier Pass", latitude: 49.0133, longitude: -123.585 },
+    { id: "chs-fulford-harbour", kind: "tide", predictions: false, path: "/tides/en/ca/bc/fulford-harbour/", name: "Fulford Harbour", latitude: 48.7694, longitude: -123.45 },
+    { id: "ticon/crofton_bc-7450-can-meds", kind: "tide", predictions: true, path: "/tides/en/ca/bc/crofton/", name: "Crofton", latitude: 48.8667, longitude: -123.6333 },
+    { id: "noaa/9447130", kind: "tide", predictions: true, path: "/tides/en/us/wa/seattle/", name: "Seattle", latitude: 47.6026, longitude: -122.3393 },
   ],
 };
 
@@ -20,10 +20,10 @@ describe("nearestStations", () => {
   it("leads with the nearest tide station the API predicts, carrying its ID, then the rest nearest first", () => {
     const near = nearestStations(INDEX, ...QUINSAM);
     expect(near.map((s) => [s.kind, s.name, s.url, s.id])).toEqual([
-      ["tide", "Crofton", "https://slackwater.xyz/tides/ca/bc/crofton/", "ticon/crofton_bc-7450-can-meds"],
-      ["current", "Porlier Pass", "https://slackwater.xyz/currents/ca/bc/porlier-pass/", undefined],
-      ["tide", "Fulford Harbour", "https://slackwater.xyz/tides/ca/bc/fulford-harbour/", undefined],
-      ["current", "Active Pass", "https://slackwater.xyz/currents/ca/bc/active-pass/", undefined],
+      ["tide", "Crofton", "https://openwaters.io/tides/en/ca/bc/crofton/", "ticon/crofton_bc-7450-can-meds"],
+      ["current", "Porlier Pass", "https://openwaters.io/currents/en/ca/bc/porlier-pass/", undefined],
+      ["tide", "Fulford Harbour", "https://openwaters.io/tides/en/ca/bc/fulford-harbour/", undefined],
+      ["current", "Active Pass", "https://openwaters.io/currents/en/ca/bc/active-pass/", undefined],
     ]);
   });
 
@@ -70,15 +70,15 @@ describe("nearestStations", () => {
   });
 
   it("keeps the nearest current station among the links however many tide stations are nearer", () => {
-    const tides = Array.from({ length: 6 }, (_, i) => ({ kind: "tide" as const, path: `/tides/ca/bc/s${i}/`, name: `S${i}`, latitude: 48.8657 + i / 1000, longitude: -123.63606 }));
-    const current = { kind: "current" as const, path: "/currents/ca/bc/far/", name: "Far", latitude: 48.9, longitude: -123.63606 };
+    const tides = Array.from({ length: 6 }, (_, i) => ({ kind: "tide" as const, path: `/tides/en/ca/bc/s${i}/`, name: `S${i}`, latitude: 48.8657 + i / 1000, longitude: -123.63606 }));
+    const current = { kind: "current" as const, path: "/currents/en/ca/bc/far/", name: "Far", latitude: 48.9, longitude: -123.63606 };
     expect(nearestStations({ ...INDEX, stations: [current, ...tides] }, ...QUINSAM).map((s) => s.name)).toEqual(["S0", "S1", "S2", "S3", "Far"]);
   });
 
   it("lists five stations at most", () => {
     const many: StationIndex = {
       ...INDEX,
-      stations: Array.from({ length: 9 }, (_, i) => ({ kind: "tide" as const, path: `/tides/ca/bc/s${i}/`, name: `S${i}`, latitude: 48.8657 + i / 100, longitude: -123.63606 })),
+      stations: Array.from({ length: 9 }, (_, i) => ({ kind: "tide" as const, path: `/tides/en/ca/bc/s${i}/`, name: `S${i}`, latitude: 48.8657 + i / 100, longitude: -123.63606 })),
     };
     expect(nearestStations(many, ...QUINSAM).map((s) => s.name)).toEqual(["S0", "S1", "S2", "S3", "S4"]);
   });
@@ -97,10 +97,11 @@ describe("nearestStations", () => {
       origin: "https://evil.example",
       stations: [
         { kind: "tide", path: "//evil.example/tides/", name: "Elsewhere", latitude: 48.8657, longitude: -123.63606 },
-        { kind: "tide", path: "/tides/ca/bc/crofton/", name: "Crofton", latitude: 48.8667, longitude: -123.6333 },
+        { kind: "tide", path: "/tides/ca/bc/sidney/", name: "No language", latitude: 48.8657, longitude: -123.63606 },
+        { kind: "tide", path: "/tides/en/ca/bc/crofton/", name: "Crofton", latitude: 48.8667, longitude: -123.6333 },
       ],
     };
-    expect(nearestStations(index, 48.8657, -123.63606).map((s) => s.url)).toEqual(["https://slackwater.xyz/tides/ca/bc/crofton/"]);
+    expect(nearestStations(index, 48.8657, -123.63606).map((s) => s.url)).toEqual(["https://openwaters.io/tides/en/ca/bc/crofton/"]);
   });
 });
 
@@ -114,13 +115,13 @@ describe("slackwaterStations", () => {
     expect((await slackwaterStations(48.8657, -123.63606))?.map((s) => s.name)).toEqual(NEAR);
     expect((await slackwaterStations(47.6, -122.34))?.map((s) => s.name)).toEqual(["Seattle"]);
     expect(fetch).toHaveBeenCalledOnce();
-    expect(String((fetch.mock.calls[0] as unknown[])[0])).toBe("https://slackwater.xyz/stations.json");
+    expect(String((fetch.mock.calls[0] as unknown[])[0])).toBe("https://openwaters.io/tides/_app/stations.json");
   });
 
   it.each([
     ["is missing", () => new Response("Not found", { status: 404 })],
     ["is not JSON", () => new Response("<html>", { status: 200 })],
-    ["has no stations", () => Response.json({ origin: "https://slackwater.xyz" })],
+    ["has no stations", () => Response.json({ origin: "https://openwaters.io" })],
   ])("says it has no index, warns, and does not throw, when the index %s", async (_, answer) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.stubGlobal("fetch", vi.fn(async () => answer()));
@@ -144,7 +145,7 @@ describe("slackwaterStations", () => {
 
   it("warns when an index loses entries to a format it doesn't read", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const renamed = { kind: "tide", path: "/tides/ca/bc/sidney/", name: "Sidney", lat: 48.65, lon: -123.4 };
+    const renamed = { kind: "tide", path: "/tides/en/ca/bc/sidney/", name: "Sidney", lat: 48.65, lon: -123.4 };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...INDEX, stations: [renamed, ...INDEX.stations] })));
     await slackwaterStations(48.8657, -123.63606);
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^slackwater: .*1 of 6/));
@@ -161,21 +162,21 @@ describe("slackwaterStations", () => {
   });
 
   it("drops a bad entry rather than the whole index", async () => {
-    const bad = { kind: "wave", path: "/tides/x/", name: "Wave", latitude: null, longitude: 1 };
+    const bad = { kind: "wave", path: "/tides/en/x/", name: "Wave", latitude: null, longitude: 1 };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...INDEX, stations: [bad, ...INDEX.stations] })));
     expect((await slackwaterStations(48.8657, -123.63606))?.map((s) => s.name)).toEqual(NEAR);
   });
 
-  it("reads the index slackwater.xyz publishes, attribution table and all, and links without it", async () => {
+  it("reads the index openwaters.io publishes, attribution table and all, and links without it", async () => {
     // The live shape: each station points into a list of notices, which the station page displays.
     const published = {
-      origin: "https://slackwater.xyz",
+      origin: "https://openwaters.io",
       license: "https://github.com/openwatersio/slackwater-database#license",
       attributions: ["Slackwater database (https://github.com/openwatersio/slackwater-database)"],
       stations: [
         ...INDEX.stations.map((s) => ({ ...s, attribution: 0 })),
         // A station whose notice index points nowhere is still linked: the vessel page shows none.
-        { kind: "tide", path: "/tides/ca/bc/vesuvius/", name: "Vesuvius", latitude: 48.8657, longitude: -123.63606, attribution: 9 },
+        { kind: "tide", path: "/tides/en/ca/bc/vesuvius/", name: "Vesuvius", latitude: 48.8657, longitude: -123.63606, attribution: 9 },
       ],
     };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(published)));
@@ -184,13 +185,13 @@ describe("slackwaterStations", () => {
 
   it("drops an entry whose kind and path disagree, or that has no name", async () => {
     const nearby = { latitude: 48.8657, longitude: -123.63606 };
-    const misfiled = { ...nearby, kind: "tide", path: "/currents/ca/bc/stuart-channel/", name: "Stuart Channel" };
-    const nameless = { ...nearby, kind: "current", path: "/currents/ca/bc/nameless/", name: " " };
+    const misfiled = { ...nearby, kind: "tide", path: "/currents/en/ca/bc/stuart-channel/", name: "Stuart Channel" };
+    const nameless = { ...nearby, kind: "current", path: "/currents/en/ca/bc/nameless/", name: " " };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...INDEX, stations: [misfiled, nameless, ...INDEX.stations] })));
     expect((await slackwaterStations(48.8657, -123.63606))?.map((s) => s.name)).toEqual(NEAR);
   });
 
-  it("leaves caching to slackwater.xyz's own headers, and names itself", async () => {
+  it("leaves caching to openwaters.io's own headers, and names itself", async () => {
     // Overriding the edge's TTL would keep a bad 200 for as long as a good one.
     const fetch = vi.fn(async () => Response.json(INDEX));
     vi.stubGlobal("fetch", fetch);
