@@ -70,7 +70,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "CPU",
-      "description": "vCPU in use. The alerts fire at 2 and 4 vCPU as 30-minute means.",
+      "description": "Live process vCPU. The 4 and 6 vCPU lines are references; alerts evaluate 30-minute means.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -112,11 +112,11 @@
               },
               {
                 "color": "orange",
-                "value": 2
+                "value": 4
               },
               {
                 "color": "red",
-                "value": 4
+                "value": 6
               }
             ]
           }
