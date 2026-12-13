@@ -23,7 +23,7 @@ import (
 
 // mcpVersion is the tool-set version clients see; server.json at the repo root carries the same number
 // and the two are checked against each other in mcp_test.go. Bump on any change to a tool or its schema.
-const mcpVersion = "0.18.3"
+const mcpVersion = "0.18.4"
 
 const (
 	mcpDefaultLimit    = 50  // rows per call unless asked; ~120 B of JSON each keeps a page under 10k tokens
@@ -39,7 +39,7 @@ const mcpInstructions = `Open Waters AIS (https://openwaters.io/ais/) is the ope
 - Live terrestrial coverage is strongest in the Nordics and wherever volunteer receivers are; elsewhere positions come from partner aggregates, mostly AISHub, which runs about a minute behind. get_coverage reports each source's current delay, also published at https://ais.openwaters.io/v1/stats. A region without reports may have gaps in coverage.
 - A position is the last report heard. find_vessels_in_area and find_vessels_near return vessels heard in the last 30 minutes. get_vessels and search_vessels_by_name also find vessels heard earlier, with the last position the network heard from them. Each row's seen and age_s give the time and age of its last report.
 - Destination, ETA, draught, dimensions, call sign, and IMO come from a vessel's static data, which it sends every six minutes, so a vessel heard for the first time may lack them. Flag comes from the MMSI's maritime identification digits and is present when those are known. The ETA gives the month and day of the next expected arrival, without a year.
-- Anonymous calls may cover 100 square degrees and look up 10 vessels by MMSI per call. A free personal token from ` + mcpTokenURL + `, sent as an Authorization: Bearer header, raises that to 400 square degrees and 50 vessels. A tool says so when a call exceeds its limit.
+- Anonymous calls may cover 100 square degrees and look up 10 vessels by MMSI per call. A free personal token from ` + mcpTokenURL + `, sent as an Authorization: Bearer header, raises that to 400 square degrees and 50 vessels. A tool says so when a call exceeds its limit, with how long until the limit allows it. A caller that keeps calling past a limit is refused every request for a penalty that grows with each repeat, from one minute to a day; the refusal gives the time left.
 - Looking vessels up by IMO number needs a feeder or partner token; every tier sees the IMO in the vessels it gets back. A feeder token is a personal token whose station feeds the network. One IMO can be reported by several vessels: a ship that changed flag keeps its IMO under a new MMSI, and some vessels send placeholder numbers such as 1234567.
 - The credit lines in each result's attribution field are required wherever the data is displayed.
 - A supplement to onboard AIS, never a substitute, and not for safety of navigation.
@@ -85,6 +85,7 @@ func (p *Pipeline) mcpCharge(ctx context.Context, pick func(*Claims) *limiter) e
 		return nil
 	}
 	p.refuse(l.name, tierOf(cl))
+	p.bans.refused(callerFrom(ctx), l, l.max, true)
 	return errors.New(refusalText(l, l.max, tierOf(cl), wait))
 }
 

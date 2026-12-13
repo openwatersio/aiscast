@@ -50,7 +50,8 @@ type Claims struct {
 	MMSIs int      `json:"mmsis,omitempty"` // max MMSIs and IMOs per subscription, an IMO following up to maxMMSIsPerIMO vessels (0 = unlimited)
 	RPM   *int     `json:"rpm,omitempty"`   // HTTP requests per minute per sub (nil = per-address default, 0 = unlimited)
 
-	Feeder bool `json:"-"` // earned for this connection: the token's station, or a UDP station on its network, is feeding (see tiers.go)
+	Feeder    bool `json:"-"` // earned for this connection: the token's station, or a UDP station on its network, is feeding (see tiers.go)
+	FeederOwn bool `json:"-"` // Feeder, earned by the token's own stations rather than its network's
 }
 
 // allowsMMSIs: a subscription may follow at most this many vessels by MMSI or IMO (0 = unlimited).
@@ -544,8 +545,19 @@ func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c
 		}
 		return "", Claims{}, "", ferr
 	}
+	// An address under penalty mints no new keys. A key that held a token before the penalty began, with no
+	// strikes of its own, may renew, so a neighbor whose short-lived token expires keeps working.
+	sub := k.sub()
+	if wait := p.bans.mintHold(ip, sub, p.names.lastSigned(stationSource(sub))); wait > 0 {
+		return "", Claims{}, "", &mintError{status: http.StatusTooManyRequests, retry: wait, msg: fmt.Sprintf("held: this address is under a penalty and cannot be given a token for a new key. Retry in %d s. Limits: %s", retrySecs(wait), limitsURL)}
+	}
+	defer func() {
+		if err == nil {
+			p.bans.renewed(ip, sub) // its new token carries the penalty's time, and must pass it like the old one
+		}
+	}()
 	now := time.Now()
-	c = personalClaims(kid, k.sub(), now)
+	c = personalClaims(kid, sub, now)
 	// A key the station record has signed for before is renewing, whatever address it comes from and however
 	// long ago; only a new key takes a place in the address's hour.
 	if !p.names.signedBefore(stationSource(c.Sub)) {
@@ -593,7 +605,10 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST {\"pubkey\": \"<base64url public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
 		return
 	}
-	if p.limited(w, keysLimit, limitKey(r)) {
+	// Minting is the address's act, whatever token the request carries. A penalty is checked in mintPersonal,
+	// once the key is known, since a key that held a token before the penalty may renew.
+	who := addrWho(r)
+	if p.limited(w, keysLimit, limitKey(r), who) {
 		return
 	}
 	var req mintRequest

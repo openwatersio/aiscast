@@ -49,6 +49,25 @@ aiscast rate-limits every HTTP endpoint per network address:
 
 A request past a limit gets a `429` with a `Retry-After` header. The body names the limit and says what to do instead.
 
+## Penalties
+
+A client that keeps sending after its `429`s earns a strike. During a penalty, aiscast refuses every request it makes to an endpoint with a limit before doing any work for it: a `429` with `Retry-After` over HTTP, whose body starts with `held:` and names the penalty, an error frame on `/v0/stream` once the subscription names the token, and CONNACK code 3 on MQTT.
+
+- A strike is a minute in which a caller is refused, by one limit, as many times as that limit allows in a minute, and at least 10 times. A client that stops at its first `429` never gets there, even with a burst of requests still in flight. Reaching it means sending twice the limit in a minute and ignoring every refusal along the way. A tight reconnect loop is the same rule applied to the connection limit.
+- Each strike sets a longer penalty: 1 minute, 5 minutes, 30 minutes, 6 hours, then 24 hours for every strike after that. A caller earns at most one strike a minute. Each full day without a new strike forgives one.
+- Requests refused during a penalty do not add strikes. A caller that is still going past its limits when the penalty ends earns the next one.
+- A client that waits for `Retry-After` gets one strike at most.
+- Without a token, the strike goes to the address. With a personal token, it goes to the token and to the address, since anyone can mint another token. A personal token is only struck for refusals it got itself, so a neighbor refused once at a shared address is not struck along with the client that went past the limit.
+- An address under penalty cannot be given a token for a new key over `/v1/keys` or the `register` frame. A personal token issued after the penalty began is held at that address too. A personal token issued before the penalty passes it, unless the token has strikes of its own. A key that held a token before the penalty can renew it during the penalty, under the same condition, and the new token passes too. This way, one client behind a campus or carrier NAT does not lock out neighbors who already hold tokens.
+- Feeder, partner, and paid tokens, and personal tokens whose own station earns the feeder tier, earn strikes for the token only, and only from limits that count by the token, such as stream connections. A penalty on their address does not hold them.
+- A personal token that gets the feeder tier from its network's UDP stations is treated as a personal token here.
+- A token that carries its own request limit is never struck or held. Its limit still applies.
+- When 8 IPv6 /64s inside one /48 are under penalty at the same time, the /48 earns a strike, and its penalty holds every address inside it.
+- Sending data over an open connection, `/v1/receive`, and UDP are never penalized. A feeder past its publish or post limit loses what it sent over the limit. A penalty does hold a feeder token's new stream and MQTT connections.
+- A penalty does not close streams that are already open.
+
+Penalties are kept in memory. A restart clears every strike and penalty.
+
 A token can carry its own request limit. aiscast then counts requests to the endpoints that share the request limit by the name the token was issued to, not by address, so a server that shares its address with other clients keeps its own budget. Tokens issued to the same name, such as a token and its replacement, share one budget. The limit can also be lifted altogether, and then the tile limit no longer applies either. Write to hello@openwaters.io if you need one.
 
 Behind the proxy, the client address is the last hop of `X-Forwarded-For`. Every per-address limit on requests, connections, and tokens counts an IPv6 /64 as one address. The UDP limit counts each source address, since each is its own station. aiscast disconnects a client that cannot keep up with its stream (1,024 queued events) and gives a close reason.

@@ -225,7 +225,9 @@ func wsWrite(ctx context.Context, c *websocket.Conn, b []byte) error {
 }
 
 func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
-	if p.limited(w, wsConnectLimit, limitKey(r)) {
+	// The token arrives after the handshake, so a penalty is checked once it does; a reconnect loop strikes
+	// the address, the only identity there is yet.
+	if p.limited(w, wsConnectLimit, limitKey(r), addrWho(r)) {
 		return
 	}
 	c, err := websocket.Accept(w, r, wsOpts)
@@ -274,6 +276,11 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		}
 		if msg == "" {
 			noteClaims(r, cl)
+		}
+		if msg == "" && release == nil {
+			if wait, key := p.bans.hold(whoAt(ip, cl)); wait > 0 {
+				msg = p.bans.heldText(key, wait)
+			}
 		}
 		if msg == "" && release == nil {
 			var err error
@@ -427,7 +434,9 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	// socket waiting up to the CONNECT deadline, so a looser address-keyed ceiling bounds those.
 	connectChecked := cl != nil || !offersMQTT(r)
 	if !connectChecked {
-		if p.limited(w, mqttAdmitLimit, limitKey(r)) {
+		// Not held or struck: the address is all that is known, and the feeder tokens that CONNECT
+		// names are not held by an address penalty. serveMQTT checks once CONNECT names the token.
+		if p.limited(w, mqttAdmitLimit, limitKey(r), banWho{}) {
 			return
 		}
 	} else if p.connectLimited(w, cl, r) {
@@ -600,6 +609,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 				if !keysLimit.allow(addrKey(ip)) { // before the mint, so spammed frames don't pay key derivation
 					p.refuse("keys", "anonymous")
+					p.bans.refused(whoAt(ip, nil), keysLimit, keysLimit.max, true)
 					errf("rate limited")
 					continue
 				}

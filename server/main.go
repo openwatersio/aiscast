@@ -301,6 +301,7 @@ func routes(p *Pipeline) map[string]http.HandlerFunc {
 		"/openapi.json":                  p.api(corsHeaders, serveOpenAPI),
 
 		"/v1/admin/stations/{station_id}/name": p.serveStationRename,
+		"/v1/admin/bans":                       p.serveBans,
 	}
 }
 

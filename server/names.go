@@ -450,6 +450,17 @@ func reservedName(lower string) bool {
 	return false
 }
 
+// lastSigned is the ts of the last signed mint accepted for the station id, 0 if none: when its key last
+// held a new token.
+func (n *stationNames) lastSigned(id string) int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if m := n.m[id]; m != nil {
+		return m.SignedTS
+	}
+	return 0
+}
+
 // signedBefore reports whether a signed mint has been accepted for the station id: its key has held a token.
 func (n *stationNames) signedBefore(id string) bool {
 	n.mu.Lock()
