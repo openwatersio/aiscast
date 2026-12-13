@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
 import { PageTitle, Panel } from "../components/Panel";
 import { Activity, Plus } from "lucide-react";
 import { ChipRow, ClearChip, MenuChip } from "../components/ui/Chip";
 import { IconBadge, List, ListRow, StationTitle, StatusDot } from "../components/ui/List";
 import { Section } from "../components/ui/Section";
-import { isVolunteer, stationStatus, stationTitles, uptimePercent } from "../lib/ais";
+import { isTokenStation, isVolunteer, stationStatus, stationTitles, uptimePercent } from "../lib/ais";
 import { browserAuth, getCoverage, getStations, type ApiAuth, type Station } from "../lib/api";
 import { serverEnv } from "../lib/context";
 import { useLive } from "../lib/live";
-import { CONTRIBUTE, CONTRIBUTE_PROMPT } from "../lib/links";
+import { CONTRIBUTE, CONTRIBUTE_PROMPT, TOKEN } from "../lib/links";
 import { pageMeta, SITE } from "../lib/meta";
 import type { Route } from "./+types/stations";
 
@@ -55,6 +56,42 @@ const SORTS: Array<{ value: Sort; label: string; chip: string; of(s: Station): n
 function LiveCount({ stations }: { stations: Station[] }) {
   const live = stations.filter((s) => stationStatus(s.last_age_s) === "live").length;
   return <span title={`${n(live)} of ${n(stations.length)} live now`}>{`${n(live)}/${n(stations.length)}`}</span>;
+}
+
+function FindStation() {
+  const [id, setId] = useState("");
+  useEffect(() => {
+    try {
+      const sub = JSON.parse(localStorage.getItem("aiscast.token") ?? "null")?.claims?.sub;
+      if (typeof sub === "string" && isTokenStation(`station:${sub}`)) setId(`station:${sub}`);
+    } catch {
+      // Private browsing can block storage. Public IDs work without it.
+    }
+  }, []);
+  const valid = isTokenStation(id);
+  return (
+    <details className="mt-2 text-subhead">
+      <summary className="cursor-pointer py-2 text-accent">Find my station</summary>
+      <label>
+        Public station ID
+        <input
+          className="my-2 block w-full rounded-lg bg-surface-tile p-3 font-mono"
+          placeholder="station:ed25519:…"
+          autoComplete="off"
+          spellCheck={false}
+          value={id}
+          onChange={(e) => setId(e.target.value.trim())}
+        />
+      </label>
+      {valid ? (
+        <Link className="block py-2 text-accent" to={`/stations/${id}?setup=1`}>Check my station</Link>
+      ) : (
+        <p className="text-fg-secondary">
+          Use the public ID starting with station:ed25519: from the <a className="text-accent" href={TOKEN}>token page</a> in the original browser. Never paste a token or MQTT URL here.
+        </p>
+      )}
+    </details>
+  );
 }
 
 export default function Stations({ loaderData }: Route.ComponentProps) {
@@ -140,6 +177,7 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
       }
     >
       <PageTitle>Stations</PageTitle>
+      <FindStation />
       {!stations && <p className="mt-1 text-body text-fg-secondary">Station list unavailable.</p>}
       {stations && (
         <ChipRow label="Sort and filter stations" className="-mx-3 mt-4">

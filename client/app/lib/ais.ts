@@ -864,3 +864,7 @@ export function vesselActivity(p: { nav_status?: number; sog?: number; near?: st
 
 // The vessel page spells the status out; a card has a line for it.
 const SHORT_STATUS: Record<number, string> = { 0: "Under way", 7: "Fishing", 8: "Sailing" };
+
+export function isTokenStation(id: string): boolean {
+  return /^station:ed25519:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(id);
+}

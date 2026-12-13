@@ -79,3 +79,7 @@ Server errors are logged the same way, from `handleError` and the render's `onEr
 ## Deploy
 
 Cloudflare Workers Builds deploys the `aiscast-web` Worker from `main` and uploads a preview version for every other branch, with a preview URL on the pull request. It builds from the repo root, where the workspace's lockfile is, with `npm run build -w client`, then runs `npx wrangler deploy --cwd client`, or `npx wrangler versions upload --cwd client` for a branch. The build writes the Worker's generated config, which wrangler finds from `client/`. Only changes under `client/` trigger a build. `npm run deploy` in `client/` does the same by hand.
+
+## Checking AIS-catcher setup
+
+Find my station on `/ais/stations` reads the public Ed25519 subject from `aiscast.token` or accepts a public station ID. Open `/ais/stations/<id>?setup=1` to watch for a newer report. The visible page checks `/v1/stations/{id}` without a token every five seconds for two minutes, then every minute until confirmation. A shared token identifies the station across receivers. Stale positions may never advance the timestamp, and confirmation alone says nothing about position quality.

@@ -26,6 +26,11 @@ export function oneStreamToken(): string {
   return mint({ sub: `e2e-one-stream-${randomUUID()}`, conns: 1 });
 }
 
+export function stationToken(sub: string): string {
+  e2eAuth();
+  return mint({ sub, role: "personal" });
+}
+
 function mint(claims: object): string {
   const key = createPrivateKey(process.env.AISCAST_E2E_KEY!);
   const body = `ak1.${Buffer.from(JSON.stringify({ kid: "e2e", role: "partner", iat: Math.floor(Date.now() / 1000), rpm: 0, ...claims })).toString("base64url")}`;

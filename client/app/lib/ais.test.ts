@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  isTokenStation,
   vesselActivity,
   bearing,
   distanceNM,
@@ -835,4 +836,11 @@ describe("vesselMix", () => {
     ]);
     expect(vesselMix(undefined)).toEqual([]);
   });
+});
+
+it("accepts canonical public station keys from the token page", () => {
+  const prefix = "station:ed25519:" + "A".repeat(42);
+  expect(isTokenStation(prefix + "A")).toBe(true);
+  expect(isTokenStation(prefix + "B")).toBe(false);
+  expect(isTokenStation(prefix)).toBe(false);
 });
