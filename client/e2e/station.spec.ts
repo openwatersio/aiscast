@@ -48,7 +48,7 @@ test("a new token station goes from waiting to confirmed without a reload", asyn
   await expect(page.getByText(/Enable the Open Waters output/)).toBeVisible();
   received = true;
   await expect(page.getByText("Open Waters received a new report")).toBeVisible();
-  await expect(page.getByText(/via MQTT/)).toBeVisible();
+  await expect(page.getByText(/Last connection: MQTT/)).toBeVisible();
   await expect(page.getByRole("link", { name: "View station activity" })).toHaveAttribute("href", "/ais/stations/" + setupId);
 });
 
@@ -74,14 +74,22 @@ test("the station finder accepts public IDs and rejects credentials", async ({ p
     localStorage.setItem("aiscast.token", JSON.stringify({ claims: { sub: id.slice(8) } }));
   }, setupId);
   await page.goto("/ais/stations");
-  await page.getByText("Find my station", { exact: true }).click();
-  const field = page.getByLabel("Public station ID");
-  await expect(field).toHaveValue(setupId);
+  const field = page.getByRole("searchbox", { name: "Search stations by public ID" });
+  await expect(field).toHaveValue("");
+  await expect(page.getByText(/Never paste a token/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Check my saved station" })).toHaveAttribute("href", setupUrl);
   await field.fill("ak1.do-not-share");
-  const check = page.getByRole("link", { name: "Check my station" });
-  await expect(check).toHaveCount(0);
+  await field.press("Enter");
+  await expect(page.getByText("Enter the full station:ed25519: ID from your token page.")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Check (my saved station|reception)/ })).toHaveCount(0);
   await field.fill(setupId);
-  await expect(check).toHaveAttribute("href", setupUrl);
+  await expect(page.getByText(/isn’t listed yet/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Check reception" })).toHaveAttribute("href", setupUrl);
+  await field.press("Escape");
+  await expect(page.getByText("Data feeds")).toBeVisible();
+  await field.fill(setupId);
+  await field.press("Enter");
+  await expect(page).toHaveURL(new RegExp(setupId + "[?]setup=1$"));
 });
 
 test("a stale receipt and rate limiting never confirm a connection", async ({ page }) => {
@@ -110,9 +118,16 @@ test("an authenticated position reaches the setup page and station activity", as
   });
   expect(response.status()).toBe(200);
   await expect(page.getByText("Open Waters received a new report")).toBeVisible();
-  await expect(page.getByText(/via HTTP/)).toBeVisible();
+  await expect(page.getByText(/Last connection: HTTP/)).toBeVisible();
   await page.getByRole("link", { name: "View station activity" }).click();
   await expect(page.getByText(/^Last heard /)).toBeVisible();
+  await page.goto("/ais/stations");
+  const field = page.getByRole("searchbox", { name: "Search stations by public ID" });
+  await field.fill(" station:" + sub + " ");
+  await expect(page.locator(`a[href="/ais/stations/station:${sub}"]`)).toBeVisible();
+  await expect(page.getByText("Data feeds")).toHaveCount(0);
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(page.getByText("Data feeds")).toBeVisible();
 });
 
 for (const age of [-30, 12]) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { publicApiBase, type Station } from "../lib/api";
+import { stationStatus } from "../lib/ais";
 import { TOKEN } from "../lib/links";
 import { Tile } from "./ui/Section";
 
@@ -33,7 +34,7 @@ export function StationCheck({ id }: { id: string }) {
       clearTimeout(timer);
       if (pending || document.hidden || disposed) return;
       if (Date.now() < retryAt) {
-        timer = setTimeout(poll, retryAt - Date.now());
+        timer = setTimeout(poll, Math.min(2_147_483_647, retryAt - Date.now()));
         return;
       }
       pending = true;
@@ -41,7 +42,8 @@ export function StationCheck({ id }: { id: string }) {
       const controller = new AbortController();
       request = controller;
       const timeout = setTimeout(() => controller.abort(), 10_000);
-      let delay = Date.now() - started < 120_000 ? 5000 : 60_000;
+      const sentAt = Date.now();
+      let delay = sentAt - started < 120_000 ? 5000 : 60_000;
       try {
         const res = await fetch(`${publicApiBase()}/v1/stations/${encodeURIComponent(id)}`, {
           cache: "no-store",
@@ -67,9 +69,9 @@ export function StationCheck({ id }: { id: string }) {
         const seen = Date.parse(st.last_seen);
         if (st.station !== id || !Number.isFinite(seen) || !Number.isFinite(st.last_age_s) || st.last_age_s < -MAX_SKEW_SECONDS) throw new Error();
         // A reused token may already be active when the operator opens the page.
-        confirmed = baseline !== undefined && seen > baseline && st.last_age_s < 300 &&
+        confirmed = baseline !== undefined && seen > baseline && stationStatus(st.last_age_s) === "live" &&
           st.last_age_s <= MAX_SKEW_SECONDS + Math.ceil((Date.now() - lastCheck) / 1000);
-        lastCheck = Date.now();
+        lastCheck = sentAt;
         baseline = Math.max(baseline ?? 0, seen);
         setReceipt({ last_seen: st.last_seen, last_age_s: st.last_age_s, via: st.via });
         setPhase(confirmed ? "confirmed" : "waiting");
@@ -82,7 +84,7 @@ export function StationCheck({ id }: { id: string }) {
         pending = false;
         if (!disposed) {
           setBusy(false);
-          if (!confirmed && !document.hidden) timer = setTimeout(poll, delay);
+          if (!confirmed && !document.hidden) timer = setTimeout(poll, Math.min(2_147_483_647, delay));
         }
       }
     }
@@ -104,7 +106,7 @@ export function StationCheck({ id }: { id: string }) {
   const message = {
     checking: "Checking for reports…",
     waiting: !receipt ? "Waiting for a report from this station"
-      : receipt.last_age_s < 300 ? "Recently active. Watching for a new report" : "No recent reports. Watching for data",
+      : stationStatus(receipt.last_age_s) === "live" ? "Recently active. Watching for a new report" : "No recent reports. Watching for data",
     confirmed: "Open Waters received a new report",
     error: "We couldn’t check just now. We’ll retry in a minute.",
     limited: "Too many checks. We’ll retry automatically.",
@@ -117,7 +119,8 @@ export function StationCheck({ id }: { id: string }) {
         `Station: ${id}`,
         `Output being checked: ${output}`,
         `Status at ${new Date().toISOString()}: ${message}`,
-        `Last heard: ${receipt?.last_seen ?? "unknown"} ${protocol ?? ""}`,
+        `Last heard: ${receipt?.last_seen ?? "unknown"}`,
+        `Last connection: ${protocol ?? "unknown"}`,
       ].join("\n"));
       setCopyStatus("Copied");
     } catch {
@@ -135,7 +138,7 @@ export function StationCheck({ id }: { id: string }) {
           </h2>
           {receipt && (
             <p className="mt-1 text-subhead text-fg-secondary">
-              Last heard {new Date(receipt.last_seen).toLocaleString()}{protocol && ` via ${protocol}`}
+              Last heard {new Date(receipt.last_seen).toLocaleString()}{protocol && ` · Last connection: ${protocol}`}
             </p>
           )}
         </div>

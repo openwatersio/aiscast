@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
+import { SearchField } from "../components/ui/SearchField";
+import { useShell } from "../components/Shell";
 import { PageTitle, Panel } from "../components/Panel";
 import { Activity, Plus } from "lucide-react";
 import { ChipRow, ClearChip, MenuChip } from "../components/ui/Chip";
@@ -58,43 +60,22 @@ function LiveCount({ stations }: { stations: Station[] }) {
   return <span title={`${n(live)} of ${n(stations.length)} live now`}>{`${n(live)}/${n(stations.length)}`}</span>;
 }
 
-function FindStation() {
-  const [id, setId] = useState("");
+export default function Stations({ loaderData }: Route.ComponentProps) {
+  const navigate = useNavigate();
+  const { setDetent } = useShell();
+  const [query, setQuery] = useState("");
+  const [savedId, setSavedId] = useState("");
+  const id = query.trim();
+  const valid = isTokenStation(id);
+  const checkId = id || savedId;
   useEffect(() => {
     try {
       const sub = JSON.parse(localStorage.getItem("aiscast.token") ?? "null")?.claims?.sub;
-      if (typeof sub === "string" && isTokenStation(`station:${sub}`)) setId(`station:${sub}`);
+      if (typeof sub === "string" && isTokenStation(`station:${sub}`)) setSavedId(`station:${sub}`);
     } catch {
       // Private browsing can block storage. Public IDs work without it.
     }
   }, []);
-  const valid = isTokenStation(id);
-  return (
-    <details className="mt-2 text-subhead">
-      <summary className="cursor-pointer py-2 text-accent">Find my station</summary>
-      <label>
-        Public station ID
-        <input
-          className="my-2 block w-full rounded-lg bg-surface-tile p-3 font-mono"
-          placeholder="station:ed25519:…"
-          autoComplete="off"
-          spellCheck={false}
-          value={id}
-          onChange={(e) => setId(e.target.value.trim())}
-        />
-      </label>
-      {valid ? (
-        <Link className="block py-2 text-accent" to={`/stations/${id}?setup=1`}>Check my station</Link>
-      ) : (
-        <p className="text-fg-secondary">
-          Use the public ID starting with station:ed25519: from the <a className="text-accent" href={TOKEN}>token page</a> in the original browser. Never paste a token or MQTT URL here.
-        </p>
-      )}
-    </details>
-  );
-}
-
-export default function Stations({ loaderData }: Route.ComponentProps) {
   const [sortBy, setSortBy] = useState<Sort>("unique");
   // The stations that heard the coverage cell last clicked on the map, which the list narrows to.
   const [area, setArea] = useState<Set<string>>();
@@ -125,7 +106,7 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
   // Many stations tie on uptime at 100%; among them, the ones that add the most lead.
   const stations = loaderData.stations && [...loaderData.stations].sort((a, b) => sort.of(b) - sort.of(a) || unique(b) - unique(a));
   const titles = stationTitles(stations ?? []);
-  const volunteers = stations?.filter((s) => isVolunteer(s.source) && (!area || area.has(s.station))) ?? [];
+  const volunteers = stations?.filter((s) => isVolunteer(s.source) && (id ? valid && s.station === id : !area || area.has(s.station))) ?? [];
   const feeds = stations?.filter((s) => !isVolunteer(s.source)) ?? [];
 
   const row = (s: Station) => {
@@ -177,15 +158,37 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
       }
     >
       <PageTitle>Stations</PageTitle>
-      <FindStation />
+      <div className="mt-2">
+        <SearchField
+          placeholder="Search stations by public ID"
+          value={query}
+          onChange={setQuery}
+          onFocus={() => setDetent("full")}
+          onSubmit={(value) => {
+            if (isTokenStation(value)) navigate(`/stations/${value}?setup=1`);
+          }}
+        />
+        <p className="mt-2 text-subhead text-fg-secondary">
+          Copy the full public ID starting with <code>station:ed25519:</code> from the <a className="text-accent" href={TOKEN}>token page</a> in the browser where you created it. Never paste a token or MQTT URL here.
+        </p>
+        <div role="status" className="text-subhead">
+          {id && !valid && <p className="mt-2">Enter the full station:ed25519: ID from your token page.</p>}
+          {valid && stations && !volunteers.length && <p className="mt-2">This station isn’t listed yet. Check reception to watch for a report.</p>}
+        </div>
+        {isTokenStation(checkId) && (
+          <Link className="block py-2 text-subhead text-accent" to={`/stations/${checkId}?setup=1`}>
+            {id ? "Check reception" : "Check my saved station"}
+          </Link>
+        )}
+      </div>
       {!stations && <p className="mt-1 text-body text-fg-secondary">Station list unavailable.</p>}
-      {stations && (
+      {stations && !id && (
         <ChipRow label="Sort and filter stations" className="-mx-3 mt-4">
           <MenuChip value={sortBy} options={SORTS} onChange={setSortBy} />
           {area && <ClearChip onClear={clearArea}>Selected area</ClearChip>}
         </ChipRow>
       )}
-      {stations && (
+      {stations && (!id || volunteers.length > 0) && (
         <Section label="Volunteer receivers" aside={<LiveCount stations={volunteers} />} bare>
           <List>{volunteers.map(row)}</List>
           {area && !volunteers.length && (
@@ -194,14 +197,14 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
         </Section>
       )}
       {/* Feeds are a handful of upstreams, not receivers anyone runs, so they live with the network's sources. */}
-      <List className="mt-5">
+      {!id && <List className="mt-5">
         <ListRow
           to="/network"
           leading={<IconBadge icon={Activity} />}
           title="Data feeds"
           subtitle={feeds.length ? `${n(feeds.length)} government feeds and partner networks` : "Government feeds and partner networks"}
         />
-      </List>
+      </List>}
     </Panel>
   );
 }

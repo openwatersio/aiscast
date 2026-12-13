@@ -29,10 +29,10 @@ async function openAnotherVesselOnMap(page: Page, first: number) {
 }
 
 async function openStationFromHome(page: Page) {
-  await heardFromVolunteer();
+  const id = await heardFromVolunteer();
   await page.getByRole("navigation", { name: "Browse" }).getByRole("link", { name: /^Stations/ }).click();
   await expect(page).toHaveURL(STATIONS);
-  await page.getByRole("link", { name: /^Anonymous/ }).click();
+  await page.locator(`a[href="/ais/stations/${id}"]`).click();
   await expect(page).toHaveURL(STATION);
 }
 
