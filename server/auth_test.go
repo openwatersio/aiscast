@@ -448,7 +448,7 @@ func TestLimitsClaims(t *testing.T) {
 	}
 }
 
-func TestTiersAndTrust(t *testing.T) {
+func TestTiersAndPlausibility(t *testing.T) {
 	p := testPipeline(t)
 	allowAnon = false
 	defer func() { allowAnon = true }()
@@ -595,15 +595,14 @@ func TestTiersAndTrust(t *testing.T) {
 		t.Errorf("third anonymous stream from one address: %v", err)
 	}
 
-	// UDP trust: uncorroborated positions stay out of the AISHub feed; an implausible jump is dropped
+	// A UDP station is judged as any other: its report is emitted, and an implausible jump is dropped
 	sub := p.subscribe()
 	udp := udpStation("203.0.113.50")
 	p.Ingest(Reception{Source: udp, Station: udp, RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"}) // 227006760 at 49.48N 0.13E
-	ev := <-sub.ch
-	if !ev.LowTrust || ev.Corroborated {
-		t.Errorf("udp event trust flags: low=%v corroborated=%v", ev.LowTrust, ev.Corroborated)
+	if ev := <-sub.ch; ev.Station != udp {
+		t.Errorf("the UDP station's report was emitted as %s", ev.Station)
 	}
-	// same vessel heard by Kystverket → subsequent UDP reports are corroborated
+	// the same vessel heard by Kystverket
 	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now.Add(time.Second), Body: "!AIVDM,1,1,,B,13HOI:0P0000VOHLCnHQKwvL05Ip,0*20"})
 	for len(sub.ch) > 0 {
 		<-sub.ch
@@ -621,38 +620,13 @@ func TestTiersAndTrust(t *testing.T) {
 	if p.stats.implausible.Load() != before+1 {
 		t.Error("different vessel counted as implausible")
 	}
-	// the same vessel, a plausible distance later, is accepted from UDP and is now corroborated
+	// the same vessel, a plausible distance later, is accepted from UDP
 	for len(sub.ch) > 0 {
 		<-sub.ch
 	}
 	p.ingestPacket(udp, udp, now.Add(10*time.Minute), now.Add(10*time.Minute), ais.PositionReport{Header: ais.Header{MessageID: 1, UserID: 227006760}, Valid: true, Latitude: 49.5, Longitude: 0.2, Cog: 360, Sog: 102.3, TrueHeading: 511})
 	if len(sub.ch) != 1 {
 		t.Fatalf("plausible UDP report not emitted (events=%d)", len(sub.ch))
-	}
-	if ev := <-sub.ch; !ev.LowTrust || !ev.Corroborated {
-		t.Errorf("expected corroborated low-trust event, got low=%v corroborated=%v", ev.LowTrust, ev.Corroborated)
-	}
-}
-
-// A trusted source repeating, within the dedupe window, a payload that UDP delivered first must still corroborate.
-func TestDedupedTrustedCopyCorroborates(t *testing.T) {
-	p := testPipeline(t)
-	sub := p.subscribe()
-	// in the past so the +30s report below never trips the future-stamp cap
-	now := time.Now().Add(-2 * time.Minute)
-	udp := udpStation("203.0.113.77")
-	line := "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23" // 227006760
-	p.Ingest(Reception{Source: udp, Station: udp, RecvTime: now, Body: line})
-	if ev := <-sub.ch; ev.Corroborated {
-		t.Fatal("first UDP report should be uncorroborated")
-	}
-	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now.Add(time.Second), Body: line}) // identical payload: deduplicated
-	if len(sub.ch) != 0 {
-		t.Fatal("duplicate was emitted")
-	}
-	p.ingestPacket(udp, udp, now.Add(30*time.Second), now.Add(30*time.Second), ais.PositionReport{Header: ais.Header{MessageID: 1, UserID: 227006760}, Valid: true, Latitude: 49.476, Longitude: 0.132, Cog: 360, Sog: 102.3, TrueHeading: 511})
-	if ev := <-sub.ch; !ev.Corroborated {
-		t.Error("UDP report after a deduplicated trusted copy should be corroborated")
 	}
 }
 

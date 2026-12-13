@@ -22,9 +22,9 @@ func runReplay(args []string) {
 	archiveDir := fset.String("archive", "archive", "raw archive tree to read, or with -fetch to fetch into")
 	fromS := fset.String("from", "", "first day to replay, YYYY-MM-DD UTC (required)")
 	toS := fset.String("to", "", "day to stop before, YYYY-MM-DD UTC (required)")
-	// The lead-in must cover the longest window live state looks back over: corroboration checks a
-	// trusted report up to an hour back, on a vessel the cache keeps until it goes unheard for vesselTTL.
-	warmup := fset.Duration("warmup", corroborationWindow+vesselTTL, "state-building lead-in replayed before each day but not written")
+	// The lead-in must cover the longest window live state looks back over: the cache keeps a vessel until it goes
+	// unheard for vesselTTL.
+	warmup := fset.Duration("warmup", vesselTTL, "state-building lead-in replayed before each day but not written")
 	chURL := fset.String("clickhouse", "", "the ClickHouse whose receptions each day replaces (required)")
 	fetch := fset.Bool("fetch", false, "fetch each day's raw hours from R2_BUCKET into -archive, and delete them after")
 	dryRun := fset.Bool("dry-run", false, "compare each replayed day with the stored one and change nothing")

@@ -128,7 +128,7 @@ type mirrorFacts struct {
 	lat, lon, cog, sog, draught                                        float64
 	hasPos                                                             bool
 	heading, length, beam                                              uint16
-	seen, posAt, trustedAt, staticAt                                   int64
+	seen, posAt, staticAt                                              int64
 	eta                                                                ais.FieldETA
 	dim                                                                ais.FieldDimension
 }
@@ -136,7 +136,7 @@ type mirrorFacts struct {
 func (v *vessel) facts() *mirrorFacts {
 	return &mirrorFacts{v.Name, v.Kind, v.Class, v.CallSign, v.Destination, v.Source, v.Station, v.MsgType, v.ShipType, v.NavStatus,
 		v.IMO, v.Lat, v.Lon, v.Cog, v.Sog, v.Draught, v.HasPos, v.Heading, v.Length, v.Beam,
-		unixMs(v.Seen), unixMs(v.PosAt), unixMs(v.TrustedAt), unixMs(v.StaticAt), v.ETA, v.Dim}
+		unixMs(v.Seen), unixMs(v.PosAt), unixMs(v.StaticAt), v.ETA, v.Dim}
 }
 
 // The mirror follows the record's merge rules: a move changes cell, and a blank return keeps the stored position.
