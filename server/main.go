@@ -183,11 +183,7 @@ func main() {
 		p.feeder = f
 	}
 	if u := os.Getenv("AISHUB_USERNAME"); u != "" {
-		iv, err := time.ParseDuration(env("AISHUB_INTERVAL", "20s"))
-		if err != nil || iv < 20*time.Second {
-			iv = 20 * time.Second
-		}
-		go runAishub(p, u, iv) // best effort, outside the health gate like aisstream
+		go runAishub(p, u, aishubInterval(os.Getenv("AISHUB_INTERVAL"))) // best effort, outside the health gate like aisstream
 	}
 	p.nodeSubs = parseNodeSubs(os.Getenv("NODE_SUBS"))
 	if len(peers) == 0 {

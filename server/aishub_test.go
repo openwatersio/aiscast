@@ -1,8 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -352,7 +359,7 @@ func TestAishubPositionAccuracy(t *testing.T) {
 	}
 }
 
-// Snapshots can arrive faster than a budget's delivery (the poll runs every 20 s). A new one joins the
+// Snapshots can arrive faster than a budget's delivery (the poll can run every 20 s). A new one joins the
 // backlog and everything pending goes out within one budget of it, in order, so delivery never falls
 // behind and the poll loop never blocks on it.
 func TestPacedDeliveryKeepsUpWithSnapshots(t *testing.T) {
@@ -384,3 +391,73 @@ func TestPacedDeliveryKeepsUpWithSnapshots(t *testing.T) {
 		t.Fatalf("three snapshots took %s to deliver; the backlog must go out within one budget of the newest", el)
 	}
 }
+
+func TestAishubInterval(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"":      time.Minute,      // AISHub's limit for any member
+		"20s":   20 * time.Second, // an account with a shorter limit
+		"5s":    20 * time.Second, // never under the minimum
+		"90s":   90 * time.Second,
+		"often": time.Minute,
+	} {
+		if got := aishubInterval(in); got != want {
+			t.Errorf("aishubInterval(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestAishubErrorLeavesOutTheKey(t *testing.T) {
+	cause := errors.New("connection refused")
+	err := withoutKey(&url.Error{Op: "Get", URL: "https://data.aishub.net/ws.php?username=AH_SECRET&format=0", Err: cause}, "AH_SECRET")
+	if strings.Contains(err.Error(), "AH_SECRET") || !errors.Is(err, cause) {
+		t.Errorf("error %q must keep its cause and drop the URL", err)
+	}
+	// A redirect's error quotes the Location it could not follow, which can repeat the key, escaped or not.
+	redirect := &url.Error{Op: "Get", URL: "https://data.aishub.net/ws.php?username=AH%2FSECRET", Err: errors.New(`failed to parse Location header "/ws.php?username=AH%2FSECRET&next=%zz" for AH/SECRET`)}
+	if err := withoutKey(redirect, "AH/SECRET"); strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("error %q still holds the key", err)
+	}
+	if plain := errors.New("not a client error"); withoutKey(plain, "AH_SECRET") != plain {
+		t.Error("an error with no key must pass through unchanged")
+	}
+	if withoutKey(nil, "AH_SECRET") != nil {
+		t.Error("no error must stay no error")
+	}
+}
+
+// The poller's own log line, from a request that fails, never holds the key.
+func TestAishubPollLogsNoKey(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer func(was string) { aishubEndpoint = was }(aishubEndpoint)
+	aishubEndpoint = srv.URL
+	srv.Close() // every request now fails with an error that quotes the URL
+	var logged strings.Builder
+	var mu sync.Mutex
+	log.SetOutput(writerFunc(func(b []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return logged.Write(b)
+	}))
+	defer log.SetOutput(os.Stderr)
+	go runAishub(testPipeline(t), "AH_SECRET", time.Hour)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		out := logged.String()
+		mu.Unlock()
+		if strings.Contains(out, "aishub:") {
+			if strings.Contains(out, "AH_SECRET") {
+				t.Errorf("the poll logged the key: %s", out)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failed poll logged nothing")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
