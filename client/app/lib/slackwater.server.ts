@@ -121,13 +121,10 @@ function readIndex(body: unknown): StationIndex | undefined {
 
 async function fetchIndex(): Promise<StationIndex | undefined> {
   try {
-    // Deployed, through the stations Worker's binding: a plain fetch to openwaters.io from this
-    // Worker reaches the website Worker, which has no such file and answers 404. The browser
-    // tests' build runs outside Cloudflare with no stations Worker to bind, and fetches the
-    // published index over the internet.
-    const stations = env.STATIONS as Fetcher | undefined;
-    const init = { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(FETCH_MS) };
-    const res = await (stations ? stations.fetch(INDEX_URL, init) : fetch(INDEX_URL, init));
+    // Through the stations Worker's binding: a plain fetch to openwaters.io from this Worker
+    // reaches the website Worker, which has no such file and answers 404. The browser tests bind
+    // a fixture in its place (e2e/stations-worker).
+    const res = await env.STATIONS.fetch(INDEX_URL, { headers: { "user-agent": USER_AGENT }, signal: AbortSignal.timeout(FETCH_MS) });
     if (!res.ok) {
       console.warn(`slackwater: stations.json answered ${res.status}`);
       return undefined;

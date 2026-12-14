@@ -8,8 +8,10 @@ import { defineConfig } from "vite";
 // for the old ones fail with 504 "Outdated Optimize Dep". The dev server keeps its own.
 const cacheDir = process.argv.includes("dev") ? "node_modules/.vite-dev" : undefined;
 
-const ogConfig = process.env.OG_WORKER_CONFIG ??
-  (process.env.CLOUDFLARE_ENV === "e2e" ? "./e2e/og-worker/wrangler.jsonc" : undefined);
+const e2e = process.env.CLOUDFLARE_ENV === "e2e";
+const ogConfig = process.env.OG_WORKER_CONFIG ?? (e2e ? "./e2e/og-worker/wrangler.jsonc" : undefined);
+// The browser tests read a fixed station index rather than the one openwaters.io publishes.
+const stationsConfig = e2e ? "./e2e/stations-worker/wrangler.jsonc" : undefined;
 
 export default defineConfig({
   cacheDir,
@@ -19,7 +21,7 @@ export default defineConfig({
   plugins: [
     cloudflare({
       viteEnvironment: { name: "ssr" },
-      auxiliaryWorkers: ogConfig ? [{ configPath: ogConfig }] : [],
+      auxiliaryWorkers: [ogConfig, stationsConfig].flatMap((configPath) => (configPath ? [{ configPath }] : [])),
     }),
     tailwindcss(),
     reactRouter(),
