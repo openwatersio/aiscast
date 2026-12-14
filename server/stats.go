@@ -39,6 +39,58 @@ type ringState struct {
 	B  [7 * 24]int64 // per-hour counts
 }
 
+// minuteRingState is the persisted part of a minuteRing: per-minute counts over the last 10 minutes.
+type minuteRingState struct {
+	At int64
+	B  [12]int64 // two extra clock minutes keep a threshold crossing visible through the next one-minute scrape
+}
+
+type minuteRing struct {
+	mu sync.Mutex
+	minuteRingState
+}
+
+func (r *minuteRing) add(now time.Time) {
+	m := now.Unix() / 60
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := int64(len(r.B))
+	if m > r.At {
+		for i := r.At + 1; i <= m && i-r.At <= n; i++ {
+			r.B[i%n] = 0
+		}
+		r.At = m
+	}
+	if r.At-m < n {
+		r.B[m%n]++
+	}
+}
+
+func (r *minuteRing) sum(now time.Time, minutes int) (total int64) {
+	m := now.Unix() / 60
+	n := int64(len(r.B))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := 0; i < minutes && int64(i) < n; i++ {
+		if mm := m - int64(i); mm <= r.At && r.At-mm < n {
+			total += r.B[mm%n]
+		}
+	}
+	return total
+}
+
+func (r *minuteRing) state() minuteRingState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.minuteRingState
+}
+
+func (r *minuteRing) restore(s minuteRingState) {
+	r.mu.Lock()
+	r.minuteRingState = s
+	r.mu.Unlock()
+}
+
 // hourRing counts per clock hour over the last 7 days.
 type hourRing struct {
 	mu sync.Mutex
@@ -95,10 +147,15 @@ func (r *hourRing) restore(s ringState) {
 // usageCounters are the rolling counters behind /v1/stats. Totals since start are not kept: deploys restart the
 // server, so they would measure time since the last deploy. The rings persist in a JSON file, saved every minute and on shutdown.
 type usageCounters struct {
+	saveMu sync.Mutex // periodic and shutdown snapshots share one temporary path
+
 	events   hourRing // deduplicated events
 	dups     hourRing // duplicates dropped
 	streams  hourRing // WebSocket streams opened (/v0/stream, /v1/stream, /v1/nmea)
 	requests hourRing // HTTP API requests (everything but streams, /health, /metrics)
+	// Track 500-class responses, including 503 when ClickHouse is configured and expected. This short ring makes a
+	// first burst visible before Prometheus has two samples of a new counter series and survives normal deploy restarts.
+	trackErrors minuteRing
 
 	smu     sync.Mutex
 	sources map[string]*hourRing // events per source kind (see sourceKind)
@@ -142,11 +199,14 @@ func (u *usageCounters) sourceNames(now time.Time) []string {
 type usageFile struct {
 	Events, Dups, Streams, Requests ringState
 	Sources, Stations               map[string]ringState
+	TrackErrors                     minuteRingState
 }
 
 func (p *Pipeline) saveUsage(path string) error {
 	u := &p.usage
-	out := usageFile{Events: u.events.state(), Dups: u.dups.state(), Streams: u.streams.state(), Requests: u.requests.state(), Sources: map[string]ringState{}}
+	u.saveMu.Lock()
+	defer u.saveMu.Unlock()
+	out := usageFile{Events: u.events.state(), Dups: u.dups.state(), Streams: u.streams.state(), Requests: u.requests.state(), Sources: map[string]ringState{}, TrackErrors: u.trackErrors.state()}
 	now := time.Now()
 	for _, k := range u.sourceNames(now) {
 		out.Sources[k] = u.source(k).state()
@@ -177,6 +237,7 @@ func (p *Pipeline) loadUsage(path string) error {
 	u.dups.restore(in.Dups)
 	u.streams.restore(in.Streams)
 	u.requests.restore(in.Requests)
+	u.trackErrors.restore(in.TrackErrors)
 	for k, s := range in.Sources {
 		u.source(k).restore(s)
 	}
@@ -246,6 +307,9 @@ func (p *Pipeline) countRequests(h http.Handler) http.Handler {
 		}
 		status := cmp.Or(sw.status, http.StatusOK)
 		p.requests.observe(route, status, end.Sub(start))
+		if route == trackRoute && status >= 500 && status < 600 && (status != http.StatusServiceUnavailable || p.chExpected) {
+			p.usage.trackErrors.add(end)
+		}
 		p.logAccess(r, note, route, status, sw.bytes, start, end)
 	})
 }

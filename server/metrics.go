@@ -120,8 +120,10 @@ func (f *fanoutCounter) add(n int) {
 // latencyBuckets bound the request histogram. 0.1 and 0.5 are the /v1/vessels p99 alert lines.
 var latencyBuckets = [...]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5}
 
+const trackRoute = "/v1/vessels/{mmsi}/track"
+
 // timedRoutes get a latency histogram: they do real work per request, and the rest are cheap or are streams.
-var timedRoutes = []string{"/v1/vessels", "/v1/vessels/{mmsi}", "/v1/vessels/{mmsi}/track", "/v1/vessels/tiles/{z}/{x}/{y}", "/mcp"}
+var timedRoutes = []string{"/v1/vessels", "/v1/vessels/{mmsi}", trackRoute, "/v1/vessels/tiles/{z}/{x}/{y}", "/mcp"}
 
 type histogram struct {
 	counts [len(latencyBuckets) + 1]int64 // per bucket, not cumulative; the last is above every bound
@@ -469,6 +471,8 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p.writeRequestMetrics(w)
+	metricHead(w, "aiscast_track_server_errors_10m", "gauge", "track HTTP 5xx responses in the current and previous eleven clock minutes; 503 counts only when ClickHouse is configured; persisted across graceful restarts")
+	fmt.Fprintf(w, "aiscast_track_server_errors_10m %d\n", p.usage.trackErrors.sum(time.Now(), 12))
 
 	metricHead(w, "aiscast_source_last_age_seconds", "gauge", "seconds since the last event from each source")
 	var sources []string

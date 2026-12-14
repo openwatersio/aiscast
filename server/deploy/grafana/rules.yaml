@@ -257,6 +257,41 @@ groups:
         annotations:
           summary: ClickHouse is failing writes or dropping positions
           description: Tracks have gaps. Check the clickhouse lines in journalctl -u aiscast, journalctl -u clickhouse-server, and free disk.
+      # The application keeps this short gauge across graceful restarts, so a first burst does not depend on
+      # Prometheus seeing a zero counter first. Configured ClickHouse 503s count here and ClickHouseDown covers
+      # sustained loss; the public status probe observes the current track read path through Caddy and the origin.
+      - alert: TrackErrorsHigh
+        expr: |
+          (aiscast_track_server_errors_10m > 5 and aiscast_track_server_errors_10m <= 60)
+          or
+          (
+            (
+              sum by (host) (increase(aiscast_http_requests_total{route="/v1/vessels/{mmsi}/track",status="500"}[10m])) > 5
+              and sum by (host) (increase(aiscast_http_requests_total{route="/v1/vessels/{mmsi}/track",status="500"}[10m])) <= 60
+            ) unless on (host) (
+              aiscast_track_server_errors_10m
+              and on (host) (time() - process_start_time_seconds{job="aiscast"} > 600)
+            )
+          )
+        labels: {severity: warning}
+        annotations:
+          summary: Track requests returned {{ $value | printf "%.0f" }} server errors in about 10 minutes
+          description: ClickHouse or the track handler is failing. Check route status and latency, then journalctl -u aiscast and journalctl -u clickhouse-server.
+      - alert: TrackErrorsCritical
+        expr: |
+          aiscast_track_server_errors_10m > 60
+          or
+          (
+            sum by (host) (increase(aiscast_http_requests_total{route="/v1/vessels/{mmsi}/track",status="500"}[10m])) > 60
+            unless on (host) (
+              aiscast_track_server_errors_10m
+              and on (host) (time() - process_start_time_seconds{job="aiscast"} > 600)
+            )
+          )
+        labels: {severity: critical}
+        annotations:
+          summary: Track requests returned {{ $value | printf "%.0f" }} server errors in about 10 minutes
+          description: Track service is failing repeatedly. Restore ClickHouse or revert the route regression.
       - alert: ImportStale
         # The import runs daily. The timestamp is absent until the first import succeeds, and every import metric is
         # absent on a server without ClickHouse, which the runs counter tells apart.
