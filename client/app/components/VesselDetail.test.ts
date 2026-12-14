@@ -1,10 +1,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VesselFeature } from "../lib/api";
 import { meta } from "../routes/vessel";
 import { VesselDetail } from "./VesselDetail";
+
+// The route's station lookup reads the Worker's bindings, which these tests never call.
+vi.mock("cloudflare:workers", () => ({ env: {} }));
 
 const ferry: VesselFeature = {
   type: "Feature",
@@ -63,8 +66,8 @@ describe("ferry vessel pages", () => {
   });
 
   const testShip: VesselFeature = { ...ferry, id: 230000003, properties: { ...ferry.properties, mmsi: 230000003, name: "TEST SHIP", type: 70 } };
-  const crofton = { kind: "tide" as const, name: "Crofton", url: "https://slackwater.xyz/tides/ca/bc/crofton/" };
-  const porlier = { kind: "current" as const, name: "Porlier Pass", url: "https://slackwater.xyz/currents/ca/bc/porlier-pass/" };
+  const crofton = { kind: "tide" as const, name: "Crofton", url: "https://openwaters.io/tides/en/ca/bc/crofton/" };
+  const porlier = { kind: "current" as const, name: "Porlier Pass", url: "https://openwaters.io/currents/en/ca/bc/porlier-pass/" };
 
   it("draws the nearest tide with Slackwater's widget, linked to its station page, then links it and the others by name", () => {
     const stations = [{ ...crofton, id: "ticon/crofton_bc-7450-can-meds" }, porlier];
@@ -79,11 +82,11 @@ describe("ferry vessel pages", () => {
     expect(html.slice(0, busy)).not.toMatch(/<a [^>]*>(?:(?!<\/a>).)*$/s);
     // ...and a link laid over it opens its station's page for a pointer, hidden from the
     // keyboard and from screen readers, which take the station's own link below.
-    expect(html.slice(busy)).toMatch(/^[^]*?<a href="https:\/\/slackwater\.xyz\/tides\/ca\/bc\/crofton\/" target="_blank" rel="noopener noreferrer" aria-hidden="true" tabindex="-1" class="absolute inset-0"><\/a>/);
+    expect(html.slice(busy)).toMatch(/^[^]*?<a href="https:\/\/openwaters\.io\/tides\/en\/ca\/bc\/crofton\/" target="_blank" rel="noopener noreferrer" aria-hidden="true" tabindex="-1" class="absolute inset-0"><\/a>/);
     // Its station's name is a link a page without scripts shows, ahead of the rest.
     expect(html.indexOf(">Tides: Crofton</a>")).toBeGreaterThan(busy);
     expect(html.indexOf(">Tides: Crofton</a>")).toBeLessThan(html.indexOf(">Currents: Porlier Pass</a>"));
-    expect(html).toContain('<li><a href="https://slackwater.xyz/currents/ca/bc/porlier-pass/" target="_blank" rel="noopener noreferrer" class="flex min-h-8');
+    expect(html).toContain('<li><a href="https://openwaters.io/currents/en/ca/bc/porlier-pass/" target="_blank" rel="noopener noreferrer" class="flex min-h-8');
     expect(html).toContain('href="https://slackwater.xyz/?ref=ais-vessel"');
   });
 
@@ -93,7 +96,7 @@ describe("ferry vessel pages", () => {
     ));
     expect(html).not.toContain("aria-busy");
     // Each its own line, a 32 px tap target that reads as a list rather than spaced-out buttons.
-    expect(html).toContain('<li><a href="https://slackwater.xyz/tides/ca/bc/crofton/" target="_blank" rel="noopener noreferrer" class="flex min-h-8');
+    expect(html).toContain('<li><a href="https://openwaters.io/tides/en/ca/bc/crofton/" target="_blank" rel="noopener noreferrer" class="flex min-h-8');
     expect(html).toContain(">Tides: Crofton</a>");
     expect(html).toContain(">Currents: Porlier Pass</a>");
     // A name and a link copy none of a station's data, so its notice stays on the station page the link opens.

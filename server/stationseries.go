@@ -572,7 +572,7 @@ func (c *chConn) stationCounts(ctx context.Context, now time.Time) (map[string]s
 	return out, rows.Err()
 }
 
-// stationFlags gives each station in out its flagged receptions in the clock hours from one through another, its own
+// stationFlags gives each station in out, and each with flags and nothing else, its flagged receptions in the clock hours from one through another, its own
 // ship's left out as its vessel counts leave them. The end leaves out the next hour's reports, stamped a little
 // ahead of their arrival. It changes out only once the whole read is in, so a read that fails leaves
 // every station without flags, and none with part of them.
@@ -594,6 +594,11 @@ func (c *chConn) stationFlags(ctx context.Context, from, through time.Time, out 
 	}
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	for id := range flags { // a station whose every report was rejected has no hour of its own
+		if _, ok := out[id]; !ok {
+			out[id] = stationCount{}
+		}
 	}
 	for id, s := range out {
 		s.flags, s.flagged = flags[id], true
@@ -883,8 +888,8 @@ func (p *Pipeline) refreshRollups(s stationSeries, now time.Time) {
 		return
 	}
 	merged := mergeCounts(counts, totals, now)
-	for id := range merged { // a revoked token's station leaves the list at the restart that revokes it
-		if p.auth.revokedStation(id) {
+	for id := range merged { // a revoked token's station leaves the list at the restart that revokes it, as a blocked one does
+		if p.auth.revokedStation(id) || p.blocked[id] {
 			delete(merged, id)
 		}
 	}

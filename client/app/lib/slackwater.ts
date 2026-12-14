@@ -35,7 +35,7 @@ export function nearbyPath(lat: number | undefined, lon: number | undefined): st
   return `/ais/vessels/slackwater/${lat.toFixed(2)},${lon.toFixed(2)}`;
 }
 
-const STATION_URL = /^https:\/\/slackwater\.xyz\/(tides|currents)\//;
+const STATION_URL = /^https:\/\/openwaters\.io\/(tides|currents)\/[a-z-]+\//;
 const isNearby = (s: Partial<NearbyStation> | null): s is NearbyStation =>
   (s?.kind === "tide" || s?.kind === "current") && typeof s.name === "string" && typeof s.url === "string" && STATION_URL.test(s.url)
   && (s.id === undefined || (s.kind === "tide" && typeof s.id === "string" && isStationId(s.id)));

@@ -36,8 +36,8 @@ var nodeAgent = "aiscast/" + buildRevision
 
 // peerable: what a node publishes to a hub is its own volunteers' receptions and own-ship reports, the AISHub rule.
 // Feeds and aggregates (Kystverket, Digitraffic, AISHub) and what came from a hub are not the node's to publish, so
-// data travels one hop and never loops. A UDP sender's TAG s: (udp: or mmsi:) tells the hub to keep it at low
-// trust, as the node does.
+// data travels one hop and never loops. A UDP sender's TAG s: (udp: or mmsi:) tells the hub to file it apart
+// from the node's token-fed stations.
 func peerable(ev *Event) bool {
 	return feedable(ev)
 }

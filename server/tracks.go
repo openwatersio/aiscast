@@ -48,7 +48,7 @@ type trackPoint struct {
 	recv           time.Time // when this copy arrived
 	station        string
 	dup            bool   // a later copy of a transmission another copy delivered first
-	uncorroborated bool   // from an unauthenticated sender, for a vessel no trusted source heard lately
+	uncorroborated bool   // set only by the converter, from a row a build that held unauthenticated senders back wrote for one
 	implausible    bool   // the fold judged it an impossible jump from the vessel's last position
 	against        string // the station that delivered that last position, when it is another and the fold knows it
 	clockBad       bool   // stamped clockBadAge or more before it arrived
@@ -431,7 +431,6 @@ func copyPoint(ev *Event, key string, tx time.Time) (trackPoint, bool) {
 	pt := newTrackPoint(ev.Packet.GetHeader().UserID, ev.Time, u, ev.Source)
 	pt.txAt, pt.txDisc, pt.dup = tx, discOf(eventID(key)), true
 	pt.recv, pt.station = ev.RecvTime, ev.Station
-	pt.uncorroborated = lowTrust(ev.Source)
 	pt.clockBad = ev.RecvTime.Sub(ev.Time) >= clockBadAge
 	return pt, true
 }
