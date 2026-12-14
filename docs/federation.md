@@ -79,7 +79,7 @@ aiscast files what it gets from a peer like this:
 - `synthesized` is kept, so a sentence the peer built is never served as a VHF reception.
 - The event's `time` is kept however late it arrives, since some feeds reach the peer a minute or more after transmission. A report older than the vessel's last position doesn't move the vessel. aiscast keeps such a report from a feed in history when it fits the track, and keeps one from `peer:` data out of history, as it does for any volunteer.
 
-A node SHOULD keep a peer's volunteer receptions at low trust: the peer streams a UDP sender's receptions before anything corroborates them, and the node cannot check the stations behind them. aiscast treats `peer:` data like an anonymous UDP sender's. It never makes a vessel trusted by itself, and it reaches the node's raw feed only once another source has heard the vessel. A peer's feeds are trusted as the node's own would be.
+A node cannot check the stations behind a peer's volunteer receptions, so it SHOULD judge each one as it judges its own: by whether the position is plausible. aiscast checks `peer:` data as it checks any station's. A peer's feeds are treated as the node's own would be.
 
 ## Publishing
 
@@ -106,10 +106,10 @@ Each sentence carries a TAG block in place of any it had:
 
 For a node with the `peer` role, the peer files each sentence by its `s:`, so the node's receivers are counted and shown apart:
 
-- A token-fed station, `s:station:...`, as `station:<sub>/<s>`. The peer treats it like any token-fed station: authenticated by the token, trusted without waiting for corroboration, and revoked with the token.
-- An anonymous UDP sender, `s:udp:...` or `s:mmsi:...`, as source `peer:<sub>` and station `peer:<sub>/<s>`. Anyone who can reach the node's UDP port can send it sentences, so the node relays them without vouching for them, and the peer keeps them at low trust as it would its own UDP senders. They are revoked with the token too.
+- A token-fed station, `s:station:...`, as `station:<sub>/<s>`. The peer treats it like any token-fed station: authenticated by the token and revoked with the token.
+- An anonymous UDP sender, `s:udp:...` or `s:mmsi:...`, as source `peer:<sub>` and station `peer:<sub>/<s>`. Anyone who can reach the node's UDP port can send it sentences, so the node relays them without vouching for them, and the peer keeps them apart from the node's token-fed stations. They are revoked with the token too.
 
-For a node without that role, the peer files an `s:udp:...` or `s:mmsi:...` as the single low-trust station `peer:<sub>`, and every other `s:` as a path inside one receiver, `station:<sub>`. A node SHOULD tag a UDP sender by its address rather than by an MMSI its own-ship reports claim, since a sender can claim any MMSI.
+For a node without that role, the peer files an `s:udp:...` or `s:mmsi:...` as the single station `peer:<sub>`, and every other `s:` as a path inside one receiver, `station:<sub>`. A node SHOULD tag a UDP sender by its address rather than by an MMSI its own-ship reports claim, since a sender can claim any MMSI.
 
 A frame may carry up to `publish_frame` sentences, from the welcome's limits. The peer drops any past that and counts only the ones it took in the `ack`. The node SHOULD batch sentences and SHOULD flush at least once a second. aiscast flushes at 500 sentences or every second.
 

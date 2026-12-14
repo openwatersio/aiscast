@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-// A UDP sender a token relays is low trust whatever the token's role: a listed node keeps each sender apart, any
-// other token gets one low-trust station, and neither touches the token's trusted station.
-func TestRelayedUDPIsLowTrust(t *testing.T) {
+// A UDP sender a token relays is filed apart from the token's own station whatever the token's role: a listed node
+// keeps each sender apart, and any other token gets one station for them all.
+func TestRelayedUDPIsFiledApart(t *testing.T) {
 	for _, c := range []struct {
 		stations     bool
 		tag, station string
@@ -22,8 +22,8 @@ func TestRelayedUDPIsLowTrust(t *testing.T) {
 		p.Ingest(Reception{Source: "station:mldsa44:n", Station: "station:mldsa44:n", RecvTime: now, Published: true, Stations: c.stations, Body: tagLine(c.tag, now, "!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0*6E")})
 		select {
 		case ev := <-s.ch:
-			if ev.Source != "peer:mldsa44:n" || ev.Station != c.station || !ev.LowTrust {
-				t.Errorf("%+v: filed as %s %s, low trust %v", c, ev.Source, ev.Station, ev.LowTrust)
+			if ev.Source != "peer:mldsa44:n" || ev.Station != c.station {
+				t.Errorf("%+v: filed as %s %s", c, ev.Source, ev.Station)
 			}
 		case <-time.After(time.Second):
 			t.Errorf("%+v: no event", c)
