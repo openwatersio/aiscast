@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -260,5 +262,40 @@ func TestAccessConflict(t *testing.T) {
 	_, anonymousAccessErr = parseAnonymousAccess("0", true)
 	if accessConflict() == nil {
 		t.Error("an unreadable ANONYMOUS_ACCESS must be refused")
+	}
+}
+
+// main itself refuses the access settings it cannot run with, before it opens a socket or a file. The test runs
+// main in a copy of this test binary, since each refusal exits the process.
+func TestMainRefusesAccessSettings(t *testing.T) {
+	if os.Getenv("AISCAST_TEST_RUN_MAIN") == "1" {
+		os.Args = os.Args[:1]
+		main()
+		return
+	}
+	for _, c := range []struct{ env, want string }{
+		{"ALLOW_ANON=1", "ALLOW_ANON is not a setting"},
+		{"ALLOW_ANON=0", "ALLOW_ANON is not a setting"},
+		{"ALLOW_ANON=", "ALLOW_ANON is not a setting"},
+		{"ANONYMOUS_ACCESS=0", "want on or off"},
+		{"ANONYMOUS_ACCESS=", "want on or off"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainRefusesAccessSettings$")
+		cmd.Dir = t.TempDir()
+		// Every upstream and store off and loopback ports, so a main that got past the check would touch
+		// nothing outside the temporary directory before the timeout stops it.
+		cmd.Env = []string{
+			"AISCAST_TEST_RUN_MAIN=1", c.env,
+			"ADDR=127.0.0.1:0", "UDP_ADDR=127.0.0.1:0", "KYSTVERKET=0", "DIGITRAFFIC=0", "ARCHIVE_DIR=", "ACCESS_DIR=off", "STORE=off",
+		}
+		out, err := cmd.CombinedOutput()
+		timedOut := ctx.Err() != nil
+		cancel()
+		if timedOut {
+			t.Errorf("%s: main kept running:\n%s", c.env, out)
+		} else if err == nil || !strings.Contains(string(out), c.want) {
+			t.Errorf("%s: main exited %v, want %q:\n%s", c.env, err, c.want, out)
+		}
 	}
 }

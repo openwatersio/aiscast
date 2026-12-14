@@ -23,7 +23,7 @@ func env(k, def string) string {
 const usageEvery = time.Minute
 
 func main() {
-	if os.Getenv("ALLOW_ANON") != "" {
+	if _, set := os.LookupEnv("ALLOW_ANON"); set { // set to anything, nothing included: the name is gone
 		log.Fatal("ALLOW_ANON is not a setting. INSECURE_NO_AUTH=1 turns authentication off for local development; ANONYMOUS_ACCESS=off refuses requests with no token.")
 	}
 	if err := accessConflict(); err != nil {
