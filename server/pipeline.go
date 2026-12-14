@@ -131,6 +131,7 @@ type Pipeline struct {
 	ised            isedStats                  // the on-demand rounds against ISED's Canadian MMSI registry (ised.go)
 	indexNow        indexNowStats              // vessel pages submitted to IndexNow as they enter the sitemap (indexnow.go)
 	ch              *chStore                   // history in ClickHouse (clickhouse.go); nil without CLICKHOUSE_URL or until it connects; guarded by vmu
+	chExpected      bool                       // CLICKHOUSE_URL is set; a missing reader is then a production failure, not a supported no-history mode
 	series          stationRollups             // the station series' figures, read at most once a minute (stationseries.go)
 	details         stationDetails             // each station page's figures, read at most once a minute per station (stationseries.go)
 	chMu            sync.Mutex                 // guards chQueue; taken after vmu when both are held
@@ -147,8 +148,9 @@ type Pipeline struct {
 	flushMu      sync.Mutex // one flush at a time, so the shutdown flush waits for the writer's
 	storesClosed bool       // set by closeStore; flushes after it do nothing
 
-	smu  sync.RWMutex
-	subs map[*subscriber]struct{}
+	smu      sync.RWMutex
+	subs     map[*subscriber]struct{}
+	shutdown chan struct{} // closed before HTTP shutdown so SSE handlers leave the graceful-drain set
 
 	auth         *verifier // issuer public keys for access tokens
 	stations     *stationStats
@@ -183,18 +185,19 @@ func newPipeline(arch *archive) *Pipeline {
 	c.DropSpace = true
 	p := &Pipeline{
 		arch: arch, access: newArchive("", nil), codec: c, auth: verifierFromEnv(), stations: newStationStats(), names: newStationNames(),
-		blocked: parseNodeSubs(os.Getenv("BLOCKED_STATIONS")), // read here so a replay drops what live dropped
-		encoder: aisnmea.NMEACodecNew(c),
-		codecs:  map[string]*aisnmea.NMEACodec{},
-		pending: map[string][]fragment{},
-		ownOf:   map[string]string{},
-		seen:    map[string]time.Time{},
-		bad:     map[string]badTx{},
-		folding: map[string][]trackPoint{},
-		fed:     map[string]fedReport{},
-		vessels: map[uint32]*vessel{},
-		cells:   map[cellKey]map[uint32]*vessel{},
-		subs:    map[*subscriber]struct{}{},
+		blocked:  parseNodeSubs(os.Getenv("BLOCKED_STATIONS")), // read here so a replay drops what live dropped
+		encoder:  aisnmea.NMEACodecNew(c),
+		codecs:   map[string]*aisnmea.NMEACodec{},
+		pending:  map[string][]fragment{},
+		ownOf:    map[string]string{},
+		seen:     map[string]time.Time{},
+		bad:      map[string]badTx{},
+		folding:  map[string][]trackPoint{},
+		fed:      map[string]fedReport{},
+		vessels:  map[uint32]*vessel{},
+		cells:    map[cellKey]map[uint32]*vessel{},
+		subs:     map[*subscriber]struct{}{},
+		shutdown: make(chan struct{}),
 
 		renameAuth: newStationRenameAuth(),
 	}

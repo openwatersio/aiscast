@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	_ "net/http/pprof"
@@ -205,6 +206,7 @@ func main() {
 		go runUDP(p, l)
 	}
 	if url := os.Getenv("CLICKHOUSE_URL"); url != "" {
+		p.chExpected = true
 		// Until runStationSeries reads the candidates back, or ownPendingMax passes without ClickHouse answering.
 		p.stations.ownPending.Store(true)
 		time.AfterFunc(ownPendingMax, func() { p.stations.ownPending.Store(false) })
@@ -239,15 +241,21 @@ func main() {
 			}
 		}
 	}()
+	addr := env("ADDR", ":8080")
+	srv := &http.Server{Addr: addr, Handler: httpHandler(p)}
+	stopped := make(chan struct{})
 	go func() { // SIGTERM/SIGINT: close the open archive hours, save state, exit; the next process uploads the hours
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 		<-sig
 		log.Printf("shutting down")
-		p.closeArchives() // state saves follow, so they see everything the archives saw
-		if err := p.saveUsage(usage); err != nil {
-			log.Printf("usage: %v", err)
+		close(p.shutdown)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := srv.Shutdown(ctx); err != nil {
+			log.Printf("http shutdown: %v", err)
 		}
+		cancel()
+		p.closeArchives()
 		if err := p.saveDedupe(dedupe); err != nil {
 			log.Printf("dedupe: %v (the next process may re-accept copies inside the window)", err)
 		}
@@ -260,7 +268,11 @@ func main() {
 		if err := p.drainClickHouse(); err != nil {
 			log.Printf("clickhouse: %v", err)
 		}
-		os.Exit(0)
+		// Last, so requests that finish while the stores drain reach the persisted short error window too.
+		if err := p.saveUsage(usage); err != nil {
+			log.Printf("usage: %v", err)
+		}
+		close(stopped)
 	}()
 
 	// net/http/pprof registers on the default mux, which only this listener serves; the public mux never has it.
@@ -268,10 +280,12 @@ func main() {
 		go func() { log.Printf("pprof: %v", http.ListenAndServe(a, nil)) }()
 	}
 
-	addr := env("ADDR", ":8080")
 	log.Printf("listening on %s (udp %s)", addr, env("UDP_ADDR", ":10110"))
 	go p.runProbe(probeURL(addr))
-	log.Fatal(http.ListenAndServe(addr, httpHandler(p)))
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+	<-stopped
 }
 
 // routes is the HTTP surface; openapi_test.go checks it against openapi.json, so a new endpoint fails the
@@ -287,7 +301,7 @@ func routes(p *Pipeline) map[string]http.HandlerFunc {
 		"/v1/stations/":                  p.api(corsHeaders, p.serveStations),
 		"/v1/vessels":                    p.apiBudget(corsHeaders, vesselsBudget, p.serveVessels),
 		"/v1/vessels/{mmsi}":             p.api(corsHeaders, p.serveVessel),
-		"/v1/vessels/{mmsi}/track":       p.apiBudget(corsHeaders, trackBudget, p.serveTrack),
+		trackRoute:                       p.apiBudget(corsHeaders, trackBudget, p.serveTrack),
 		"/v1/vessels/tiles.json":         p.api(corsHeaders, p.serveTileJSON),
 		"/v1/vessels/tiles/{z}/{x}/{y}":  p.serveVesselTile,
 		"/v1/coverage/tiles.json":        p.api(corsHeaders, p.serveCoverageTileJSON),

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -748,6 +749,21 @@ func TestV1SSE(t *testing.T) {
 	}
 	if m := read(); m["type"] != "event" || m["mmsi"] != float64(227006760) {
 		t.Fatalf("want replayed event, got %v", m)
+	}
+	res.Body.Close()
+
+	// SSE is a normal HTTP handler, so it must leave before graceful shutdown waits for finite requests.
+	res, read = sseGet(t, srv.URL+"/v1/stream?bbox=49,0,50,1")
+	if m := read(); m["type"] != "welcome" {
+		t.Fatalf("want welcome before shutdown, got %v", m)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := io.Copy(io.Discard, res.Body); done <- err }()
+	close(p.shutdown)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SSE stayed open during shutdown")
 	}
 }
 

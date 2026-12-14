@@ -53,6 +53,7 @@ func TestMetrics(t *testing.T) {
 
 	get("/v1/vessels?bbox=49,0,50,1")
 	get("/nope")
+	p.usage.trackErrors.add(time.Now())
 
 	// The upgrade goes through the status-recording wrapper, so this also checks it still hijacks.
 	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/stream", nil)
@@ -77,6 +78,7 @@ func TestMetrics(t *testing.T) {
 		`aiscast_http_request_duration_seconds_count{route="/v1/vessels"} 1`,
 		`aiscast_http_request_duration_seconds_bucket{route="/v1/vessels",le="+Inf"} 1`,
 		`aiscast_http_request_duration_seconds_count{route="/mcp"} 0`,
+		`aiscast_track_server_errors_10m 1`,
 		`aiscast_streams{protocol="v1",tier="admin"} 1`, // ALLOW_ANON in tests: a tokenless socket is admin
 		`aiscast_streams{protocol="mqtt",tier="feeder"} 0`,
 		`aiscast_fanout_sends_total{protocol="v1"} 1`,

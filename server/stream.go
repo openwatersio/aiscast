@@ -947,6 +947,8 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-p.shutdown:
+				return
 			case ev := <-fan.ch:
 				if !deliver(ev) {
 					return
@@ -961,6 +963,8 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 		}
 		select {
 		case <-ctx.Done():
+			return
+		case <-p.shutdown:
 			return
 		case <-keep.C:
 			if write(":", nil) != nil { // comment frame: keeps idle proxies from closing the stream

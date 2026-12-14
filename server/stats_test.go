@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -150,6 +151,49 @@ func TestRootRedirect(t *testing.T) {
 	}
 }
 
+func TestMinuteRing(t *testing.T) {
+	var r minuteRing
+	now := time.Date(2026, 12, 13, 12, 30, 0, 0, time.UTC)
+	for range 4 {
+		r.add(now.Add(-9 * time.Minute))
+	}
+	for range 3 {
+		r.add(now)
+	}
+	if got := r.sum(now, 10); got != 7 {
+		t.Fatalf("10-minute sum: %d, want 7", got)
+	}
+	if got := r.sum(now.Add(time.Minute), 10); got != 3 {
+		t.Fatalf("expired oldest minute: %d, want 3", got)
+	}
+	var scrapePhase minuteRing
+	scrapeAt := now.Add(time.Minute + 30*time.Second)
+	for range 3 {
+		scrapePhase.add(scrapeAt.Add(-10*time.Minute - 40*time.Second))
+		scrapePhase.add(scrapeAt.Add(-50 * time.Second))
+	}
+	if got := scrapePhase.sum(scrapeAt, 12); got != 6 {
+		t.Fatalf("threshold across the scrape phase: %d, want 6", got)
+	}
+}
+
+func TestTrackServerErrorsCounted(t *testing.T) {
+	p := testPipeline(t)
+	status := http.StatusInternalServerError
+	h := p.countRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Pattern = trackRoute
+		http.Error(w, "track", status)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/vessels/257911090/track", nil))
+	status = http.StatusServiceUnavailable // ClickHouseDown owns this expected failure mode.
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/vessels/257911090/track", nil))
+	p.chExpected = true
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/vessels/257911090/track", nil))
+	if got := p.usage.trackErrors.sum(time.Now(), 12); got != 2 {
+		t.Fatalf("track server errors: %d, want 2", got)
+	}
+}
+
 func TestUsageSurvivesRestart(t *testing.T) {
 	p := testPipeline(t)
 	now := time.Now()
@@ -160,6 +204,9 @@ func TestUsageSurvivesRestart(t *testing.T) {
 	p.usage.events.add(now.Add(-8 * 24 * time.Hour)) // outside both
 	p.usage.source("kystverket").add(now)
 	p.usage.source("udp:gone").add(now.Add(-8 * 24 * time.Hour)) // silent for the whole window: pruned, not saved
+	for range 7 {
+		p.usage.trackErrors.add(now)
+	}
 	path := t.TempDir() + "/vessels-usage.json"
 	if err := p.saveUsage(path); err != nil {
 		t.Fatal(err)
@@ -182,6 +229,33 @@ func TestUsageSurvivesRestart(t *testing.T) {
 	}
 	if names := q.usage.sourceNames(now); len(names) != 1 || names[0] != "kystverket" {
 		t.Errorf("stale source not pruned: %v", names)
+	}
+	if got := q.usage.trackErrors.sum(now, 12); got != 7 {
+		t.Errorf("track errors after restore: %d", got)
+	}
+}
+
+func TestUsageSavesAreSerialized(t *testing.T) {
+	p := testPipeline(t)
+	path := t.TempDir() + "/vessels-usage.json"
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- p.saveUsage(path)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := testPipeline(t).loadUsage(path); err != nil {
+		t.Fatalf("final usage snapshot: %v", err)
 	}
 }
 
