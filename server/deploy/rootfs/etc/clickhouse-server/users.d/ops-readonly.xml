@@ -1,0 +1,36 @@
+<!-- Read-only AIS history access for the ops SSH account. The ops UID remains blocked from ClickHouse by
+     nftables; the sudo wrapper runs the fixed client as the clickhouse Unix user, so it cannot select one of
+     ClickHouse's passwordless write users. Limits keep an analysis from starving the live writer. -->
+<clickhouse>
+    <profiles>
+        <ops_readonly>
+            <readonly>1</readonly>
+            <max_memory_usage>1500000000</max_memory_usage>
+            <max_threads>2</max_threads>
+            <max_bytes_before_external_sort>500000000</max_bytes_before_external_sort>
+            <max_bytes_before_external_group_by>500000000</max_bytes_before_external_group_by>
+            <max_execution_time>1800</max_execution_time>
+            <max_result_rows>1000000</max_result_rows>
+            <max_result_bytes>100000000</max_result_bytes>
+            <result_overflow_mode>throw</result_overflow_mode>
+            <max_concurrent_queries_for_user>1</max_concurrent_queries_for_user>
+            <allow_introspection_functions>0</allow_introspection_functions>
+            <!-- Higher is later: the live writer and archive loader go first when they wait. -->
+            <priority>10</priority>
+        </ops_readonly>
+    </profiles>
+    <users>
+        <ops_readonly>
+            <no_password/>
+            <networks>
+                <ip>127.0.0.1</ip>
+                <ip>::1</ip>
+            </networks>
+            <profile>ops_readonly</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON aiscast.*</query>
+            </grants>
+        </ops_readonly>
+    </users>
+</clickhouse>

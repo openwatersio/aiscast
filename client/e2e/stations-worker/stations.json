@@ -1,0 +1,37 @@
+{
+  "origin": "https://openwaters.io",
+  "license": "https://github.com/openwatersio/slackwater-database#license",
+  "attributions": ["Slackwater database (https://github.com/openwatersio/slackwater-database)"],
+  "stations": [
+    {
+      "id": "noaa/9444090",
+      "kind": "tide",
+      "predictions": true,
+      "path": "/tides/en/us/wa/port-angeles/",
+      "name": "Port Angeles",
+      "latitude": 48.125,
+      "longitude": -123.44,
+      "attribution": 0
+    },
+    {
+      "id": "noaa/9444122",
+      "kind": "tide",
+      "predictions": true,
+      "path": "/tides/en/us/wa/ediz-hook/",
+      "name": "Ediz Hook",
+      "latitude": 48.14,
+      "longitude": -123.413,
+      "attribution": 0
+    },
+    {
+      "id": "noaa/PUG1638",
+      "kind": "current",
+      "predictions": true,
+      "path": "/currents/en/us/wa/ediz-hook-light-1-2-miles-n-of/",
+      "name": "Ediz Hook Light, 1.0 nm N of",
+      "latitude": 48.1667,
+      "longitude": -123.4158,
+      "attribution": 0
+    }
+  ]
+}

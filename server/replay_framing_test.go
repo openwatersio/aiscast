@@ -156,6 +156,28 @@ func TestRawArchiveRoundTripsBothMarks(t *testing.T) {
 	}
 }
 
+// A node's publish and a node's hub event keep their stations and synthesized marks through the archive.
+func TestRawArchiveRoundTripsNodeMarks(t *testing.T) {
+	dir := t.TempDir()
+	a := newArchive(dir, nil)
+	recv := time.Date(2026, 9, 1, 12, 0, 40, 0, time.UTC)
+	a.write(Reception{Source: "station:mldsa44:n", Station: "station:mldsa44:n", RecvTime: recv, Body: testSentence, Published: true, Buffered: true, Stations: true})
+	a.write(Reception{Source: "aishub:openwaters", Station: "aishub:openwaters", RecvTime: recv, Body: testSentence, Published: true, Relayed: true, Synthesized: true})
+	a.shutdown()
+	got := map[string]Reception{}
+	for _, r := range allReaders(t, dir) {
+		for r.next() {
+			got[r.cur.Source] = r.cur
+		}
+	}
+	if rx := got["station:mldsa44:n"]; rx.Station != "station:mldsa44:n" || !rx.Published || !rx.Stations || !rx.Buffered || rx.Synthesized {
+		t.Errorf("node publish: %+v", rx)
+	}
+	if rx := got["aishub:openwaters"]; rx.Station != "aishub:openwaters" || !rx.Published || !rx.Relayed || !rx.Synthesized || rx.Stations || rx.Buffered {
+		t.Errorf("hub event: %+v", rx)
+	}
+}
+
 // A raw hour replay cannot place, or a record it cannot route, is history it would leave out.
 func TestReplayRefusesWhatItCannotPlace(t *testing.T) {
 	dir := t.TempDir()
@@ -210,40 +232,6 @@ func TestReplayRoutesByTransport(t *testing.T) {
 	}
 }
 
-// A trusted report 45 minutes before -from corroborates a low-trust report just after it, live, while
-// the vessel stays cached. The
-// default lead-in has to replay far enough back to see it, or replay writes the same event
-// uncorroborated.
-func TestReplayLeadInCoversCorroboration(t *testing.T) {
-	dir := t.TempDir()
-	from := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
-	write := func(rel string, recv time.Time, station string) {
-		path := filepath.Join(dir, rel, recv.Format("2006/01/02/15")+".gz")
-		os.MkdirAll(filepath.Dir(path), 0o755)
-		f, err := os.Create(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		gz := gzip.NewWriter(f)
-		gz.Write([]byte(recv.Format(time.RFC3339Nano) + "\t" + station + "\t" + testSentence + "\n"))
-		gz.Close()
-		f.Close()
-	}
-	write("NLOD-2.0/kystverket", from.Add(-45*time.Minute), "kystverket")
-	// the same sender 20 minutes before -from keeps the vessel cached, so live still holds the trusted
-	// report when the one after -from arrives; a 30-minute lead-in sees this and not the trusted one
-	write("CC0-1.0/udp/aaaa", from.Add(-20*time.Minute), "udp:aaaa")
-	write("CC0-1.0/udp/aaaa", from.Add(5*time.Minute), "udp:aaaa")
-
-	pts := replayRaw(t, dir, from)
-	if len(pts) != 1 {
-		t.Fatalf("replay wrote %d copies, want the one low-trust report after the gate", len(pts))
-	}
-	if pts[0].uncorroborated {
-		t.Fatal("the lead-in missed the trusted report 45 minutes before the gate; replay wrote the copy uncorroborated")
-	}
-}
-
 // A buffered line's TAG time between maxSkew and replayAge stamps the event: falling back to the
 // receive time would compress a flushed backlog's movement into the seconds of the flush. A live
 // line the same age off the clock is still distrusted.
@@ -271,7 +259,7 @@ func replayRaw(t *testing.T, dir string, day time.Time) []trackPoint {
 	t.Helper()
 	p, written := recordingPipeline(t)
 	p.replayGate = day
-	readers, err := collectReaders(dir, day.Add(-(corroborationWindow + vesselTTL)), day.AddDate(0, 0, 1))
+	readers, err := collectReaders(dir, day.Add(-vesselTTL), day.AddDate(0, 0, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +276,7 @@ func sameCopies(t *testing.T, what string, live, replayed []trackPoint) {
 	key := func(pts []trackPoint) []string {
 		var out []string
 		for _, pt := range pts {
-			out = append(out, fmt.Sprint(pt.mmsi, pt.ts.UnixMilli(), pt.recv.UnixMilli(), pt.source, pt.dup, pt.uncorroborated))
+			out = append(out, fmt.Sprint(pt.mmsi, pt.ts.UnixMilli(), pt.recv.UnixMilli(), pt.source, pt.dup))
 		}
 		slices.Sort(out)
 		return out

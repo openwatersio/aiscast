@@ -121,6 +121,15 @@ var chMigrations = []string{
 	// each source's static states per vessel and day (statics.go)
 	25: chStatics,
 	26: chStaticsSeeded,
+	// the station an implausible report disagreed with; empty for a station's own jump, a jump from a position
+	// restored at start, and rows from before
+	27: `ALTER TABLE {db}.receptions ADD COLUMN IF NOT EXISTS against LowCardinality(String) DEFAULT ''`,
+	// each station's late reports and jumps per vessel, rebuilt with the station series (stationseries.go)
+	28: chStationFlags,
+	// a flagged reception changes station_flags, so its hour is marked too; only a bad clock's marks nothing
+	29: `ALTER TABLE {db}.station_dirty_mv MODIFY QUERY SELECT DISTINCT toStartOfHour(toDateTime(ts, 'UTC')) AS hour FROM {db}.receptions WHERE NOT clock_bad`,
+	// the hours flagged_24h reads were built without flags, so each is marked and built again with them
+	30: `INSERT INTO {db}.station_dirty (hour) SELECT toStartOfHour(now('UTC')) - INTERVAL number HOUR FROM numbers(25)`,
 }
 
 // chStationOwn keeps, per station, hour, and vessel, the last time the station sent that vessel as its own ship
@@ -587,7 +596,7 @@ func (c *chConn) write(ctx context.Context, token string, points []trackPoint, c
 		"insert_deduplication_token":               token,
 		"throw_on_max_partitions_per_insert_block": 0,
 	}))
-	cols := "mmsi, ts, tx_off, tx_disc, recv_delay, lat6, lon6, sog10, cog10, heading, navstat, source, station, accepted, corroborated, implausible, clock_bad, moving, stale"
+	cols := "mmsi, ts, tx_off, tx_disc, recv_delay, lat6, lon6, sog10, cog10, heading, navstat, source, station, accepted, corroborated, implausible, clock_bad, moving, stale, against"
 	if converted {
 		cols += ", recv_ts"
 	}
@@ -608,7 +617,7 @@ func (c *chConn) write(ctx context.Context, token string, points []trackPoint, c
 		}
 		row := []any{pt.mmsi, pt.ts, clampInt32(txAt.Sub(pt.ts).Milliseconds()), disc, clampInt32(delay),
 			pt.lat6, pt.lon6, pt.sog10, pt.cog10, pt.heading, pt.navStatus, pt.source,
-			pt.station, !pt.dup, !pt.uncorroborated, pt.implausible, pt.clockBad, !pt.still, pt.stale}
+			pt.station, !pt.dup, !pt.uncorroborated, pt.implausible, pt.clockBad, !pt.still, pt.stale, pt.against}
 		if converted {
 			row = append(row, pt.recv)
 		}

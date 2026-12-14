@@ -119,7 +119,7 @@ const (
 )
 
 // parseV0Sub validates an aisstream subscription against the token in APIKey. The claims come back so the
-// caller can enforce connection caps; with ALLOW_ANON any non-empty key is an anonymous admin.
+// caller can enforce connection caps; with INSECURE_NO_AUTH any non-empty key is an anonymous admin.
 func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, string) {
 	var s v0Sub
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -130,7 +130,7 @@ func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, strin
 	}
 	c, err := p.auth.verify(s.APIKey, time.Now())
 	if err != nil {
-		if !allowAnon {
+		if !noAuth {
 			return nil, nil, errBadKey
 		}
 		c = &Claims{Sub: "anon", Role: "admin"}
@@ -139,7 +139,7 @@ func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, strin
 	if !c.may("subscribe") || !c.allowsIP(ip) {
 		return nil, nil, errBadKey
 	}
-	if len(s.BoundingBoxes) == 0 || (len(s.FiltersShipMMSI) > 50 && c.MMSIs <= 50) { // aisstream caps the list at 50 unless the token's mmsis claim raises it
+	if len(s.BoundingBoxes) == 0 || (len(s.FiltersShipMMSI) > 50 && c.MMSIs <= 50 && !p.auth.isAccountToken(c)) { // aisstream caps the list at 50 unless the token's mmsis claim raises it
 		return nil, nil, errMalformed
 	}
 	f := &v0Filter{}
@@ -225,7 +225,10 @@ func wsWrite(ctx context.Context, c *websocket.Conn, b []byte) error {
 }
 
 func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
-	if p.limited(w, wsConnectLimit, clientIP(r)) {
+	// The token arrives after the handshake, so a penalty is checked once it does. The connect limit's
+	// refusals strike no one: every /v0 caller has a token, and striking its address would hold the
+	// tokenless neighbors there while most tokens pass an address penalty.
+	if p.limited(w, wsConnectLimit, limitKey(r), banWho{}) {
 		return
 	}
 	c, err := websocket.Accept(w, r, wsOpts)
@@ -267,8 +270,20 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		f, cl, msg := p.parseV0Sub(data, ip)
+		if msg == "" && owner != nil &&
+			(p.auth.isAccountToken(owner) || p.auth.isAccountToken(cl)) &&
+			(owner.Sub != cl.Sub || owner.Conns != cl.Conns || owner.Area != cl.Area || owner.MMSIs != cl.MMSIs) {
+			msg = errBadKey
+		}
 		if msg == "" {
 			noteClaims(r, cl)
+		}
+		reason := ""
+		if msg == "" && release == nil {
+			if wait, key := p.bans.hold(whoAt(ip, cl)); wait > 0 {
+				msg = p.bans.heldText(key, wait)
+				reason = fmt.Sprintf("held: retry in %d s", retrySecs(wait)) // a close reason holds 123 bytes
+			}
 		}
 		if msg == "" && release == nil {
 			var err error
@@ -278,12 +293,16 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 				untrack, rel := p.streams.open("v0", cl), release
 				release = func() { rel(); untrack() }
 				owner = cl
+				p.auth.watchEntitlement(ctx, cancel, owner)
 			}
 			pace.n = cl.Rate
 		}
 		if msg != "" {
 			wsWriteJSON(ctx, c, map[string]string{"error": msg})
-			c.Close(websocket.StatusPolicyViolation, msg)
+			if reason == "" {
+				reason = msg
+			}
+			c.Close(websocket.StatusPolicyViolation, reason)
 			return false
 		}
 		filter.Store(f) // resend replaces the subscription
@@ -339,7 +358,10 @@ type v1Frame struct {
 	NMEA     []string `json:"nmea,omitempty"`     // publish: tagged or bare sentences
 	Replay   bool     `json:"replay,omitempty"`   // publish: an offline backlog; stale TAG times are archived, not emitted
 	Snapshot bool     `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
-	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url ed25519 public key
+	Own      *bool    `json:"own,omitempty"`      // subscribe: false leaves out what this token's own stations published; absent or true sends it
+	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url public key
+	Alg      string   `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
+	TTL      *int64   `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
 	BindIP   bool     `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
 
 	// register, as on /v1/keys: names for the station, and the signature proving the key
@@ -417,11 +439,13 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	// connect limit is applied there, keyed by token like everyone else's. Until then it is an unidentified
 	// socket waiting up to the CONNECT deadline, so a looser address-keyed ceiling bounds those.
 	connectChecked := cl != nil || !offersMQTT(r)
-	lim := wsConnectLimit
 	if !connectChecked {
-		lim = mqttAdmitLimit
-	}
-	if p.limited(w, lim, connectKey(cl, r)) {
+		// Not held or struck: the address is all that is known, and the feeder tokens that CONNECT
+		// names are not held by an address penalty. serveMQTT checks once CONNECT names the token.
+		if p.limited(w, mqttAdmitLimit, limitKey(r), banWho{}) {
+			return
+		}
+	} else if p.connectLimited(w, cl, r) {
 		return
 	}
 	c, err := websocket.Accept(w, r, v1Opts)
@@ -440,10 +464,11 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 
 	if err := claimsErr; err != nil {
 		wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": err.Error()})
-		c.Close(websocket.StatusPolicyViolation, "invalid token")
+		c.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
 	cl = p.orAnonymous(cl, r)
+	p.auth.watchEntitlement(ctx, cancel, cl)
 	ip := clientIP(r)
 	relSub, relAddr, err := acquireStreamSlots(cl, ip)
 	if err != nil {
@@ -482,6 +507,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	defer p.unsubscribe(sub)
 	go func() {
 		defer cancel()
+		client := clientProduct(r.Header.Get("User-Agent"))
 		for {
 			_, data, err := c.Read(ctx)
 			if err != nil {
@@ -526,6 +552,9 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				s := &v1Sub{boxes: b, everything: everything}
+				if f.Own != nil && !*f.Own { // a node already has what its own stations heard
+					s.own, s.ownRelayed = stationSource(cl.Sub), peerSource+":"+cl.Sub
+				}
 				if len(f.MMSI) > 0 {
 					s.mmsi = map[uint32]bool{}
 					for _, m := range f.MMSI {
@@ -545,6 +574,9 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				subscription.Store(s)
 				if f.Snapshot { // replay after storing the live sub: a duplicate is possible, a gap is not
 					for _, ev := range p.snapshotEvents(s) { // unpaced; bounded by the area claim like /v1/vessels
+						if s.own != "" && (ev.Source == s.own || ev.Source == s.ownRelayed) {
+							continue
+						}
 						if wsWrite(ctx, c, ev.renderV1JSON()) != nil {
 							return
 						}
@@ -559,30 +591,40 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 				now := time.Now()
 				src := stationSource(cl.Sub)
-				n := 0
+				n, fed := 0, false
 				for _, line := range f.NMEA {
-					if n >= maxPublishFrame || !publishLimit.allow(cl.Sub) {
-						p.stats.rateLimited.Add(1)
+					if n >= maxPublishFrame || (cl.Role != "peer" && !publishLimit.allow(cl.Sub)) { // a peer carries a whole network
+						p.refuse("publish", tierOf(cl))
 						break
 					}
-					p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true})
+					p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true, Stations: cl.Role == "peer"})
 					n++
+					fed = fed || strings.TrimSpace(line) != ""
+				}
+				if fed { // every frame, so a station another client fed meanwhile shows this one again
+					p.names.noteFeed(src, "ws", client)
 				}
 				wsWriteJSON(ctx, c, map[string]any{"type": "ack", "n": n})
 			case "register":
 				// In-band twin of POST /v1/keys, for clients that can't POST (sandboxed plugins). Mints a
 				// personal token and upgrades this connection in place, so no reconnect is needed.
 				errf := func(msg string) { wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg}) }
-				if cl.Role != "anonymous" && !(allowAnon && cl.Sub == "anon") { // the ALLOW_ANON admin socket may still register (local dev)
+				if cl.Role != "anonymous" && !(noAuth && cl.Sub == "anon") { // the INSECURE_NO_AUTH admin socket may still register (local dev)
 					errf("already registered")
 					continue
 				}
-				if !keysLimit.allow(ip) { // before the mint, so spammed frames don't pay key derivation
-					p.stats.rateLimited.Add(1)
+				mreq := mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig}
+				if wait, key := p.mintHeld(ip, mreq); wait > 0 { // before the mint limit, so a held frame is not counted there
+					errf(p.mintHeldError(key, wait).msg)
+					continue
+				}
+				if !keysLimit.allow(addrKey(ip)) { // before the mint, so spammed frames don't pay key derivation
+					p.refuse("keys", "anonymous")
+					p.bans.refused(whoAt(ip, nil), keysLimit, keysLimit.max, true)
 					errf("rate limited")
 					continue
 				}
-				tok, nc, nameErr, err := p.mintPersonal(ip, mintRequest{Pubkey: f.Pubkey, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
+				tok, nc, nameErr, err := p.mintPersonal(ip, mintedBy(r), mreq)
 				if err != nil {
 					errf(err.Error())
 					continue
@@ -608,10 +650,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				slotMu.Unlock()
 				cl, canPublish = ncl, ncl.may("publish")
 				pace.Store(&pacer{n: cl.Rate})
-				key := map[string]any{"type": "key", "token": tok, "claims": nc}
-				if f.Sig != "" { // verified, as on /v1/keys
-					key["signed"] = true
-				}
+				key := map[string]any{"type": "key", "token": tok, "claims": nc, "signed": true} // as on /v1/keys
 				if nameErr != "" {
 					key["name_error"] = nameErr
 				}
@@ -663,10 +702,16 @@ type v1Sub struct {
 	// the subscription was made. Only the goroutine calling match may touch either.
 	imo    map[uint32]int
 	joined map[uint32]bool
-	cut    bool // maxMMSIsPerIMO left out vessels reporting an IMO asked for
+	cut    bool   // maxMMSIsPerIMO left out vessels reporting an IMO asked for
+	own    string // the subscriber's own station source, left out; "" when the subscription asks for its own
+	// ownRelayed: the UDP senders the subscriber relayed as a node, peer:<sub>, left out with own
+	ownRelayed string
 }
 
 func (s *v1Sub) match(ev *Event) bool {
+	if s.own != "" && (ev.Source == s.own || ev.Source == s.ownRelayed) {
+		return false
+	}
 	if s.everything || s.mmsi[ev.MMSI] || s.joined[ev.MMSI] || s.joins(ev) {
 		return true
 	}
@@ -733,8 +778,14 @@ func channelString(c byte) string {
 func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 	lim := v1Limits{Conns: cl.Conns, Rate: cl.Rate, Area: cl.Area, MMSIs: cl.MMSIs, BBox: cl.BBox,
 		Publish: canPublish, ConnectsPerMin: wsConnectLimit.max}
+	if cl.Role == "anonymous" {
+		lim.ConnectsPerMin = anonConnectLimit.max
+	}
 	if canPublish {
 		lim.PublishPerMin, lim.PublishFrame = publishLimit.max, maxPublishFrame
+		if cl.Role == "peer" { // a peer carries a whole network
+			lim.PublishPerMin = 0
+		}
 	}
 	return v1Welcome{Type: "welcome", Sub: cl.Sub, Role: cl.Role, Feeder: cl.Feeder, Terms: termsURL, Limits: lim}
 }
@@ -825,7 +876,7 @@ func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Su
 // from the query string, since SSE gives the client no channel to change it on.
 func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 	cl, claimsErr := p.socketClaims(r)
-	if p.limited(w, wsConnectLimit, connectKey(cl, r)) {
+	if p.connectLimited(w, cl, r) {
 		return
 	}
 	if claimsErr != nil {
@@ -833,6 +884,9 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cl = p.orAnonymous(cl, r)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	p.auth.watchEntitlement(ctx, cancel, cl)
 	// Parsed and checked before any slot or subscription is taken, so a rejected request is cheap.
 	s, status, msg := p.parseSSESub(r, cl)
 	if msg != "" {
@@ -912,7 +966,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 			// socket avoids this by replaying on its reader goroutine while the writer drains; SSE
 			// writes from one goroutine, so the two interleave here instead.
 			select {
-			case <-r.Context().Done():
+			case <-ctx.Done():
 				return
 			case ev := <-fan.ch:
 				if !deliver(ev) {
@@ -927,7 +981,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-keep.C:
 			if write(":", nil) != nil { // comment frame: keeps idle proxies from closing the stream

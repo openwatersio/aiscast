@@ -9,19 +9,25 @@ import (
 )
 
 // Tiers, as documented in docs/limits.md. Tokens exist to bound load and recognise contribution, not to
-// protect data: every limit here is a cost axis (streams, rate, area), never a secret.
+// protect data: every limit here is a cost axis (streams, rate, area), never a secret. ANONYMOUS_ACCESS=off is the
+// exception, where a token is what admits a caller at all.
 
 const (
 	anonConns, anonRate, anonArea             = 2, 20, 100.0 // per address, subscribe only
-	personalConns, personalRate, personalArea = 2, 50, 400.0 // self-minted, no expiry
+	personalConns, personalRate, personalArea = 2, 50, 400.0 // self-minted, no expiry unless the mint asks for a ttl
 	feederConns, feederRate                   = 5, 200       // earned: a personal token whose station is feeding, or a connection from a feeding UDP network; area unlimited
 	feederMinEvents24h                        = 1000         // events credited to the token's stations, or the network's UDP stations, in the last 24 h
 	anonMMSIs, personalMMSIs, feederMMSIs     = 10, 50, 200  // vessels that may be followed by MMSI or IMO per subscription
 	addrMaxStreams                            = 32           // concurrent streams per address across all tokens; roomy for a shared egress (CGNAT, marina wifi)
-	httpPerMinute, keysPerMinute              = 120, 10      // per address
+	httpPerMinute                             = 120          // per address: the JSON endpoints share it
+	anonAreaPerMinute, personalAreaPerMinute  = 20, 60       // per address, and the personal one per token as well: area and list queries on /v1/vessels, which the map's in-view list sends while panning
+	anonTracksPerMinute                       = 12           // per address: a vessel page asks once per range
+	connectsPerMinute, anonConnectsPerMinute  = 20, 10       // stream connects per token, and per address without one
+	keysPerMinute, keysPerHour                = 10, 5        // per address: token requests a minute, and distinct keys given a token an hour
 	tilesPerMinute                            = 600          // per address: a map view is ~20 tiles, refreshed every 10–30 s
+	distinctTilesPer10Min                     = 600          // per address: distinct vessel tiles in the last 8 to 10 minutes; a map view is ~20, and the world at z5 is 1,024 (distinct.go, not enforced)
+	distinctBoxesPer10Min                     = 100          // per address below the feeder tier: distinct area boxes on /v1/vessels and /mcp in the same window; 648 boxes of anonArea cover the world, and anonAreaPerMinute reaches this in 5 minutes (distinct.go, not enforced)
 	udpLinesPerMinute                         = 30000        // ≈500 sentences/s per source address
-	corroborationWindow                       = time.Hour    // a low-trust position counts as corroborated this long after a trusted source heard the vessel
 	implausibleKnots                          = 120.0        // positions implying faster than this are dropped
 	implausibleJumpNM                         = 10.0         // ...but only once the jump is this far; nearer than that, source jitter dominates
 )
@@ -41,15 +47,22 @@ func personalClaims(kid, sub string, now time.Time) Claims {
 // !AIVDO has its events relabelled mmsi:<n> (see ownOf) and earns nothing here: that label is self-reported, so
 // counting it would let one spoofed VDO borrow another station's count. Such a station feeds with a token instead.
 func (p *Pipeline) effective(c *Claims, ip string) *Claims {
+	// A node the operator lists in NODE_SUBS carries a whole network: the peer role, without rate, area or
+	// vessel limits, and without the publish limit.
+	if c != nil && c.Role == "personal" && p.nodeSubs[c.Sub] {
+		e := *c
+		e.Role, e.Rate, e.Area, e.MMSIs = "peer", 0, 0, 0
+		return &e
+	}
 	if c == nil || c.Feeder || (c.Role != "personal" && c.Role != "anonymous") {
 		return c
 	}
-	if (c.Role != "personal" || p.contributed24h(c) < feederMinEvents24h) &&
-		p.stations.events24h(p.stations.netIDs(netKey(ip), udpStation(ip)), time.Now()) < feederMinEvents24h {
+	own := c.Role == "personal" && p.contributed24h(c) >= feederMinEvents24h
+	if !own && p.stations.events24h(p.stations.netIDs(netKey(ip), udpStation(ip)), time.Now()) < feederMinEvents24h {
 		return c
 	}
 	e := *c
-	e.Feeder = true
+	e.Feeder, e.FeederOwn = true, own
 	e.Conns, e.Rate, e.Area, e.MMSIs = feederConns, feederRate, 0, feederMMSIs
 	return &e
 }
@@ -77,11 +90,6 @@ func netKey(ip string) string {
 		return v4.String()
 	}
 	return a.Mask(net.CIDRMask(64, 128)).String() + "/64"
-}
-
-// lowTrust marks sources that cannot be authenticated: UDP senders, named by hash or by their own AIVDO.
-func lowTrust(source string) bool {
-	return strings.HasPrefix(source, "udp:") || strings.HasPrefix(source, "mmsi:")
 }
 
 // ---- concurrent stream accounting: per token sub and per address ----
@@ -118,11 +126,15 @@ func (cc *connCounter) acquire(key string, max int) (func(), bool) {
 // message naming the cap. Anonymous claims are keyed by address, so their per-key cap is an address cap too.
 // The slots come back separately so an in-place tier upgrade can re-key the sub slot alone.
 func acquireStreamSlots(c *Claims, ip string) (relSub, relAddr func(), err error) {
-	relAddr, ok := addrConns.acquire(ip, addrMaxStreams)
+	relAddr, ok := addrConns.acquire(addrKey(ip), addrMaxStreams)
 	if !ok {
 		return nil, nil, errors.New("concurrent streams per address exceeded")
 	}
-	relSub, ok = conns.acquire(c.Sub, c.Conns)
+	sub := c.Sub
+	if c.Role == "anonymous" { // its subject holds the full address, and the cap is per addrKey
+		sub = "anon:" + addrKey(ip)
+	}
+	relSub, ok = conns.acquire(sub, c.Conns)
 	if !ok {
 		relAddr()
 		if c.Role == "anonymous" {

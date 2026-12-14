@@ -104,7 +104,7 @@ func TestMQTTPublish(t *testing.T) {
 	if l := m.resp.Header.Get("Link"); !strings.Contains(l, termsURL) {
 		t.Errorf("terms link missing from the upgrade response: %q", l)
 	}
-	m.send(mqttConnect, 0, connectPacket("x", "anything")) // ALLOW_ANON: any password is the anonymous admin
+	m.send(mqttConnect, 0, connectPacket("x", "anything")) // INSECURE_NO_AUTH: any password is the anonymous admin
 	if pk := m.expect(mqttConnack); pk.body[1] != mqttAccepted {
 		t.Fatalf("connack %v", pk.body)
 	}
@@ -249,8 +249,8 @@ func TestMQTTPublishedEnvelopeStaysALine(t *testing.T) {
 // for a publishing role, not authorized for a role that may not publish, bad credentials for no token at all.
 func TestMQTTConnectAuth(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	exp := time.Now().Add(time.Hour).Unix()
 	feeder, _ := signToken(priv, Claims{Kid: kid, Sub: "st-9", Role: "feeder", Exp: exp})
@@ -316,10 +316,10 @@ func TestMQTTConnectAuth(t *testing.T) {
 // on the same token is refused as server unavailable, another token from the same address is not.
 func TestMQTTConnectLimitPerToken(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
-	wsConnectLimit = newLimiter(1)
-	defer func() { wsConnectLimit = newLimiter(20) }()
+	noAuth = false
+	defer func() { noAuth = true }()
+	wsConnectLimit = newLimiter("test", 1)
+	defer func() { wsConnectLimit = newLimiter("connect", connectsPerMinute) }()
 	kid, priv := testIssuer(t, p)
 	exp := time.Now().Add(time.Hour).Unix()
 	a, _ := signToken(priv, Claims{Kid: kid, Sub: "a", Role: "feeder", Exp: exp})
@@ -347,8 +347,8 @@ func TestMQTTConnectLimitPerToken(t *testing.T) {
 // hold sockets open until their CONNECT deadline.
 func TestMQTTAdmitLimitPerAddress(t *testing.T) {
 	p := testPipeline(t)
-	mqttAdmitLimit = newLimiter(1)
-	defer func() { mqttAdmitLimit = newLimiter(200) }()
+	mqttAdmitLimit = newLimiter("test", 1)
+	defer func() { mqttAdmitLimit = newLimiter("connect", 200) }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 	dialMQTT(t, srv, "")

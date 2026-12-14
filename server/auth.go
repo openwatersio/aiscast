@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,7 +50,8 @@ type Claims struct {
 	MMSIs int      `json:"mmsis,omitempty"` // max MMSIs and IMOs per subscription, an IMO following up to maxMMSIsPerIMO vessels (0 = unlimited)
 	RPM   *int     `json:"rpm,omitempty"`   // HTTP requests per minute per sub (nil = per-address default, 0 = unlimited)
 
-	Feeder bool `json:"-"` // earned for this connection: the token's station, or a UDP station on its network, is feeding (see tiers.go)
+	Feeder    bool `json:"-"` // earned for this connection: the token's station, or a UDP station on its network, is feeding (see tiers.go)
+	FeederOwn bool `json:"-"` // Feeder, earned by the token's own stations rather than its network's
 }
 
 // allowsMMSIs: a subscription may follow at most this many vessels by MMSI or IMO (0 = unlimited).
@@ -63,7 +67,7 @@ func (c *Claims) allowsArea(boxes []bbox) bool {
 	}
 	total := 0.0
 	for _, b := range boxes {
-		total += (b[2] - b[0]) * (b[3] - b[1])
+		total += math.Abs((b[2] - b[0]) * (b[3] - b[1]))
 	}
 	return total <= c.Area
 }
@@ -169,8 +173,10 @@ func signToken(priv ed25519.PrivateKey, c Claims) (string, error) {
 
 // verifier holds the trusted issuer public keys by kid and the revocation list.
 type verifier struct {
-	keys    map[string]ed25519.PublicKey
-	revoked map[string]bool
+	keys          map[string]ed25519.PublicKey
+	revoked       map[string]bool
+	accountIssuer string
+	entitlements  *entitlementCache
 }
 
 // verifierFromEnv: ISSUER_PUBKEYS="kid:base64pub,kid:base64pub"; REVOKED_SUBS="sub,sub".
@@ -185,13 +191,37 @@ func verifierFromEnv() *verifier {
 			}
 		}
 	}
+	if key := os.Getenv("ACCOUNT_ISSUER_PUBKEY"); key != "" {
+		kid, pub, ok := strings.Cut(key, ":")
+		b, err := base64.RawURLEncoding.DecodeString(pub)
+		if !ok || kid == "" || err != nil || len(b) != ed25519.PublicKeySize {
+			log.Print("ACCOUNT_ISSUER_PUBKEY: invalid key")
+		} else {
+			pubKey := ed25519.PublicKey(b)
+			_, personalKey := personalIssuer()
+			collision := kid == personalKid() || (personalKey != nil && personalKey.Public().(ed25519.PublicKey).Equal(pubKey))
+			for legacyKid, legacyKey := range v.keys {
+				collision = collision || legacyKid == kid || legacyKey.Equal(pubKey)
+			}
+			if collision {
+				log.Print("ACCOUNT_ISSUER_PUBKEY: use a key and kid distinct from existing issuers")
+			} else {
+				v.keys[kid] = pubKey
+				v.accountIssuer = kid
+				v.entitlements = &entitlementCache{}
+			}
+		}
+	}
 	for _, s := range strings.Split(os.Getenv("REVOKED_SUBS"), ",") {
 		if s = strings.TrimSpace(s); s != "" {
 			v.revoked[s] = true
 		}
 	}
-	if len(v.keys) == 0 && !allowAnon {
-		log.Printf("ISSUER_PUBKEYS unset: no token can verify; only ALLOW_ANON=1 would admit anyone")
+	if len(v.keys) == 0 && !noAuth {
+		log.Printf("ISSUER_PUBKEYS unset: no token can verify; only INSECURE_NO_AUTH=1 would admit anyone")
+	}
+	if !anonymousAccess && !noAuth && v.keys[personalKid()] != nil {
+		log.Printf("ANONYMOUS_ACCESS=off with PERSONAL_ISSUER_KEY set: anyone can still mint a personal token at /v1/keys and use it")
 	}
 	return v
 }
@@ -201,7 +231,31 @@ var errBadToken = errors.New("invalid token")
 // revokedStation is whether id is the station of a token subject in REVOKED_SUBS.
 func (v *verifier) revokedStation(id string) bool {
 	sub, ok := strings.CutPrefix(id, "station:")
-	return ok && v != nil && v.revoked[sub]
+	if relayed, isPeer := strings.CutPrefix(id, peerSource+":"); isPeer {
+		// A node's relayed UDP senders, peer:<sub>/udp:<hash>, or peer:<sub> from a node the hub has not listed, go
+		// with the node's token.
+		sub, ok = relayed, true
+	}
+	if !ok || v == nil {
+		return false
+	}
+	if v.revoked[sub] {
+		return true
+	}
+	// A node's station, station:<sub>/<station>: only <sub>'s token can file one, so revoking it removes them all.
+	owner, rest, nested := strings.Cut(sub, "/")
+	return nested && nodeStation(owner, rest) && v.revoked[owner]
+}
+
+// nodeStation: <owner>/<rest> is a node's station rather than one subject holding a slash. A key subject never has
+// a slash of its own, and a node's station ids are volunteer ids.
+func nodeStation(owner, rest string) bool {
+	return keySub(owner) || volunteer(rest)
+}
+
+// keySub is a subject minted for a client's own key, ed25519:<key> or mldsa44:<hash>, in base64url, so with no slash.
+func keySub(sub string) bool {
+	return strings.HasPrefix(sub, algEd25519+":") || strings.HasPrefix(sub, algMLDSA44+":")
 }
 
 func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
@@ -235,6 +289,22 @@ func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
 	if v.revoked[c.Sub] {
 		return nil, errors.New("token revoked")
 	}
+	if c.Kid == v.accountIssuer && v.accountIssuer != "" {
+		if !accountSubject(c.Sub) || c.Role != "partner" || c.Exp != 0 {
+			return nil, errBadToken
+		}
+		e, ok := v.entitlements.lookup(c.Sub, now)
+		if !ok {
+			return nil, errInactiveEntitlement
+		}
+		return &Claims{
+			Kid: c.Kid, Sub: c.Sub, Role: c.Role, Iat: c.Iat, Exp: c.Exp,
+			Conns: e.Conns, Area: e.Area, MMSIs: e.MMSIs,
+		}, nil
+	}
+	if v.accountIssuer != "" && strings.HasPrefix(c.Sub, "acct:") {
+		return nil, errBadToken
+	}
 	return &c, nil
 }
 
@@ -254,7 +324,7 @@ func requestToken(r *http.Request) string {
 	return r.URL.Query().Get("key")
 }
 
-// authorize: token from the request, verified, role allows action, IP allowed. With ALLOW_ANON a missing or
+// authorize: token from the request, verified, role allows action, IP allowed. With INSECURE_NO_AUTH a missing or
 // bad token yields an anonymous admin identity (local development only).
 func (p *Pipeline) authorize(r *http.Request, action string) (*Claims, error) {
 	c, err := p.authorizeToken(requestToken(r), clientIP(r), action)
@@ -272,7 +342,7 @@ func (e forbiddenError) Error() string { return e.msg }
 func (p *Pipeline) authorizeToken(tok, ip, action string) (*Claims, error) {
 	c, err := p.auth.verify(tok, time.Now())
 	if err != nil {
-		if allowAnon {
+		if noAuth {
 			return &Claims{Sub: "anon", Role: "admin"}, nil
 		}
 		return nil, err
@@ -295,19 +365,26 @@ func withVerified(r *http.Request, c *Claims) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), verifiedKey{}, c))
 }
 
-// socketClaims verifies the token on a WebSocket request. No token → anonymous (nil, nil). A token that is
-// present but invalid, or not valid from this address, is an error: it must never degrade to anonymous access.
+// errTokenRequired refuses a request with no token while ANONYMOUS_ACCESS is off.
+var errTokenRequired = errors.New("a token is required: this server does not serve anonymous requests")
+
+// socketClaims verifies the token on a WebSocket request. No token → anonymous (nil, nil), or errTokenRequired
+// while ANONYMOUS_ACCESS is off. A token that is present but invalid, or not valid from this address, is an
+// error: it must never degrade to anonymous access.
 func (p *Pipeline) socketClaims(r *http.Request) (*Claims, error) {
 	if c, ok := r.Context().Value(verifiedKey{}).(*Claims); ok {
 		return c, nil
 	}
 	tok := requestToken(r)
-	if tok == "" {
+	if tok == "" || p.isProbe(tok) {
+		if tok == "" && !anonymousAccess && !noAuth {
+			return nil, errTokenRequired
+		}
 		return nil, nil
 	}
 	c, err := p.auth.verify(tok, time.Now())
 	if err != nil {
-		if allowAnon {
+		if noAuth {
 			return &Claims{Sub: "anon", Role: "admin"}, nil
 		}
 		return nil, err
@@ -326,7 +403,7 @@ func (p *Pipeline) orAnonymous(cl *Claims, r *http.Request) *Claims {
 	if cl != nil {
 		return cl
 	}
-	if allowAnon {
+	if noAuth {
 		return &Claims{Sub: "anon", Role: "admin"}
 	}
 	ip := clientIP(r)
@@ -342,7 +419,7 @@ func (p *Pipeline) requestClaims(r *http.Request) (*Claims, error) {
 	return p.orAnonymous(cl, r), nil
 }
 
-// ---- personal tokens: POST /v1/keys {"pubkey": "<base64 ed25519 public key>"} ----
+// ---- personal tokens: POST /v1/keys {"pubkey": ..., "ts": ..., "sig": ...} ----
 // The server holds a separate personal-tier issuer key (PERSONAL_ISSUER_KEY, base64 seed); what it mints is
 // bounded by personalClaims, so a compromised box can only hand out personal-tier access.
 
@@ -365,72 +442,193 @@ var personalIssuer = func() (string, ed25519.PrivateKey) {
 	return kid, ed25519.NewKeyFromSeed(b)
 }
 
-var keysLimit = newLimiter(keysPerMinute) // personal-token requests per address per minute: one is all a client needs
+var keysLimit = newLimiter("keys", keysPerMinute) // personal-token requests per address per minute: one is all a client needs
+
+// mintBudget bounds how many new keys one address is given a token for in an hour. A key that has had a token
+// before never counts (see mintPersonal), so a client renewing a short ttl is not refused: what it bounds is
+// minting many identities to multiply the per-token limits.
+type mintBudget struct {
+	mu   sync.Mutex
+	seen map[string]*mintWindow
+}
+
+type mintWindow struct {
+	start time.Time
+	subs  map[string]*mintPlace
+}
+
+// mintPlace is one key's place in an address's hour.
+type mintPlace struct {
+	w       *mintWindow
+	sub     string
+	pending int  // requests for the key still minting
+	minted  bool // one of them was given a token, so the place is spent
+}
+
+// reserve takes one of addr's places for sub, in one step so that requests arriving together cannot each see
+// room. It answers nil, with how long until the hour ends, when addr has none left. Requests for a key that
+// already holds a place share it. Every caller that gets a place settles it when its mint ends.
+func (b *mintBudget) reserve(addr, sub string, now time.Time) (*mintPlace, time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.seen) > 10000 { // drop the windows that have ended, so idle addresses do not accumulate
+		for k, w := range b.seen {
+			if now.Sub(w.start) > time.Hour {
+				delete(b.seen, k)
+			}
+		}
+	}
+	if b.seen == nil {
+		b.seen = map[string]*mintWindow{}
+	}
+	w := b.seen[addr]
+	if w == nil || now.Sub(w.start) > time.Hour {
+		w = &mintWindow{start: now, subs: map[string]*mintPlace{}}
+		b.seen[addr] = w
+	}
+	pl := w.subs[sub]
+	if pl == nil {
+		if len(w.subs) >= keysPerHour {
+			return nil, time.Hour - now.Sub(w.start)
+		}
+		pl = &mintPlace{w: w, sub: sub}
+		w.subs[sub] = pl
+	}
+	pl.pending++
+	return pl, 0
+}
+
+// settle ends one request's hold on the place reserve gave it. The place is given back only once every
+// request sharing it has ended and none was given a token, so a failing request cannot free a place that
+// another request for the same key mints on, whichever of them asked first. It acts on the place itself, not
+// on whatever the address holds for the key now, which may be a place in a later hour.
+func (b *mintBudget) settle(pl *mintPlace, minted bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	pl.pending--
+	pl.minted = pl.minted || minted
+	if pl.pending <= 0 && !pl.minted && pl.w.subs[pl.sub] == pl {
+		delete(pl.w.subs, pl.sub)
+	}
+}
 
 // mintRequest asks for a personal token, over POST /v1/keys or the /v1/stream register frame. ts and sig prove
-// the requester holds the key: sig signs mintSignature with it. A request that names the station must be
-// signed, and once a key has signed, every later request for it must be too.
+// the requester holds the key: sig signs mintSignature with it, and every request must carry them.
 type mintRequest struct {
 	Pubkey     string  `json:"pubkey"`
+	Alg        string  `json:"alg,omitempty"`         // ed25519 (the default) or mldsa44
 	BindIP     bool    `json:"bind_ip"`               // also claim the requester's address, so its UDP station counts as this token's
 	Name       *string `json:"name,omitempty"`        // the operator's name for the station; "" clears it
 	VesselName *string `json:"vessel_name,omitempty"` // the boat's name, from the Signal K plugin; "" clears it
+	TTL        *int64  `json:"ttl,omitempty"`         // seconds until the token expires; absent = never, and present must be in range
 	TS         int64   `json:"ts,omitempty"`          // unix seconds
-	Sig        string  `json:"sig,omitempty"`         // base64url ed25519 signature by pubkey
+	Sig        string  `json:"sig,omitempty"`         // base64url signature by pubkey
 }
 
 // mintError is a refused mint: the message is safe to show the client, and status is what /v1/keys answers.
 type mintError struct {
 	status int
 	msg    string
+	retry  time.Duration // for a 429: how long until the request can succeed
 }
 
 func (e *mintError) Error() string { return e.msg }
 
 // mintPersonal is the one mint path behind both POST /v1/keys and /v1/stream's register frame, so the two
 // transports cannot drift (same claims, same bind_ip behaviour, same client-safe error strings). nameErr says
-// why a requested name was not stored; the token is issued regardless.
-func (p *Pipeline) mintPersonal(ip string, req mintRequest) (token string, c Claims, nameErr string, err error) {
+// why a requested name was not stored; the token is issued regardless. by is mintedBy of the request.
+func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c Claims, nameErr string, err error) {
 	kid, priv := personalIssuer()
 	if priv == nil {
-		return "", Claims{}, "", &mintError{http.StatusNotImplemented, "personal tokens not enabled"}
+		return "", Claims{}, "", mintErrorf(http.StatusNotImplemented, "personal tokens not enabled")
 	}
-	pk, derr := base64.RawURLEncoding.DecodeString(req.Pubkey)
-	if derr != nil || len(pk) != ed25519.PublicKeySize {
-		return "", Claims{}, "", &mintError{http.StatusBadRequest, "pubkey must be a base64url ed25519 public key"}
+	k, kerr := parseMintKey(req.Alg, req.Pubkey)
+	if kerr != nil {
+		return "", Claims{}, "", kerr
 	}
+	if k.ed != nil && p.renameAuth.key.Equal(k.ed) {
+		return "", Claims{}, "", mintErrorf(http.StatusForbidden, "this key is reserved for staff station names")
+	}
+	if ferr := checkMintFields(req); ferr != nil {
+		if req.Sig == "" {
+			p.stats.keysRefusedUnsigned.Add(1)
+		}
+		return "", Claims{}, "", ferr
+	}
+	// An address under penalty mints no new keys. A key that held a token before the penalty began, with no
+	// strikes of its own, may renew, so a neighbor whose short-lived token expires keeps working.
+	// The transports ask mintHeld first, before charging the mint limit; this asks again, uncounted, since a
+	// penalty can begin in between. first is read once, before checkMint stamps a first mint's time.
+	sub := k.sub()
+	first := p.names.firstSigned(stationSource(sub))
+	if wait, key := p.bans.mintHold(ip, sub, first, false); wait > 0 {
+		return "", Claims{}, "", p.mintHeldError(key, wait)
+	}
+	defer func() {
+		if err == nil { // its new token carries the penalty's time, and must pass it like the old one
+			p.bans.renewed(ip, sub, first)
+		}
+	}()
 	now := time.Now()
-	if cerr := p.names.checkMint(req, now); cerr != nil {
-		return "", Claims{}, "", &mintError{http.StatusForbidden, cerr.Error()}
+	c = personalClaims(kid, sub, now)
+	// A key the station record has signed for before is renewing, whatever address it comes from and however
+	// long ago; only a new key takes a place in the address's hour.
+	if !p.names.signedBefore(stationSource(c.Sub)) {
+		place, wait := p.mintKeys.reserve(addrKey(ip), c.Sub, now)
+		if place == nil {
+			p.refuse("mint", "")
+			return "", Claims{}, "", &mintError{status: http.StatusTooManyRequests, retry: wait, msg: fmt.Sprintf("rate limited: this address has been given tokens for %d new keys in the last hour. Retry in %d s. One token is all a client needs; keep it and send it again", keysPerHour, retrySecs(wait))}
+		}
+		defer func() { p.mintKeys.settle(place, err == nil) }()
 	}
-	c = personalClaims(kid, "ed25519:"+req.Pubkey, now)
+	if cerr := p.names.checkMint(stationSource(c.Sub), k, req, now); cerr != nil {
+		return "", Claims{}, "", mintErrorf(http.StatusForbidden, cerr.Error())
+	}
+	if req.TTL != nil {
+		c.Exp = now.Unix() + *req.TTL
+	}
 	if req.BindIP {
 		c.UDP = []string{ip}
 	}
-	if req.Sig != "" {
-		ids := []string{stationSource(c.Sub)}
-		if req.BindIP {
-			ids = append(ids, udpStation(ip))
-		}
-		nameErr = p.names.applyNames(ids, req, now)
-		// The lock and the replay guard are saved before the token exists: a crash between the two must not
-		// leave a token whose key the next process would let mint unsigned. Without a store (STORE=off) they
-		// last as long as the process.
-		if werr := p.names.write(ids); werr != nil {
-			log.Printf("stations: %v", werr)
-			return "", Claims{}, "", &mintError{http.StatusInternalServerError, "could not save the station; try again"}
-		}
+	ids := []string{stationSource(c.Sub)}
+	if req.BindIP {
+		ids = append(ids, udpStation(ip))
+	}
+	nameErr = p.names.applyNames(ids, req, now)
+	p.names.noteMint(ids, by)
+	// The replay guard is saved before the token exists: a crash between the two must not let the next process
+	// accept the same signed request again. Without a store (STORE=off) it lasts as long as the process.
+	if werr := p.names.write(ids); werr != nil {
+		log.Printf("stations: %v", werr)
+		return "", Claims{}, "", mintErrorf(http.StatusInternalServerError, "could not save the station; try again")
 	}
 	token, serr := signToken(priv, c)
 	if serr != nil { // a signing failure is ours, not the client's
-		return "", Claims{}, "", &mintError{http.StatusInternalServerError, serr.Error()}
+		return "", Claims{}, "", mintErrorf(http.StatusInternalServerError, serr.Error())
 	}
-	if req.Sig == "" {
-		p.stats.keysUnsigned.Add(1)
-	} else {
-		p.stats.keysSigned.Add(1)
-	}
+	p.stats.keysMinted.Add(1)
 	return token, c, nameErr, nil
+}
+
+// mintHeld is how long a mint request from ip must wait for a penalty, and the penalty's key, checked before
+// the request is charged to the mint limit, so a held request is not counted there. It counts the request
+// in aiscast_ban_held_total. A request whose key does not parse is not held here; mintPersonal refuses it.
+func (p *Pipeline) mintHeld(ip string, req mintRequest) (time.Duration, string) {
+	k, err := parseMintKey(req.Alg, req.Pubkey)
+	if err != nil {
+		return 0, ""
+	}
+	sub := k.sub()
+	return p.bans.mintHold(ip, sub, p.names.firstSigned(stationSource(sub)), true)
+}
+
+// mintHeldError is the refusal of a mint a penalty holds.
+func (p *Pipeline) mintHeldError(key string, wait time.Duration) *mintError {
+	msg := p.bans.heldText(key, wait)
+	if !strings.HasPrefix(key, "t:") {
+		msg = fmt.Sprintf("held: this address is under a penalty, and cannot be given a token for a new key, or for a key with strikes of its own, for %d s. A key that held a token before the penalty began may renew. Limits: %s", retrySecs(wait), limitsURL)
+	}
+	return &mintError{status: http.StatusTooManyRequests, retry: wait, msg: msg}
 }
 
 func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
@@ -438,28 +636,37 @@ func (p *Pipeline) serveKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST {\"pubkey\": \"<base64url ed25519 public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
+		http.Error(w, "POST {\"pubkey\": \"<base64url public key>\", \"ts\": <unix seconds>, \"sig\": \"<base64url signature>\"}", http.StatusMethodNotAllowed)
 		return
 	}
-	if p.limited(w, keysLimit, clientIP(r)) {
-		return
-	}
+	// Minting is the address's act, whatever token the request carries. The penalty is checked once the key
+	// is known, since a key that held a token before the penalty may renew, and before the mint limit, so a
+	// held request is not counted there.
 	var req mintRequest
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req) != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	tok, c, nameErr, err := p.mintPersonal(clientIP(r), req)
-	if err != nil {
-		var me *mintError
-		errors.As(err, &me)
+	if wait, key := p.mintHeld(clientIP(r), req); wait > 0 {
+		me := p.mintHeldError(key, wait)
+		w.Header().Set("Retry-After", strconv.Itoa(retrySecs(me.retry)))
 		http.Error(w, me.msg, me.status)
 		return
 	}
-	out := map[string]any{"token": tok, "claims": c}
-	if req.Sig != "" { // verified, or the mint would have been refused: lets a client tell this server from one that ignores sig
-		out["signed"] = true
+	if p.limited(w, keysLimit, limitKey(r), addrWho(r)) {
+		return
 	}
+	tok, c, nameErr, err := p.mintPersonal(clientIP(r), mintedBy(r), req)
+	if err != nil {
+		var me *mintError
+		errors.As(err, &me)
+		if me.retry > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(retrySecs(me.retry)))
+		}
+		http.Error(w, me.msg, me.status)
+		return
+	}
+	out := map[string]any{"token": tok, "claims": c, "signed": true} // lets a client tell this server from one that ignores sig
 	if nameErr != "" {
 		out["name_error"] = nameErr
 	}

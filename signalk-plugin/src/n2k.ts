@@ -27,16 +27,24 @@ interface Fields {
   [k: string]: unknown;
 }
 
+export interface N2kReport {
+  sentence: string;
+  notBroadcast: boolean; // own ship from a transponder in silent or receive-only mode: nothing went out on VHF
+}
+
 // One canboatjs message (app.on('N2KAnalyzerOut')) → one sentence, or null when it is not an AIS PGN we encode.
 export function n2kToSentence(app: ServerAPI, msg: { pgn: number; fields?: Fields }): string | null {
+  return n2kToReport(app, msg)?.sentence ?? null;
+}
+
+export function n2kToReport(app: ServerAPI, msg: { pgn: number; fields?: Fields }): N2kReport | null {
   if (!AIS_PGNS.has(msg.pgn)) return null;
   const pgn = convertNamesToCamel(app, msg as never) as { fields: Fields };
   const f = pgn.fields ?? {};
   // A transmitting transponder stamps its own position "Channel A/B VDL transmission", not
   // "Own information not broadcast" (that's silent/receive-only mode), so match by MMSI too.
-  const own =
-    f.aisTransceiverInformation === AisTransceiver.OwnInformationNotBroadcast ||
-    (f.userId !== undefined && f.userId === Number(app.getSelfPath("mmsi")));
+  const notBroadcast = f.aisTransceiverInformation === AisTransceiver.OwnInformationNotBroadcast;
+  const own = notBroadcast || (f.userId !== undefined && f.userId === Number(app.getSelfPath("mmsi")));
   let enc: Record<string, unknown> | null = null;
   switch (msg.pgn) {
     case 129038: // class A position
@@ -109,7 +117,7 @@ export function n2kToSentence(app: ServerAPI, msg: { pgn: number; fields?: Field
   }
   if (!enc || typeof enc.mmsi !== "number" || enc.mmsi === 0) return null;
   const out = new AisEncode({ repeat: 0, own, ...enc });
-  return out.valid ? out.nmea : null;
+  return out.valid ? { sentence: out.nmea, notBroadcast } : null;
 }
 
 function dimensions(fromBow: unknown, length: unknown, fromStarboard: unknown, beam: unknown): Record<string, number> {

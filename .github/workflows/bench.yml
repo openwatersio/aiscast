@@ -19,23 +19,31 @@ jobs:
   bench:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       # Pinned: the check below parses benchstat's CSV, and a new release could change its layout.
       - run: go install golang.org/x/perf/cmd/benchstat@v0.0.0-20260908200009-22c9c6c9d4da
       - name: build both sides
+        id: build
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git fetch --depth=1 origin "$BASE_SHA"
           git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
           (cd server && go test -c -o "$RUNNER_TEMP/new.test" .)
-          # a base without benchmarks still builds; its side of the table is just empty
-          (cd "$RUNNER_TEMP/base/server" && go test -c -o "$RUNNER_TEMP/old.test" .)
+          # A base without benchmarks still builds; its side of the table is just empty. A base that does not
+          # build leaves nothing to compare against, and the ci workflow is what reports it, so the pull request
+          # that repairs it is not failed here.
+          if ! (cd "$RUNNER_TEMP/base/server" && go test -c -o "$RUNNER_TEMP/old.test" .); then
+            echo "::warning::the base commit does not build, so the benchmarks were not compared"
+            echo "The base commit does not build, so the benchmarks were not compared." >>"$GITHUB_STEP_SUMMARY"
+            echo "base=broken" >>"$GITHUB_OUTPUT"
+          fi
       - name: run, alternating sides
+        if: steps.build.outputs.base != 'broken'
         # Interleaved so drift on the runner lands on both sides alike. Each binary runs in its own package
         # directory, where its testdata lives.
         run: |
@@ -44,6 +52,7 @@ jobs:
             (cd server && "$RUNNER_TEMP/new.test" -test.run '^$' -test.bench . -test.benchmem) >>"$RUNNER_TEMP/new.txt"
           done
       - name: compare
+        if: steps.build.outputs.base != 'broken'
         run: |
           cd "$RUNNER_TEMP"
           { echo '```'; benchstat old.txt new.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"

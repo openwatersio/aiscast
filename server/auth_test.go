@@ -26,8 +26,8 @@ func testIssuer(t *testing.T, p *Pipeline) (string, ed25519.PrivateKey) {
 // /v1/stream greets every socket with its effective limits before anything else.
 func TestV1Welcome(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
@@ -75,8 +75,8 @@ func TestV1Welcome(t *testing.T) {
 
 func TestTokens(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	now := time.Now()
 	mk := func(c Claims) string {
@@ -169,14 +169,15 @@ func TestTokens(t *testing.T) {
 
 func TestPersonalKeys(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	pub, seed := newIssuerKey()
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	pb, _ := base64.RawURLEncoding.DecodeString(pub)
 	p.auth = &verifier{keys: map[string]ed25519.PublicKey{"p": ed25519.PublicKey(pb)}, revoked: map[string]bool{}}
-	devPub, _ := newIssuerKey()
-	r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(`{"pubkey":"`+devPub+`"}`))
+	dev := newTestKey()
+	devPub := dev.pub
+	r := httptest.NewRequest("POST", "/v1/keys", strings.NewReader(dev.signed(time.Now().Unix(), false, nil, nil)))
 	r.RemoteAddr = "9.9.9.9:1"
 	w := httptest.NewRecorder()
 	p.serveKeys(w, r)
@@ -207,14 +208,14 @@ func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 func registerConn(t *testing.T, keysPerMin int) (*Pipeline, func(string), func() map[string]any) {
 	t.Helper()
 	p := testPipeline(t)
-	allowAnon = false
-	t.Cleanup(func() { allowAnon = true })
+	noAuth = false
+	t.Cleanup(func() { noAuth = true })
 	pub, seed := newIssuerKey()
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	pb, _ := base64.RawURLEncoding.DecodeString(pub)
 	p.auth = &verifier{keys: map[string]ed25519.PublicKey{"p": ed25519.PublicKey(pb)}, revoked: map[string]bool{}}
 	old := keysLimit
-	keysLimit = newLimiter(keysPerMin) // fresh window: the loopback address is shared across the package
+	keysLimit = newLimiter("keys", keysPerMin) // fresh window: the loopback address is shared across the package
 	t.Cleanup(func() { keysLimit = old })
 	srv := httptest.NewServer(httpHandler(p))
 	t.Cleanup(srv.Close)
@@ -247,9 +248,18 @@ func registerConn(t *testing.T, keysPerMin int) (*Pipeline, func(string), func()
 	return p, write, read
 }
 
+// registerFrame is a register frame signed by k.
+func registerFrame(k testKey, req mintRequest) string {
+	if req.TS == 0 {
+		req.TS = time.Now().Unix()
+	}
+	return `{"type":"register",` + strings.TrimPrefix(k.body(req), "{")
+}
+
 func TestV1Register(t *testing.T) {
 	p, write, read := registerConn(t, keysPerMinute)
-	devPub, _ := newIssuerKey()
+	dev := newTestKey()
+	devPub := dev.pub
 
 	write(`{"type":"register","pubkey":"nope"}`)
 	if m := read(); m["error"] != "pubkey must be a base64url ed25519 public key" {
@@ -261,6 +271,10 @@ func TestV1Register(t *testing.T) {
 	}
 
 	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	if m := read(); m["type"] != "error" || !strings.Contains(m["error"].(string), "must be signed") {
+		t.Fatalf("unsigned register: %v", m)
+	}
+	write(registerFrame(dev, mintRequest{}))
 	key := read()
 	if key["type"] != "key" {
 		t.Fatalf("key frame: %v", key)
@@ -286,7 +300,7 @@ func TestV1Register(t *testing.T) {
 	if m := read(); m["type"] != "ack" {
 		t.Errorf("publish after register: %v", m)
 	}
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	write(registerFrame(dev, mintRequest{TS: time.Now().Unix() + 1}))
 	if m := read(); m["error"] != "already registered" {
 		t.Errorf("second register: %v", m)
 	}
@@ -319,10 +333,12 @@ func TestV1RegisterRateLimited(t *testing.T) {
 
 func TestV1RegisterSlotFull(t *testing.T) {
 	_, write, read := registerConn(t, keysPerMinute)
-	devPub, _ := newIssuerKey()
+	dev := newTestKey()
+	devPub := dev.pub
 	rel1, _ := conns.acquire("ed25519:"+devPub, 0)
 	rel2, _ := conns.acquire("ed25519:"+devPub, 0) // personalConns live entries: the upgrade slot is refused
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	now := time.Now().Unix()
+	write(registerFrame(dev, mintRequest{TS: now}))
 	if m := read(); m["error"] != "concurrent connections per key exceeded" {
 		t.Fatalf("register with full slots: %v", m)
 	}
@@ -332,7 +348,8 @@ func TestV1RegisterSlotFull(t *testing.T) {
 	}
 	rel1()
 	rel2()
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	write(registerFrame(dev, mintRequest{TS: now + 1})) // the refused upgrade spent the first ts
+
 	if m := read(); m["type"] != "key" {
 		t.Errorf("register after slots freed: %v", m)
 	}
@@ -351,8 +368,7 @@ func TestV1RegisterAtAddressCap(t *testing.T) {
 		}
 		t.Cleanup(rel)
 	}
-	devPub, _ := newIssuerKey()
-	write(`{"type":"register","pubkey":"` + devPub + `"}`)
+	write(registerFrame(newTestKey(), mintRequest{}))
 	if m := read(); m["type"] != "key" {
 		t.Fatalf("register at address cap: %v", m)
 	}
@@ -369,8 +385,8 @@ func TestV1RegisterAtAddressCap(t *testing.T) {
 
 func TestV1SocketTokenScope(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	exp := time.Now().Add(time.Hour).Unix()
 	personal, _ := signToken(priv, Claims{Kid: kid, Sub: "p1", Role: "personal", Exp: exp, BBox: []bbox{{55, 5, 65, 15}}})
@@ -400,6 +416,9 @@ func TestLimitsClaims(t *testing.T) {
 	if !c.allowsArea([]bbox{{50, 0, 60, 20}}) || c.allowsArea([]bbox{{-90, -180, 90, 180}}) || !c.allowsArea([]bbox{{0, 0, 10, 10}, {20, 20, 30, 30}}) {
 		t.Error("area claim")
 	}
+	if (&Claims{Area: 100}).allowsArea([]bbox{{20, 20, 0, 10}}) {
+		t.Error("reversed edges changed the area charged against the limit")
+	}
 	if !(&Claims{}).allowsArea([]bbox{{-90, -180, 90, 180}}) {
 		t.Error("unlimited area")
 	}
@@ -417,8 +436,8 @@ func TestLimitsClaims(t *testing.T) {
 	}
 	// /v0: personal token with the default area cannot take the whole world
 	pp := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, pp)
 	tok, _ := signToken(priv, personalClaims(kid, "ed25519:x", time.Now()))
 	if _, _, msg := pp.parseV0Sub([]byte(`{"APIKey":"`+tok+`","BoundingBoxes":[[[-90,-180],[90,180]]]}`), "1.2.3.4"); msg != errBoxDenied {
@@ -429,10 +448,10 @@ func TestLimitsClaims(t *testing.T) {
 	}
 }
 
-func TestTiersAndTrust(t *testing.T) {
+func TestTiersAndPlausibility(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	// in the past so the trust timeline below (events up to now+10min) never trips the future-stamp cap
 	now := time.Now().Add(-20 * time.Minute)
@@ -576,15 +595,14 @@ func TestTiersAndTrust(t *testing.T) {
 		t.Errorf("third anonymous stream from one address: %v", err)
 	}
 
-	// UDP trust: uncorroborated positions stay out of the AISHub feed; an implausible jump is dropped
+	// A UDP station is judged as any other: its report is emitted, and an implausible jump is dropped
 	sub := p.subscribe()
 	udp := udpStation("203.0.113.50")
 	p.Ingest(Reception{Source: udp, Station: udp, RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"}) // 227006760 at 49.48N 0.13E
-	ev := <-sub.ch
-	if !ev.LowTrust || ev.Corroborated {
-		t.Errorf("udp event trust flags: low=%v corroborated=%v", ev.LowTrust, ev.Corroborated)
+	if ev := <-sub.ch; ev.Station != udp {
+		t.Errorf("the UDP station's report was emitted as %s", ev.Station)
 	}
-	// same vessel heard by Kystverket → subsequent UDP reports are corroborated
+	// the same vessel heard by Kystverket
 	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now.Add(time.Second), Body: "!AIVDM,1,1,,B,13HOI:0P0000VOHLCnHQKwvL05Ip,0*20"})
 	for len(sub.ch) > 0 {
 		<-sub.ch
@@ -602,7 +620,7 @@ func TestTiersAndTrust(t *testing.T) {
 	if p.stats.implausible.Load() != before+1 {
 		t.Error("different vessel counted as implausible")
 	}
-	// the same vessel, a plausible distance later, is accepted from UDP and is now corroborated
+	// the same vessel, a plausible distance later, is accepted from UDP
 	for len(sub.ch) > 0 {
 		<-sub.ch
 	}
@@ -610,37 +628,12 @@ func TestTiersAndTrust(t *testing.T) {
 	if len(sub.ch) != 1 {
 		t.Fatalf("plausible UDP report not emitted (events=%d)", len(sub.ch))
 	}
-	if ev := <-sub.ch; !ev.LowTrust || !ev.Corroborated {
-		t.Errorf("expected corroborated low-trust event, got low=%v corroborated=%v", ev.LowTrust, ev.Corroborated)
-	}
-}
-
-// A trusted source repeating, within the dedupe window, a payload that UDP delivered first must still corroborate.
-func TestDedupedTrustedCopyCorroborates(t *testing.T) {
-	p := testPipeline(t)
-	sub := p.subscribe()
-	// in the past so the +30s report below never trips the future-stamp cap
-	now := time.Now().Add(-2 * time.Minute)
-	udp := udpStation("203.0.113.77")
-	line := "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23" // 227006760
-	p.Ingest(Reception{Source: udp, Station: udp, RecvTime: now, Body: line})
-	if ev := <-sub.ch; ev.Corroborated {
-		t.Fatal("first UDP report should be uncorroborated")
-	}
-	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now.Add(time.Second), Body: line}) // identical payload: deduplicated
-	if len(sub.ch) != 0 {
-		t.Fatal("duplicate was emitted")
-	}
-	p.ingestPacket(udp, udp, now.Add(30*time.Second), now.Add(30*time.Second), ais.PositionReport{Header: ais.Header{MessageID: 1, UserID: 227006760}, Valid: true, Latitude: 49.476, Longitude: 0.132, Cog: 360, Sog: 102.3, TrueHeading: 511})
-	if ev := <-sub.ch; !ev.Corroborated {
-		t.Error("UDP report after a deduplicated trusted copy should be corroborated")
-	}
 }
 
 func TestMMSISubscriptions(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	tok, _ := signToken(priv, personalClaims(kid, "ed25519:m", time.Now()))
 	// /v0: a world bbox is fine when an MMSI filter bounds the traffic; too many MMSIs for the tier is refused
@@ -675,8 +668,8 @@ func TestMMSISubscriptions(t *testing.T) {
 // negative area: the key may only follow vessels by MMSI; no bbox or whole-world subscription on any endpoint.
 func TestMMSIOnlyKey(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	tok, _ := signToken(priv, Claims{Kid: kid, Sub: "fleet", Role: "partner", Area: -1, MMSIs: 230, Exp: time.Now().Add(time.Hour).Unix()})
 	many := make([]string, 0, 230)

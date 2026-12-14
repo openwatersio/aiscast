@@ -1,0 +1,2 @@
+# ops may run only the fixed read-only ClickHouse client, as the unprivileged clickhouse service account.
+ops ALL=(clickhouse) NOPASSWD: /usr/local/sbin/aiscast-clickhouse-read

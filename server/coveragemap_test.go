@@ -231,6 +231,12 @@ func TestCoverageTiles(t *testing.T) {
 	if tj.Window.From != "2026-09-23" || tj.Window.To != "2026-09-29" || tj.Window.Days != 6 {
 		t.Fatalf("window %+v, want 2026-09-23 to 2026-09-29 with 6 packaged days", tj.Window)
 	}
+	// A key on the TileJSON's URL goes into the tile URL, so a map that authenticates that way can fetch the tiles
+	// of a server with anonymous access off.
+	var keyed struct{ Tiles []string }
+	if w := get("http://ais.example/v1/coverage/tiles.json?key=ak1.x.y"); json.Unmarshal(w.Body.Bytes(), &keyed) != nil || len(keyed.Tiles) != 1 || keyed.Tiles[0] != "http://ais.example/v1/coverage/tiles/{z}/{x}/{y}?key=ak1.x.y" {
+		t.Fatalf("tilejson with a key: %+v", keyed)
+	}
 
 	tile := func(z, x, y int) map[uint64]covFeature {
 		t.Helper()

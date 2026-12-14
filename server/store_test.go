@@ -671,7 +671,7 @@ func TestRestartRestoresTheCacheFromTheRecord(t *testing.T) {
 		t.Fatalf("restored %d vessels, want the one heard in the last 30 minutes", len(next.vessels))
 	}
 	v := next.vessels[257000002]
-	if v == nil || v.Name != "OSLO FERRY" || !v.HasPos || v.TrustedAt.IsZero() || v.StaticAt.IsZero() || v.IMO == 0 {
+	if v == nil || v.Name != "OSLO FERRY" || !v.HasPos || v.StaticAt.IsZero() || v.IMO == 0 {
 		t.Fatalf("restored vessel lost state: %+v", v)
 	}
 	if !v.indexed {
@@ -745,12 +745,12 @@ func TestOpenStoreAddsMissingColumns(t *testing.T) {
 			t.Fatal(err)
 		}
 		v := newVessel()
-		v.Seen, v.TrustedAt = time.Now(), time.Now()
+		v.Seen = time.Now()
 		v.Length, v.Beam, v.Dim = 160, 22, ais.FieldDimension{A: 120, B: 40, C: 10, D: 12}
 		if err := st.upsert([]record{{mmsi: 257000001, v: v}}); err != nil {
 			t.Fatal(err)
 		}
-		if rec, ok, err := st.get(257000001); err != nil || !ok || rec.v.TrustedAt.IsZero() || rec.v.Dim != v.Dim {
+		if rec, ok, err := st.get(257000001); err != nil || !ok || rec.v.Dim != v.Dim {
 			t.Fatalf("%v %v %+v", err, ok, rec.v)
 		}
 		rec, ok, err := st.get(257000002)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -176,12 +177,12 @@ func TestMCPGetVessels(t *testing.T) {
 		t.Errorf("imo zero: %q %+v", msg, out)
 	}
 	cs = mcpClient(t, mcpSeed(t))
-	// anonymous: 10 per call, and the refusal says how to get more
+	// anonymous: anonMMSIs per call, and the refusal says how to get more
 	var many []uint32
-	for i := range 11 {
+	for i := range anonMMSIs + 1 {
 		many = append(many, uint32(i+1))
 	}
-	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"mmsi": many}, &out); !strings.Contains(msg, "allows 10") || !strings.Contains(msg, mcpTokenURL) {
+	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"mmsi": many}, &out); !strings.Contains(msg, fmt.Sprintf("allows %d", anonMMSIs)) || !strings.Contains(msg, mcpTokenURL) {
 		t.Errorf("cap message: %q", msg)
 	}
 	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"mmsi": []uint32{}}, &out); !strings.Contains(msg, "at least one") {
@@ -414,8 +415,8 @@ func (tok bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // Over HTTP the tier follows the token exactly as on /v1/vessels, and the endpoint answers plain JSON.
 func TestMCPHTTP(t *testing.T) {
 	p := mcpSeed(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	personal, err := signToken(priv, Claims{Kid: kid, Sub: "ed25519:abc", Role: "personal", Exp: time.Now().Add(time.Hour).Unix(), Area: personalArea, MMSIs: personalMMSIs})
 	if err != nil {

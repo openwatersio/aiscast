@@ -13,25 +13,49 @@ jobs:
   test:
     # The box's release: the cgo build links the runner's glibc, which must not be newer than the box's.
     runs-on: ubuntu-24.04
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8
+        env:
+          CLICKHOUSE_PASSWORD: test
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "clickhouse-client --password test --query 'SELECT 1'"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     defaults:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      - run: go vet -tags nonetwork ./...
       - run: go test ./...
+      - run: go test . -run '^TestSourceOverlapQuery$' -count=1
+        env:
+          CLICKHOUSE_TEST_URL: clickhouse://default:test@127.0.0.1:9000
+      - run: sudo visudo -cf deploy/aiscast-ops.sudoers
       - run: npx --yes @redocly/cli@2.56.1 lint openapi.json
       # The runner is linux/amd64 like the box, so the build is native.
       - run: go build -trimpath -o aiscast-linux .
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: aiscast-linux
           path: server/aiscast-linux
+          retention-days: 7
+      # The browser tests' server, kept off the network so CI never mints a token at a real peer or publishes there.
+      - run: go build -trimpath -tags nonetwork -o aiscast-e2e .
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aiscast-e2e
+          path: server/aiscast-e2e
           retention-days: 7
 
   deploy:
@@ -40,8 +64,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: aiscast-linux
       - name: ssh setup
@@ -117,8 +141,8 @@ jobs:
       run:
         working-directory: signalk-plugin
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: mise.toml
           cache: npm
@@ -135,8 +159,8 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: mise.toml
           cache: npm
@@ -147,7 +171,7 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # The web client in a browser, against the server binary the test job built, fed by
+  # The web client in a browser, against the nonetwork server binary the test job built, fed by
   # Digitraffic. client/e2e/ has the tests.
   client-e2e:
     needs: test
@@ -156,21 +180,21 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: mise.toml
           cache: npm
           cache-dependency-path: package-lock.json
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8.0.2
         with:
-          name: aiscast-linux
+          name: aiscast-e2e
           path: ${{ runner.temp }}/aiscast
-      - run: chmod +x "$RUNNER_TEMP/aiscast/aiscast-linux"
+      - run: chmod +x "$RUNNER_TEMP/aiscast/aiscast-e2e"
       - run: npm ci
       - id: playwright
         run: echo "version=$(node -p 'require("@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
@@ -178,8 +202,8 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:e2e
         env:
-          AISCAST_BIN: ${{ runner.temp }}/aiscast/aiscast-linux
-      - uses: actions/upload-artifact@v7
+          AISCAST_BIN: ${{ runner.temp }}/aiscast/aiscast-e2e
+      - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: playwright-report

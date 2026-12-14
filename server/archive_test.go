@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -191,5 +196,140 @@ func TestLicenseAndAttribution(t *testing.T) {
 	ev := renderV1(&Event{Source: "digitraffic"})
 	if ev.License != "CC-BY-4.0" || ev.Attribution != ownCredit+". "+attributions["digitraffic"] {
 		t.Errorf("renderV1 license/attribution = %q/%q", ev.License, ev.Attribution)
+	}
+}
+
+func TestArchiveOff(t *testing.T) {
+	t.Setenv("ARCHIVE_DIR", "off")
+	t.Chdir(t.TempDir()) // a directory named "off" would appear here if the setting were taken as a path
+	a := newArchive(archiveDir(), nil)
+	a.write(Reception{Source: "kystverket", Station: "kystverket", RecvTime: time.Now(), Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})
+	if !a.offer(Reception{Source: "kystverket", RecvTime: time.Now()}) {
+		t.Error("an archive that is off must take an offer, so its producer does not count it dropped")
+	}
+	a.sweep()
+	a.shutdown()
+	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+		t.Errorf("ARCHIVE_DIR=off wrote %v (err %v)", entries, err)
+	}
+
+	t.Setenv("CLICKHOUSE_URL", "clickhouse://127.0.0.1:9000")
+	if archiveOffConflict() == nil {
+		t.Error("ARCHIVE_DIR=off beside ClickHouse must be refused: replay would rebuild days from an archive with holes")
+	}
+	t.Setenv("CLICKHOUSE_URL", "")
+	if err := archiveOffConflict(); err != nil {
+		t.Errorf("ARCHIVE_DIR=off with no ClickHouse: %v", err)
+	}
+	t.Setenv("ACCESS_DIR", "off")
+	runSweep() // the sweep command honors the setting too, and would create ./off otherwise
+	if entries, _ := os.ReadDir("."); len(entries) != 0 {
+		t.Errorf("aiscast sweep with ARCHIVE_DIR=off wrote %v", entries)
+	}
+
+	t.Setenv("ARCHIVE_DIR", "./off")
+	if got := archiveDir(); got != "./off" {
+		t.Errorf("ARCHIVE_DIR=./off = %q, want the directory", got)
+	}
+	t.Setenv("ARCHIVE_DIR", "")
+	t.Setenv("R2_BUCKET", "")
+	if got := archiveDir(); got != "" {
+		t.Errorf("unset ARCHIVE_DIR with no bucket and no ClickHouse = %q, want no archive", got)
+	}
+	t.Setenv("R2_BUCKET", "ais-archive")
+	if got := archiveDir(); got != "archive" {
+		t.Errorf("unset ARCHIVE_DIR beside a bucket = %q, want the default directory", got)
+	}
+	t.Setenv("R2_BUCKET", "")
+	t.Setenv("CLICKHOUSE_URL", "clickhouse://127.0.0.1:9000")
+	if got := archiveDir(); got != "archive" {
+		t.Errorf("unset ARCHIVE_DIR beside ClickHouse = %q, want the default directory", got)
+	}
+	if err := archiveOffConflict(); err != nil {
+		t.Errorf("an archive beside ClickHouse: %v", err)
+	}
+}
+
+func TestAccessDirDefaultsOff(t *testing.T) {
+	t.Setenv("ACCESS_BUCKET", "")
+	for v, want := range map[string]string{"": "", "off": "", "access": "access", "./off": "./off"} {
+		t.Setenv("ACCESS_DIR", v)
+		if got := accessDir(); got != want {
+			t.Errorf("ACCESS_DIR=%q: accessDir() = %q, want %q", v, got, want)
+		}
+	}
+	t.Setenv("ACCESS_BUCKET", "ais-access")
+	for v, want := range map[string]string{"": "access", "off": ""} {
+		t.Setenv("ACCESS_DIR", v)
+		if got := accessDir(); got != want {
+			t.Errorf("ACCESS_DIR=%q beside a bucket: accessDir() = %q, want %q", v, got, want)
+		}
+	}
+}
+
+func TestUnsetListenersAndUpstreams(t *testing.T) {
+	for _, addr := range []string{defaultAddr, defaultUDPAddr} {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			t.Errorf("default listener %q is not loopback (err %v)", addr, err)
+		}
+	}
+	for _, k := range []string{"KYSTVERKET", "DIGITRAFFIC"} {
+		for v, want := range map[string]bool{"": false, "0": false, "1": true} {
+			t.Setenv(k, v)
+			if upstreamOn(k) != want {
+				t.Errorf("%s=%q: on = %v, want %v", k, v, !want, want)
+			}
+		}
+	}
+}
+
+func TestStationSaltIsKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "station.salt")
+	first, err := loadStationSalt(path)
+	if err != nil || len(first) < 16 {
+		t.Fatalf("first start: salt %q, err %v", first, err)
+	}
+	if fi, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Errorf("salt file mode %v, want 0600", fi.Mode().Perm())
+	}
+	again, err := loadStationSalt(path)
+	if err != nil || !bytes.Equal(first, again) {
+		t.Errorf("second start: salt %q (err %v), want the first start's %q", again, err, first)
+	}
+	if err := os.WriteFile(path, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if salt, err := loadStationSalt(path); err == nil {
+		t.Errorf("a truncated salt file loaded as %q; ids keyed by a guessable salt expose sender addresses", salt)
+	}
+}
+
+// main itself refuses ARCHIVE_DIR=off beside ClickHouse, before it opens a socket or a file. The test runs main
+// in a copy of this test binary, since the refusal exits the process.
+func TestMainRefusesArchiveOffBesideClickHouse(t *testing.T) {
+	if os.Getenv("AISCAST_TEST_RUN_MAIN") == "1" {
+		os.Args = os.Args[:1]
+		main()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainRefusesArchiveOffBesideClickHouse$")
+	cmd.Dir = t.TempDir()
+	// Every upstream and store off and loopback ports, so a main that got past the check would touch nothing
+	// outside the temporary directory before the timeout stops it.
+	cmd.Env = []string{
+		"AISCAST_TEST_RUN_MAIN=1", "ARCHIVE_DIR=off", "CLICKHOUSE_URL=clickhouse://127.0.0.1:1",
+		"ADDR=127.0.0.1:0", "UDP_ADDR=127.0.0.1:0", "KYSTVERKET=0", "DIGITRAFFIC=0", "ACCESS_DIR=off", "STORE=off",
+	}
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("main kept running with ARCHIVE_DIR=off beside CLICKHOUSE_URL:\n%s", out)
+	}
+	if err == nil || !strings.Contains(string(out), "ARCHIVE_DIR=off with CLICKHOUSE_URL set") {
+		t.Fatalf("main exited %v, want the refusal:\n%s", err, out)
 	}
 }

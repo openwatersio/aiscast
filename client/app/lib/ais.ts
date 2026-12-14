@@ -841,8 +841,12 @@ export function uptimePercent(u: number | null | undefined): number | undefined 
  * `barentswatch/terra`, is a station of its own.
  */
 export function volunteerReceiver(id: string): string | undefined {
-  const [base, path] = id.split("/", 2);
-  return path != null && isVolunteer(base) ? base : undefined;
+  const i = id.indexOf("/");
+  if (i < 0) return undefined;
+  const base = id.slice(0, i);
+  const path = id.slice(i + 1);
+  // A federated node's receiver, station:<node>/station:<receiver>, is a station of its own, not a path.
+  return isVolunteer(base) && !isVolunteer(path) ? base : undefined;
 }
 
 /**
@@ -860,3 +864,7 @@ export function vesselActivity(p: { nav_status?: number; sog?: number; near?: st
 
 // The vessel page spells the status out; a card has a line for it.
 const SHORT_STATUS: Record<number, string> = { 0: "Under way", 7: "Fishing", 8: "Sailing" };
+
+export function isTokenStation(id: string): boolean {
+  return /^station:ed25519:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(id);
+}

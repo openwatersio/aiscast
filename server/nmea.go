@@ -21,7 +21,7 @@ import (
 // nmeaRoles: reciprocity. Feeders get the raw feed back, personal and anonymous callers only once they earn the tier.
 func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	cl, err := p.socketClaims(r)
-	if p.limited(w, wsConnectLimit, connectKey(cl, r)) {
+	if p.connectLimited(w, cl, r) {
 		return
 	}
 	if err == nil {
@@ -66,6 +66,7 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	p.auth.watchEntitlement(ctx, cancel, cl)
 	go p.pingLoop(ctx, c, cancel)
 	go func() { // drain client frames (pings, closes); nothing is expected
 		defer cancel()
@@ -85,9 +86,6 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 			c.Close(websocket.StatusNormalClosure, "")
 			return
 		case ev := <-sub.ch:
-			if ev.LowTrust && !ev.Corroborated {
-				continue // UDP traffic nobody else has heard is not re-served raw
-			}
 			if sub.overflow.Load() {
 				c.Close(websocket.StatusPolicyViolation, "client too slow")
 				return

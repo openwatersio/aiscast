@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"runtime"
@@ -190,18 +192,52 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	counter("aiscast_events_total", "decoded, deduplicated AIS messages", p.stats.events.Load())
 	counter("aiscast_duplicates_total", "messages dropped as duplicates", p.stats.dup.Load())
+	counter("aiscast_echoes_total", "of those, received sentences carrying a payload a feed's rebuilt report delivered up to two minutes before", p.stats.echoes.Load())
 	counter("aiscast_parse_errors_total", "unparseable input lines", p.stats.parseErr.Load())
 	counter("aiscast_replayed_total", "buffered sentences archived without live emit (TAG time older than 60 s)", p.stats.replayed.Load())
 	counter("aiscast_decode_failures_total", "sentences that did not decode to an AIS message, and base station reports dropped as corrupt", p.stats.decodeFail.Load())
 	counter("aiscast_client_drops_total", "events dropped because a client queue was full", p.stats.clientDrops.Load())
 	counter("aiscast_ping_timeouts_total", "stream connections closed because the client stopped answering pings", p.stats.pingTimeouts.Load())
 	counter("aiscast_ratelimited_total", "requests rejected by rate limits", p.stats.rateLimited.Load())
-	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted, by whether the request was signed with the key; unsigned mints are refused once these stop")
-	fmt.Fprintf(w, "aiscast_keys_minted_total{signed=\"true\"} %d\naiscast_keys_minted_total{signed=\"false\"} %d\n", p.stats.keysSigned.Load(), p.stats.keysUnsigned.Load())
+	counter("aiscast_long_range_yielded_total", "long-range reports (type 27) dropped because the vessel had a newer ordinary position", p.stats.longRangeYielded.Load())
+	counter("aiscast_blocked_total", "messages dropped because their station is in BLOCKED_STATIONS", p.stats.blocked.Load())
+	counts, _ := p.rollups(time.Now())
+	read := false // a failed read of the flags leaves every station without them, which is not none flagged
+	for _, c := range counts {
+		if c.flagged {
+			read = true
+			break
+		}
+	}
+	if read { // absent when /v1/stations has no state to show
+		review := 0
+		for _, r := range p.stations.rows(time.Now(), counts) {
+			if r.State == "flagged" {
+				review++
+			}
+		}
+		metricHead(w, "aiscast_stations_flagged", "gauge", "stations /v1/stations lists with state flagged: their jumps cover enough vessels to review")
+		fmt.Fprintf(w, "aiscast_stations_flagged %d\n", review)
+	}
+	metricHead(w, "aiscast_limit_refusals_total", "counter", "requests refused by a rate limit, by the limit and the caller's tier; tier is empty where the limit applies before the caller is known")
+	refusals := p.refusals.snapshot()
+	rkeys := make([][2]string, 0, len(refusals))
+	for k := range refusals {
+		rkeys = append(rkeys, k)
+	}
+	slices.SortFunc(rkeys, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+	for _, k := range rkeys {
+		fmt.Fprintf(w, "aiscast_limit_refusals_total{limit=%q,tier=%q} %d\n", k[0], k[1], refusals[k])
+	}
+	p.writeBanMetrics(w)
+	writeDistinctMetrics(w)
+	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted")
+	fmt.Fprintf(w, "aiscast_keys_minted_total %d\n", p.stats.keysMinted.Load())
+	metricHead(w, "aiscast_keys_unsigned_refused_total", "counter", "personal token requests refused for not being signed with the key: clients that need updating")
+	fmt.Fprintf(w, "aiscast_keys_unsigned_refused_total %d\n", p.stats.keysRefusedUnsigned.Load())
 	counter("aiscast_thinned_total", "events withheld from connections over their per-second rate", p.stats.thinned.Load())
 	counter("aiscast_implausible_total", "positions dropped for implying an impossible speed", p.stats.implausible.Load())
 	counter("aiscast_stale_total", "events withheld from the stream for being older than the vessel's newest", p.stats.stale.Load())
-	counter("aiscast_uncorroborated_total", "low-trust events kept local because no trusted source has heard the vessel", p.stats.uncorroborated.Load())
 	counter("aiscast_invalid_mmsi_total", "messages archived but kept off the map because their MMSI cannot name one station", p.stats.invalidMMSI.Load())
 
 	p.vmu.RLock()
@@ -460,6 +496,8 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	p.writeStationMetrics(w, time.Now())
+
 	metricHead(w, "aiscast_unmapped_fields_total", "counter", "source fields outside the capture set and the waiver ledger")
 	unmappedFld.Range(func(k, v any) bool {
 		site, field, _ := strings.Cut(k.(string), "\t")
@@ -504,6 +542,42 @@ func (p *Pipeline) writeRequestMetrics(w io.Writer) {
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_bucket{route=%q,le=\"+Inf\"} %d\n", route, cum)
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_sum{route=%q} %g\n", route, h.sum)
 		fmt.Fprintf(w, "aiscast_http_request_duration_seconds_count{route=%q} %d\n", route, cum)
+	}
+}
+
+// stationClientSeries bounds the labels of aiscast_stations_by_client and aiscast_stations_by_mint: each is
+// a request's User-Agent product, or "web", so the busiest keep their own series and the rest share
+// "(other)", a value no request can produce: clientProduct refuses the brackets.
+const stationClientSeries = 30
+
+// writeStationMetrics writes the volunteer station counts /v1/stats serves as by_via, by_client, and by_mint.
+func (p *Pipeline) writeStationMetrics(w io.Writer, now time.Time) {
+	byVia, byClient, byMint := feedCounts(p.stationRows(now))
+	metricHead(w, "aiscast_stations_by_via", "gauge", "volunteer stations heard in 30 days by how each last fed, as in /v1/stats")
+	for _, via := range slices.Sorted(maps.Keys(byVia)) {
+		fmt.Fprintf(w, "aiscast_stations_by_via{via=%q} %d\n", via, byVia[via])
+	}
+	metricHead(w, "aiscast_stations_by_client", "gauge", "volunteer stations heard in 30 days by the software each last fed with, as in /v1/stats")
+	writeBusiest(w, "aiscast_stations_by_client", "client", byClient)
+	metricHead(w, "aiscast_stations_by_mint", "gauge", "volunteer stations heard in 30 days by what asked for each one's token, as in /v1/stats")
+	writeBusiest(w, "aiscast_stations_by_mint", "by", byMint)
+}
+
+// writeBusiest writes a gauge's stationClientSeries largest counts, ties by name, and the rest as one "(other)"
+// series, a label value no client can send.
+func writeBusiest(w io.Writer, name, label string, counts map[string]int) {
+	keys := slices.Sorted(maps.Keys(counts))
+	sort.SliceStable(keys, func(i, j int) bool { return counts[keys[i]] > counts[keys[j]] })
+	other := 0
+	for len(keys) > stationClientSeries {
+		other += counts[keys[len(keys)-1]]
+		keys = keys[:len(keys)-1]
+	}
+	for _, k := range keys {
+		fmt.Fprintf(w, "%s{%s=%q} %d\n", name, label, k, counts[k])
+	}
+	if other > 0 {
+		fmt.Fprintf(w, "%s{%s=\"(other)\"} %d\n", name, label, other)
 	}
 }
 
@@ -579,4 +653,33 @@ func writeRuntimeMetrics(w io.Writer) {
 			fmt.Fprintf(w, "%s %g\n", m.name, v.Float64())
 		}
 	}
+}
+
+// writeBanMetrics writes the strike and penalty series (bans.go).
+func (p *Pipeline) writeBanMetrics(w io.Writer) {
+	sorted := func(m map[[2]string]int64) [][2]string {
+		keys := slices.Collect(maps.Keys(m))
+		slices.SortFunc(keys, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+		return keys
+	}
+	strikes, held := p.bans.counters()
+	metricHead(w, "aiscast_ban_strikes_total", "counter", "strikes given, by subject (address, network for an IPv6 /48, token) and reason (the limit sent past, or a budget)")
+	for _, k := range sorted(strikes) {
+		fmt.Fprintf(w, "aiscast_ban_strikes_total{subject=%q,reason=%q} %d\n", k[0], k[1], strikes[k])
+	}
+	metricHead(w, "aiscast_ban_held_total", "counter", "requests a penalty held, by the subject holding them and the mode: log counts what on would have held")
+	for _, k := range sorted(held) {
+		fmt.Fprintf(w, "aiscast_ban_held_total{subject=%q,mode=%q} %d\n", k[0], k[1], held[k])
+	}
+	metricHead(w, "aiscast_ban_penalized", "gauge", "subjects under penalty now, by subject")
+	pen := p.bans.penalized()
+	for _, k := range []string{"address", "network", "token"} {
+		fmt.Fprintf(w, "aiscast_ban_penalized{subject=%q} %d\n", k, pen[k])
+	}
+	metricHead(w, "aiscast_ban_enforced", "gauge", "1 when penalties hold requests (BANS=on), 0 when they are only counted")
+	enforced := 0
+	if p.bans.mode == bansOn {
+		enforced = 1
+	}
+	fmt.Fprintf(w, "aiscast_ban_enforced %d\n", enforced)
 }

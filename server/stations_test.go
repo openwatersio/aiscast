@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,6 +31,8 @@ func TestTagSplitsFeedStationsOnly(t *testing.T) {
 	p := testPipeline(t)
 	now := time.Now()
 	p.Ingest(Reception{Source: "station:mmsi:368168720", Station: "station:mmsi:368168720", RecvTime: now, Body: `\s:n2k*7E\!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23`})
+	// Only a peer-role publish (Stations) files an s: that is a station id as a station of its own.
+	p.Ingest(Reception{Source: "station:mmsi:368168720", Station: "station:mmsi:368168720", RecvTime: now, Body: tagLine("station:ed25519:x", now, "!AIVDM,1,1,,B,14eGkT002lo<6sfL22EC<2Qn080A,0*11")})
 	p.Ingest(Reception{Source: "udp:abc", Station: "udp:abc", RecvTime: now, Body: `\s:n2k*7E\!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0*6E`})
 	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now, Body: `\s:2573010*7B\!BSVDM,1,1,,B,13noH:00000H@P@RSPEakGK@0D33,0*43`})
 	var ids []string
@@ -215,5 +218,196 @@ func TestUnknownStationWaitsForTheSeries(t *testing.T) {
 	p.refreshRollups(&fakeSeries{counts: map[string]stationCount{}}, time.Now())
 	if code := get(); code != http.StatusNotFound {
 		t.Errorf("once the series answers without it: %d, want 404", code)
+	}
+}
+
+// A sentence carrying a payload a feed's rebuilt report already delivered is a copy of that report, most often the
+// report itself, returned by a client of the stream. It earns the station nothing and reaches no subscriber again,
+// whether the feed stamped the report as it arrived or a minute before, as AISHub does, and whether the report was
+// built here or came built from a hub, with a channel. What the station hears itself still counts, and so does the
+// same payload once the window has passed.
+func TestAnEchoOfARebuiltReportEarnsNothing(t *testing.T) {
+	const station = "station:ed25519:echo"
+	sentence := func(p *Pipeline, mmsi uint32) string {
+		return p.encoder.EncodeSentence(aisnmeaPacket('A', p.codec.EncodePacket(posReport(mmsi, 59.9, 10.7))))[0]
+	}
+	for _, c := range []struct {
+		name          string
+		stampedBefore time.Duration // how long before it arrived the feed stamped the report
+		fromHub       bool
+		after         time.Duration // how long after it arrived the station sent it back
+		echo          bool
+	}{
+		{"at once", 0, false, time.Second, true},
+		{"after a batch", 0, false, 30 * time.Second, true},
+		{"of a report stamped a minute before", 65 * time.Second, false, 50 * time.Second, true},
+		{"of a hub's report", 0, true, 30 * time.Second, true},
+		{"of a hub's report at once", 0, true, time.Second, true},
+		{"past the window", 0, false, echoWindow, false},
+	} {
+		p := testPipeline(t)
+		sub := p.subscribe()
+		t0 := time.Now().Add(-10 * time.Minute)
+		if c.fromHub {
+			p.Ingest(Reception{Source: "aishub:hub", Station: "aishub:hub", RecvTime: t0, Synthesized: true, Body: sentence(p, 257000001)})
+		} else {
+			p.ingestPacket("aishub", "aishub", t0.Add(-c.stampedBefore), t0, posReport(257000001, 59.9, 10.7))
+		}
+		ev := <-sub.ch
+		p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(c.after), Body: ev.Sentences[0]})
+		echoes, events := int64(1), int64(0)
+		if !c.echo {
+			echoes, events = 0, 1
+		}
+		if n := p.stations.events24h([]string{station}, time.Now()); n != events || int64(len(sub.ch)) != events || p.stats.echoes.Load() != echoes {
+			t.Errorf("%s: the sentence earned %d events, %d reached the stream, %d echoes; want %d events and %d echoes",
+				c.name, n, len(sub.ch), p.stats.echoes.Load(), events, echoes)
+		}
+		p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(c.after), Body: sentence(p, 257000002)})
+		if n := p.stations.events24h([]string{station}, time.Now()); n != events+1 || p.stats.echoes.Load() != echoes {
+			t.Errorf("%s: the station's own reception left it %d events and %d echoes", c.name, n, p.stats.echoes.Load())
+		}
+	}
+}
+
+// A station's sentence that arrives before a feed's rebuilt copy of the same report is the first copy, not an echo.
+func TestAReceptionBeforeTheRebuiltReportIsNoEcho(t *testing.T) {
+	const station = "station:ed25519:first"
+	p := testPipeline(t)
+	t0 := time.Now().Add(-10 * time.Minute)
+	body := p.encoder.EncodeSentence(aisnmeaPacket('A', p.codec.EncodePacket(posReport(257000001, 59.9, 10.7))))[0]
+	p.Ingest(Reception{Source: station, Station: station, RecvTime: t0, Body: body})
+	p.ingestPacket("aishub", "aishub", t0, t0.Add(20*time.Second), posReport(257000001, 59.9, 10.7))
+	p.Ingest(Reception{Source: station, Station: station, RecvTime: t0.Add(-time.Second), Body: p.encoder.EncodeSentence(aisnmeaPacket('B', p.codec.EncodePacket(posReport(257000001, 59.9, 10.7))))[0]})
+	if n := p.stations.events24h([]string{station}, time.Now()); n != 2 || p.stats.echoes.Load() != 0 {
+		t.Errorf("the station earned %d events with %d echoes, want both its sentences' and none", n, p.stats.echoes.Load())
+	}
+}
+
+// A station has its flags only when the series' read of them succeeded: a failed read leaves the field out, where
+// zeros would say the station had none.
+func TestStationFlagsAreAbsentUntilRead(t *testing.T) {
+	if r := withSeries(stationRow{}, stationCount{totaled: true}); r.Flagged != nil {
+		t.Errorf("a station whose flags were not read has %+v", *r.Flagged)
+	}
+	r := withSeries(stationRow{}, stationCount{flagged: true, flags: stationFlags{Jumps: 2, JumpVessels: 1}})
+	if r.Flagged == nil || *r.Flagged != (stationFlags{Jumps: 2, JumpVessels: 1}) {
+		t.Errorf("a station whose flags were read has %+v", r.Flagged)
+	}
+}
+
+// A station is flagged by the vessels it sent jumps for, when they are both several and a fair share of what it
+// heard; one vessel's thousand jumps flag no one. A station first heard this week is new.
+func TestStationState(t *testing.T) {
+	now := time.Now()
+	old, recent := now.Add(-30*24*time.Hour), now.Add(-time.Hour)
+	for _, c := range []struct {
+		f       stationFlags
+		vessels int
+		first   time.Time
+		want    string
+	}{
+		{stationFlags{}, 100, old, "ok"},
+		{stationFlags{}, 100, recent, "new"},
+		{stationFlags{Jumps: 1000, JumpVessels: 1}, 20, old, "ok"},
+		{stationFlags{JumpVessels: 4}, 10, old, "ok"},     // too few vessels
+		{stationFlags{JumpVessels: 11}, 69000, old, "ok"}, // too small a share
+		{stationFlags{JumpVessels: 5}, 100, old, "flagged"},
+		{stationFlags{DisputedVessels: 6}, 50, old, "ok"},     // disputed on, which the station whose position was kept is too
+		{stationFlags{JumpVessels: 5}, 20, recent, "flagged"}, // flagged before new
+	} {
+		if got := stationState(c.f, c.vessels, c.first, now); got != c.want {
+			t.Errorf("%+v of %d vessels is %s, want %s", c.f, c.vessels, got, c.want)
+		}
+	}
+	if r := withState(stationRow{}, true, now); r.State != "" {
+		t.Errorf("a station without its flags has state %q", r.State)
+	}
+	if r := withState(stationRow{Flagged: &stationFlags{}, FirstSeen: recent}, false, now); r.State != "" {
+		t.Errorf("a station without its first hour has state %q", r.State)
+	}
+	if r := withState(stationRow{Flagged: &stationFlags{JumpVessels: 5}, Vessels24: 20, FirstSeen: recent}, false, now); r.State != "flagged" {
+		t.Errorf("a flagged station without its first hour has state %q", r.State)
+	}
+	if r := withState(stationRow{Flagged: &stationFlags{}, FirstSeen: old}, true, now); r.State != "ok" {
+		t.Errorf("a station with its flags and first hour has state %q", r.State)
+	}
+}
+
+// A station in BLOCKED_STATIONS is dropped before the fold, the stream, and the station list.
+func TestABlockedStationIsDropped(t *testing.T) {
+	t.Setenv("BLOCKED_STATIONS", "udp:bad, udp:other") // read where every pipeline is built, a replay's included
+	p := testPipeline(t)
+	sub := p.subscribe()
+	now := time.Now()
+	p.Ingest(Reception{Source: "udp:bad", Station: "udp:bad", RecvTime: now, Body: testSentence})
+	p.Ingest(Reception{Source: "udp:good", Station: "udp:good", RecvTime: now, Body: testSentence})
+	select {
+	case ev := <-sub.ch:
+		if ev.Station != "udp:good" {
+			t.Errorf("the blocked station's report was emitted: %s", ev.Station)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the other station's copy of the report was not emitted")
+	}
+	if n := p.stats.blocked.Load(); n != 1 {
+		t.Errorf("%d messages counted blocked, want 1", n)
+	}
+	for _, r := range p.stations.rows(time.Now(), nil) {
+		if r.Station == "udp:bad" {
+			t.Error("the blocked station is listed")
+		}
+	}
+}
+
+// A UDP station's report goes to the AISHub feed as a token station's does, though no other source has heard the
+// vessel.
+func TestUDPReportsAreForwardedUncorroborated(t *testing.T) {
+	l, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	f, err := newUDPFeeder(l.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := testPipeline(t)
+	sub := p.subscribe()
+	p.Ingest(Reception{Source: "udp:only", Station: "udp:only", RecvTime: time.Now(), Body: testSentence})
+	select {
+	case ev := <-sub.ch:
+		f.send(p, ev)
+	case <-time.After(time.Second):
+		t.Fatal("no event")
+	}
+	l.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 256)
+	n, _, err := l.ReadFrom(buf)
+	if err != nil || !strings.HasPrefix(string(buf[:n]), "!AIVDM") {
+		t.Fatalf("the feed got %q, %v", buf[:n], err)
+	}
+}
+
+// A station whose every report is an impossible jump is listed, credited nothing, so its flags have a row to show on.
+func TestAStationOfOnlyJumpsIsListed(t *testing.T) {
+	p := testPipeline(t)
+	const mmsi = 257000001
+	now := time.Now().Add(-time.Minute)
+	p.ingestPacket("kystverket", "kystverket", now, now, posReport(mmsi, 59.9, 10.7))
+	p.ingestPacket("udp:far", "udp:far", now.Add(5*time.Second), now.Add(5*time.Second), posReport(mmsi, 20.0, 10.7))
+	var row *stationRow
+	for _, r := range p.stations.rows(time.Now(), map[string]stationCount{
+		"udp:far": {flagged: true, flags: stationFlags{Jumps: 9, JumpVessels: 5}},
+	}) {
+		if r.Station == "udp:far" {
+			row = &r
+		}
+	}
+	if row == nil {
+		t.Fatal("the station is not listed")
+	}
+	if row.State != "flagged" || row.Events["last_24h"] != 0 {
+		t.Errorf("the station has state %q and %d events, want flagged and none", row.State, row.Events["last_24h"])
 	}
 }

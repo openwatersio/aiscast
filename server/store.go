@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS vessels (
 	heading     INTEGER NOT NULL DEFAULT 511,
 	nav_status  INTEGER NOT NULL DEFAULT 15,
 	pos_at      INTEGER NOT NULL DEFAULT 0,    -- unix ms of the position
-	trusted_at  INTEGER NOT NULL DEFAULT 0,    -- unix ms of the last position from a source that is not low-trust
+	trusted_at  INTEGER NOT NULL DEFAULT 0,    -- unused: written 0, and a file from a build that tracked a last trusted position keeps its values
 	static_at   INTEGER NOT NULL DEFAULT 0,    -- unix ms of the last static report
 	seen        INTEGER NOT NULL,              -- unix ms of the last message that updated the vessel
 	first_seen  INTEGER NOT NULL,              -- unix ms of the earliest report written to this row
@@ -338,7 +338,18 @@ func openStore(path string) (*store, error) {
 	// Each connection holds its own page cache, and the pool is otherwise unlimited, so a burst of public
 	// lookups and searches could open as many as it liked.
 	db.SetMaxOpenConns(storeConns)
-	if _, err := db.Exec(storeSchema + stationsSchema); err != nil {
+	if _, err := db.Exec(storeSchema + stationsSchema + stationRenameSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, col := range []string{"staff_name TEXT NOT NULL DEFAULT ''", "staff_write_marker INTEGER NOT NULL DEFAULT 0",
+		"via TEXT NOT NULL DEFAULT ''", "client TEXT NOT NULL DEFAULT ''", "minted_by TEXT NOT NULL DEFAULT ''"} {
+		if _, err := db.Exec("ALTER TABLE stations ADD COLUMN " + col); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if _, err := db.Exec(stationNameRollbackTrigger); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -613,7 +624,7 @@ func (s *store) upsert(rows []record) error {
 			servedFlag(r.mmsi, v.Kind), v.IMO, v.CallSign, v.Destination, packETA(v.ETA), v.Draught, v.Length, v.Beam,
 			v.Dim.A, v.Dim.B, v.Dim.C, v.Dim.D,
 			v.HasPos, v.Lat, v.Lon, cell, v.Cog, v.Sog, v.Heading, v.NavStatus, unixMs(v.PosAt),
-			unixMs(v.TrustedAt), unixMs(v.StaticAt), seen, seen, v.Source, v.Station, v.MsgType); err != nil {
+			0, unixMs(v.StaticAt), seen, seen, v.Source, v.Station, v.MsgType); err != nil {
 			return err
 		}
 	}
@@ -927,7 +938,8 @@ func (s *store) scan(sqlText string, args ...any) ([]record, error) {
 			return nil, err
 		}
 		v.ETA, v.PosAt, v.Seen = unpackETA(eta), fromMs(posAt), fromMs(seen)
-		v.TrustedAt, v.StaticAt = fromMs(trustedAt), fromMs(staticAt)
+		v.long = v.HasPos && coarsePos(v.Lat, v.Lon)
+		v.StaticAt = fromMs(staticAt)
 		r.v, r.firstSeen = v, fromMs(first)
 		out = append(out, r)
 	}
@@ -1108,7 +1120,7 @@ func (v *vessel) state() *vessel {
 		Name: v.Name, Lat: v.Lat, Lon: v.Lon, HasPos: v.HasPos, Cog: v.Cog, Sog: v.Sog, Heading: v.Heading,
 		NavStatus: v.NavStatus, ShipType: v.ShipType, Kind: v.Kind, Class: v.Class, IMO: v.IMO, CallSign: v.CallSign,
 		Destination: v.Destination, ETA: v.ETA, Draught: v.Draught, Length: v.Length, Beam: v.Beam, Dim: v.Dim, Seen: v.Seen,
-		Source: v.Source, Station: v.Station, MsgType: v.MsgType, TrustedAt: v.TrustedAt, PosAt: v.PosAt, StaticAt: v.StaticAt,
+		Source: v.Source, Station: v.Station, MsgType: v.MsgType, PosAt: v.PosAt, StaticAt: v.StaticAt, long: v.long,
 	}
 }
 
@@ -1135,7 +1147,7 @@ func (v *vessel) merge(o *vessel) (changed bool) {
 	fill(v.Length == 0, o.Length != 0, func() { v.Length, v.Dim.A, v.Dim.B = o.Length, o.Dim.A, o.Dim.B })
 	fill(v.Beam == 0, o.Beam != 0, func() { v.Beam, v.Dim.C, v.Dim.D = o.Beam, o.Dim.C, o.Dim.D })
 	fill(!v.HasPos || o.PosAt.After(v.PosAt), o.HasPos, func() {
-		v.Lat, v.Lon, v.HasPos, v.PosAt, v.Cog, v.Sog, v.Heading = o.Lat, o.Lon, true, o.PosAt, o.Cog, o.Sog, o.Heading
+		v.Lat, v.Lon, v.HasPos, v.PosAt, v.Cog, v.Sog, v.Heading, v.long = o.Lat, o.Lon, true, o.PosAt, o.Cog, o.Sog, o.Heading, o.long
 	})
 	fill(v.NavStatus == 15 || o.Seen.After(v.Seen), o.NavStatus != 15 && o.NavStatus != v.NavStatus, func() { v.NavStatus = o.NavStatus })
 	fill(o.Seen.After(v.Seen), true, func() { v.Seen, v.Source, v.Station, v.MsgType = o.Seen, o.Source, o.Station, o.MsgType })

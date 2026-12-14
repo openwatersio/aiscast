@@ -128,6 +128,9 @@ func (p *Pipeline) noteStaticPacket(source, station string, t, recv time.Time, p
 	if recv.Before(p.replayGate) {
 		return // a replay's lead-in builds state and writes nothing
 	}
+	if p.blocked[station] {
+		return
+	}
 	if recv.Sub(t) >= clockBadAge || t.After(recv.Add(maxSkew)) { // the bound receptions mark clock_bad at
 		return
 	}
@@ -136,7 +139,7 @@ func (p *Pipeline) noteStaticPacket(source, station string, t, recv time.Time, p
 		return
 	}
 	k.mmsi, k.source, k.station = pkt.GetHeader().UserID, sourceKind(source), sourceKind(source)
-	if volunteer(source) {
+	if selfReported(source) {
 		k.station = station
 	}
 	t = t.UTC()

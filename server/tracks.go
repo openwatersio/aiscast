@@ -47,12 +47,14 @@ type trackPoint struct {
 	txDisc         uint8     // and discOf that copy's event id, telling apart transmissions stamped in the same millisecond
 	recv           time.Time // when this copy arrived
 	station        string
-	dup            bool // a later copy of a transmission another copy delivered first
-	uncorroborated bool // from an unauthenticated sender, for a vessel no trusted source heard lately
-	implausible    bool // the fold judged it an impossible jump from the vessel's last position
-	clockBad       bool // stamped clockBadAge or more before it arrived
-	still          bool // not moving: reporting half a knot or less, and within movedM of where the vessel was last moving
-	stale          bool // the fold judged it older than a report the vessel had already sent, so the stream and the station counts left it out; dedupe's copies are not judged, and count as heard
+	dup            bool   // a later copy of a transmission another copy delivered first
+	uncorroborated bool   // set only by the converter, from a row a build that held unauthenticated senders back wrote for one
+	implausible    bool   // the fold judged it an impossible jump from the vessel's last position
+	against        string // the station that delivered that last position, when it is another and the fold knows it
+	clockBad       bool   // stamped clockBadAge or more before it arrived
+	long           bool   // from a long-range report (type 27); not written
+	still          bool   // not moving: reporting half a knot or less, and within movedM of where the vessel was last moving
+	stale          bool   // the fold judged it older than a report the vessel had already sent, so the stream and the station counts left it out; of dedupe's copies only those of a late report the fold did not believe, the rest count as heard
 }
 
 // discOf is one byte of an event id, the low byte of its first 64 bits, which with the vessel and the time its
@@ -123,6 +125,7 @@ type recentPos struct {
 	disc       uint8
 	bad        bool // implausible: never repeated or tested against, but its byte stays taken
 	still      bool // the transmission's verdict on moving, which its copies carry
+	long       bool // from a long-range report
 }
 
 // remember adds a transmission of the vessel's own to its recent ones, dropping those too old to be repeated.
@@ -147,7 +150,7 @@ func (v *vessel) remember(pt trackPoint) {
 		oldest := slices.IndexFunc(keep, func(r recentPos) bool { return r.bad == pt.implausible })
 		keep = slices.Delete(keep, oldest, oldest+1)
 	}
-	v.recent = append(keep, recentPos{ms, pt.lat6, pt.lon6, pt.txDisc, pt.implausible, pt.still})
+	v.recent = append(keep, recentPos{ms, pt.lat6, pt.lon6, pt.txDisc, pt.implausible, pt.still, pt.long})
 }
 
 // repeats is the transmission among the vessel's recent positions that pt is a copy of: the nearest in time at
@@ -170,20 +173,18 @@ func (v *vessel) repeats(pt trackPoint) (recentPos, bool) {
 func (v *vessel) jumps(pt trackPoint) bool {
 	ms := pt.ts.UnixMilli()
 	lat, lon, at, found := 0.0, 0.0, int64(0), false
-	if v.HasPos {
+	if v.HasPos && v.long == pt.long {
 		lat, lon, at, found = v.Lat, v.Lon, v.PosAt.UnixMilli(), true
 	}
 	for _, r := range v.recent {
-		if !r.bad && (!found || max(ms-r.ms, r.ms-ms) < max(ms-at, at-ms)) {
+		if !r.bad && r.long == pt.long && (!found || max(ms-r.ms, r.ms-ms) < max(ms-at, at-ms)) {
 			lat, lon, at, found = float64(r.lat6)/600000, float64(r.lon6)/600000, r.ms, true
 		}
 	}
 	if !found {
 		return false
 	}
-	dt := float64(max(ms-at, at-ms)) / 1000
-	d := nm(lat, lon, float64(pt.lat6)/600000, float64(pt.lon6)/600000)
-	return dt >= 1 && d > implausibleJumpNM && d/(dt/3600) > implausibleKnots
+	return jumped(lat, lon, float64(pt.lat6)/600000, float64(pt.lon6)/600000, float64(ms-at)/1000)
 }
 
 // freeDisc gives pt a byte no recent transmission of the vessel stamped in the same millisecond holds, so the
@@ -411,9 +412,11 @@ func (p *Pipeline) pruneClaims(before int64) {
 // noteCopy queues a copy that dedupe matched by payload to the transmission accepted at tx. It decodes to the
 // accepted copy's position, so it needs no fold, and it is implausible when that copy was: otherwise a read that
 // skips flagged copies would serve the position through this one.
-func (p *Pipeline) noteCopy(ev *Event, key string, tx time.Time, implausible bool) {
+func (p *Pipeline) noteCopy(ev *Event, key string, tx time.Time, implausible bool, verdict badTx) {
 	if pt, ok := copyPoint(ev, key, tx); ok {
-		pt.implausible = implausible
+		if implausible {
+			pt.implausible, pt.against, pt.stale = true, disputed(verdict.against, pt.station), verdict.late
+		}
 		p.fromTransmission(&pt)
 		p.noteReception(pt)
 	}
@@ -428,7 +431,6 @@ func copyPoint(ev *Event, key string, tx time.Time) (trackPoint, bool) {
 	pt := newTrackPoint(ev.Packet.GetHeader().UserID, ev.Time, u, ev.Source)
 	pt.txAt, pt.txDisc, pt.dup = tx, discOf(eventID(key)), true
 	pt.recv, pt.station = ev.RecvTime, ev.Station
-	pt.uncorroborated = lowTrust(ev.Source)
 	pt.clockBad = ev.RecvTime.Sub(ev.Time) >= clockBadAge
 	return pt, true
 }

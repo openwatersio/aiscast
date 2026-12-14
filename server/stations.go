@@ -190,6 +190,17 @@ func (s *stationStats) event(ev *Event) {
 
 // dup records an event another station delivered first. The station did hear the vessel, as its rows in
 // ClickHouse's series say.
+// rejected lists the station an implausible report came from and credits it nothing, so a station that sends
+// nothing else is still there to be flagged.
+func (s *stationStats) rejected(ev *Event) {
+	s.mu.Lock()
+	st := s.get(ev.Station, ev.Source, ev.Time)
+	if ev.Time.After(st.Last) {
+		st.Last = ev.Time
+	}
+	s.mu.Unlock()
+}
+
 func (s *stationStats) dup(ev *Event) {
 	s.mu.Lock()
 	st := s.get(ev.Station, ev.Source, ev.Time)
@@ -211,6 +222,11 @@ func sourceKind(source string) string {
 }
 
 // volunteer: a station someone runs and feeds us directly, as opposed to a feed or an aggregate.
+// selfReported: a source whose receptions a sender vouches for alone, a volunteer's or a peer's.
+func selfReported(source string) bool {
+	return volunteer(source) || sourceKind(source) == peerSource
+}
+
 func volunteer(source string) bool {
 	for _, pfx := range []string{"station:", "udp:", "mmsi:"} {
 		if strings.HasPrefix(source, pfx) {
@@ -276,10 +292,26 @@ type stationRow struct {
 	HoursFrom *time.Time        `json:"hours_from,omitempty"` // the first hour of hours, so a reader labels each count by the hour it was counted in
 	Types     map[string][2]int `json:"types,omitempty"`      // the station's own page only: 24 h vessels by ITU ship type or kind, as [vessels, unique]
 
+	State   string        `json:"state,omitempty"`       // flagged, new, or ok, from Flagged; absent without it, and new and ok without the station's first hour
+	Flagged *stationFlags `json:"flagged_24h,omitempty"` // receptions kept out of the stream or history; absent until the series' last read of them succeeded
+
 	Name     string `json:"name,omitempty"`      // see stationNames.decorate for the order names are chosen in
-	NameFrom string `json:"name_from,omitempty"` // "operator" or "vessel"
+	NameFrom string `json:"name_from,omitempty"` // "staff", "operator", or "vessel"
 	MMSI     uint32 `json:"mmsi,omitempty"`      // the station's own vessel, from its !AIVDO
 	Near     string `json:"near,omitempty"`      // coverage label: the town or region nearest the traffic it hears
+	Via      string `json:"via,omitempty"`       // how a volunteer's station last fed: mqtt, http, ws, or udp
+	Client   string `json:"client,omitempty"`    // the software it fed with, as it names itself; never set for udp
+
+	mint string // what asked for its token, as mintedBy names it; counted in /v1/stats and never listed
+}
+
+// stationFlags is what the fold kept back of a station's position reports in the current clock hour and the 23
+// before it, the station's own ship aside.
+type stationFlags struct {
+	Late            uint64 `json:"late"`             // stamped before a report the vessel had already sent
+	Jumps           uint64 `json:"jumps"`            // positions no vessel could have reached from its last
+	JumpVessels     uint64 `json:"jump_vessels"`     // distinct vessels with a jump
+	DisputedVessels uint64 `json:"disputed_vessels"` // distinct vessels this station and another placed too far apart, whichever was heard first
 }
 
 // rows is every station heard within stationKeep: those heard since the start, and from the series those heard
@@ -303,7 +335,7 @@ func (s *stationStats) rows(now time.Time, counts map[string]stationCount) []sta
 		if st.MinLat <= st.MaxLat { // a station that has sent no position has no extent
 			r.BBox = &[4]float64{st.MinLat, st.MinLon, st.MaxLat, st.MaxLon}
 		}
-		rows = append(rows, withSeries(r, counts[id]))
+		rows = append(rows, withState(withSeries(r, counts[id]), counts[id].totaled, now))
 	}
 	for id, c := range counts {
 		if s.m[id] != nil || c.last.Before(keep) {
@@ -312,16 +344,54 @@ func (s *stationStats) rows(now time.Time, counts map[string]stationCount) []sta
 		// A UDP station, udp: or mmsi:, is listed only while the process that heard it runs. Anyone can name one with a
 		// line to the UDP port or claim any MMSI with !AIVDO, and a re-keyed sender leaves a udp: row at every restart
 		// until its next own-ship sentence, so nothing in the series tells a real one from these.
-		if c.source == "udp" || c.source == "mmsi" || retiredStation(c.source) {
+		if c.source == "udp" || c.source == "mmsi" || retiredStation(c.source) ||
+			c.source == peerSource && (strings.Contains(id, "/udp:") || strings.Contains(id, "/mmsi:")) { // the hub's UDP stations alike
+
 			continue
 		}
 		src := seriesSource(id, c.source)
 		r := stationRow{Station: id, Source: src, Events: (&hourRing{ringState: s.restored[id]}).windows(now),
 			FirstSeen: c.first.UTC(), LastSeen: c.last.UTC(), LastAgeS: int64(now.Sub(c.last).Seconds())}
-		rows = append(rows, withSeries(r, c))
+		rows = append(rows, withState(withSeries(r, c), c.totaled, now))
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Station < rows[j].Station })
 	return rows
+}
+
+// A station is flagged for review when the vessels it sent jumps for are at least stationFlagVessels and at least
+// stationFlagShare of the vessels it heard in the day. One vessel with a GPS fault or a shared MMSI flags every
+// report of that vessel, so reports are not counted. Disputes are not counted either: one counts for the station
+// whose position was kept as well, which did nothing to earn it. A station first heard within stationNewFor is
+// new, with too little behind it to say more.
+const (
+	stationFlagVessels = 5
+	stationFlagShare   = 0.05
+	stationNewFor      = 7 * 24 * time.Hour
+)
+
+// stationState is what a station's flags say of it: flagged, new, or ok. Nothing acts on it but the people who
+// read it.
+func stationState(f stationFlags, vessels24 int, first, now time.Time) string {
+	switch {
+	case f.JumpVessels >= stationFlagVessels && float64(f.JumpVessels) >= stationFlagShare*float64(vessels24):
+		return "flagged"
+	case now.Sub(first) < stationNewFor:
+		return "new"
+	}
+	return "ok"
+}
+
+// withState gives a row its state once it has its flags. Flagged needs nothing more. New and ok need the station's
+// first hour, which only the series' totals know: without them the first time this process heard it would read as
+// new, so the row goes without a state.
+func withState(r stationRow, totaled bool, now time.Time) stationRow {
+	if r.Flagged == nil {
+		return r
+	}
+	if s := stationState(*r.Flagged, r.Vessels24, r.FirstSeen, now); s == "flagged" || totaled {
+		r.State = s
+	}
+	return r
 }
 
 // withSeries is r with the series' figures for its station. A station new since the totals' last read, or while they
@@ -329,6 +399,9 @@ func (s *stationStats) rows(now time.Time, counts map[string]stationCount) []sta
 // count does, and duplicates the rest.
 func withSeries(r stationRow, c stationCount) stationRow {
 	r.Vessels, r.Vessels24, r.Exclusive = c.live, c.day, c.unique
+	if c.flagged {
+		r.Flagged = &c.flags
+	}
 	if c.totaled {
 		r.Uptime = &c.uptime
 		r.Positions, r.Dups = int64(c.firsts), int64(c.receptions-c.firsts)
@@ -352,10 +425,16 @@ func retiredStation(kind string) bool { return kind == "v1" || kind == "http" }
 // seriesSource is a station's source from the kind the series keeps: a volunteer's station is named by its source,
 // and a feed's receivers by the feed.
 func seriesSource(id, kind string) string {
-	if strings.HasPrefix(id, kind+":") {
-		return id
+	if !strings.HasPrefix(id, kind+":") {
+		return kind
 	}
-	return kind
+	// peer:<hub>/<station>, a node's station:<sub>/<station>, a hub feed's kystverket:<hub>/<receiver>: the source is
+	// the part before the slash, as live rows carry it. An operator-issued subject may hold a slash of its own; a node's
+	// is a key, which never does.
+	if owner, rest, ok := strings.Cut(id, "/"); ok && (kind != "station" || nodeStation(strings.TrimPrefix(owner, "station:"), rest)) {
+		return owner
+	}
+	return id
 }
 
 // stationRows is every station's row with its name fields filled in.
@@ -371,6 +450,29 @@ func (p *Pipeline) stationRowsFrom(now time.Time, counts map[string]stationCount
 		p.names.decorate(&rows[i])
 	}
 	return rows
+}
+
+// feedCounts counts volunteer stations by how each last fed, with what, and what asked for its token. A node's
+// stations are one install of its software, so each source counts once: by the first of its rows to show the
+// field, since a locked station hides its client while the node's others show it.
+func feedCounts(rows []stationRow) (byVia, byClient, byMint map[string]int) {
+	byVia, byClient, byMint = map[string]int{}, map[string]int{}, map[string]int{}
+	viaOf, clientOf, mintOf := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, s := range rows {
+		if s.Via != "" && !viaOf[s.Source] {
+			viaOf[s.Source] = true
+			byVia[s.Via]++
+		}
+		if s.Client != "" && !clientOf[s.Source] {
+			clientOf[s.Source] = true
+			byClient[s.Client]++
+		}
+		if s.mint != "" && !mintOf[s.Source] {
+			mintOf[s.Source] = true
+			byMint[s.mint]++
+		}
+	}
+	return byVia, byClient, byMint
 }
 
 // serveStations: GET /v1/stations → every station heard within stationKeep; GET /v1/stations/{id} → that station with

@@ -23,6 +23,30 @@ import (
 // vesselTTL: a vessel unseen this long is dropped from the cache and the /v1/vessels snapshot.
 const vesselTTL = 30 * time.Minute
 
+// isLongRange reports a long-range report (type 27).
+func isLongRange(pkt ais.Packet) bool {
+	_, ok := pkt.(ais.LongRangeAisBroadcastMessage)
+	return ok
+}
+
+// coarsePos reports a position on whole tenths of a minute, as a long-range report gives one. It stands in for
+// vessel.long where a position comes back without it, from the record after a restart and from positions_1m at
+// the start of a replay: an ordinary report lands there about once in 10,000, and is then tested one report late.
+func coarsePos(lat, lon float64) bool {
+	return int64(math.Round(lat*600000))%1000 == 0 && int64(math.Round(lon*600000))%1000 == 0
+}
+
+// jumpBoxDeg is the side of a box in degrees that no jump fits in: two positions within it on both axes are under
+// implausibleJumpNM apart, a degree being under 61 NM by nm().
+const jumpBoxDeg = implausibleJumpNM / 61 / math.Sqrt2
+
+// jumped is the jump test between two positions dt seconds apart, either way round: more than implausibleJumpNM
+// at more than implausibleKnots. Under a second counts as a second.
+func jumped(lat1, lon1, lat2, lon2, dt float64) bool {
+	d := nm(lat1, lon1, lat2, lon2)
+	return d > implausibleJumpNM && d/(max(math.Abs(dt), 1)/3600) > implausibleKnots
+}
+
 // vessel is the per-MMSI state folded from every message seen. Fields keep AIS "not available" sentinels
 // (COG 360, SOG 102.3, heading 511, nav status 15) so nothing here is ambiguous with a real zero.
 type vessel struct {
@@ -51,12 +75,12 @@ type vessel struct {
 	Source      string
 	Station     string
 	MsgType     string
-	TrustedAt   time.Time // last position from a source that is not low-trust
 	PosAt       time.Time // time of the last position folded in (Seen also moves on static messages)
 	StaticAt    time.Time // time of the last static folded in; gates rebuilt copies of the same broadcast
 
 	// last events heard, replayed by snapshot subscriptions. The record does not keep them, so they are nil
 	// for a vessel restored from it, and a reconstruction is synthesized instead.
+	long       bool // the position came from a long-range report (type 27), which is tested only against its like
 	lastPos    *Event
 	lastStatic *Event
 	recent     []recentPos // accepted positions of the last few minutes, for matching rebuilt copies (tracks.go)
@@ -254,10 +278,25 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	// disagree by metres, and at that spacing 100 m alone implies 117 kn — so without a distance floor
 	// the speed test flags ordinary cross-source jitter instead of teleports. The reception is archived
 	// either way.
-	if hasPos && !stale && v.HasPos {
-		if dt := ev.Time.Sub(v.PosAt).Seconds(); dt >= 1 { // dt first: nm() is trig, and tied stamps are common
-			if d := nm(v.Lat, v.Lon, u.Lat, u.Lon); d > implausibleJumpNM && d/(dt/3600) > implausibleKnots {
+	//
+	// Reports under a second apart are judged as a second apart: implausibleJumpNM in that time is a jump at any
+	// speed, and several stations hearing one vessel stamp its reports that close all day.
+	//
+	// Reports are tested like against like. A long-range report (type 27) gives a position to a tenth of a minute,
+	// and some transponders send a wrong longitude in every one: a vessel first heard by one would be held there,
+	// each true report a jump, for as long as they came. So an ordinary report is not tested against a position a
+	// long-range report gave, and takes the vessel. emit drops a long-range report while the vessel has an ordinary
+	// position newer than vesselTTL, so one reaches here against an ordinary position only once that has lapsed, and
+	// then it is the news, or in the moment between emit's look and this one, when it is tested.
+	long := hasPos && isLongRange(ev.Packet)
+	if hasPos && !stale && v.HasPos && (long == v.long || long && ev.Time.Sub(v.PosAt) < vesselTTL) {
+		// The box first: nm() is trig, and most reports are metres from the last.
+		if math.Abs(u.Lat-v.Lat) > jumpBoxDeg || math.Abs(u.Lon-v.Lon) > jumpBoxDeg {
+			if jumped(v.Lat, v.Lon, u.Lat, u.Lon, ev.Time.Sub(v.PosAt).Seconds()) {
 				ev.Implausible = true
+				if v.lastPos != nil {
+					ev.against = disputed(v.lastPos.Station, ev.Station)
+				}
 				p.noteFolded(ev, v, u, false, hadPrev, prevLat, prevLon)
 				p.vmu.Unlock()
 				return
@@ -266,15 +305,11 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	}
 	v.feat.Store(nil) // everything below may change what the Feature shows
 	if hasPos && !stale {
-		v.Lat, v.Lon, v.HasPos, v.PosAt = u.Lat, u.Lon, true, ev.Time
+		v.Lat, v.Lon, v.HasPos, v.PosAt, v.long = u.Lat, u.Lon, true, ev.Time, long
 		p.indexLocked(ev.MMSI, v)
 		v.Cog, v.Sog, v.Heading = u.Cog, u.Sog, u.Heading // sentinels from a position report are real "unknown"s
 		v.lastPos = ev
-		if !ev.LowTrust {
-			v.TrustedAt = ev.Time
-		}
 	}
-	ev.Corroborated = !ev.LowTrust || ev.Time.Sub(v.TrustedAt) < corroborationWindow
 	if hasPos {
 		p.noteFolded(ev, v, u, stale, hadPrev, prevLat, prevLon)
 	}
@@ -365,6 +400,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 		return
 	}
 	pt := newTrackPoint(ev.MMSI, ev.Time, u, ev.Source)
+	pt.long = isLongRange(ev.Packet)
 	pt.txAt, pt.txDisc, pt.recv, pt.station = ev.Time, discOf(ev.ID), ev.RecvTime, ev.Station
 	var seed *[2]int32
 	if hadPrev {
@@ -376,8 +412,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 	// Only a report that enters positions_1m moves the anchor, or later reports would be judged against a place
 	// positions_1m never holds.
 	pt.still = v.moved.still(pt, seed, !stale && !ev.Implausible && !pt.clockBad)
-	pt.uncorroborated = ev.LowTrust && !ev.Corroborated
-	pt.implausible = ev.Implausible
+	pt.implausible, pt.against = ev.Implausible, disputed(ev.against, ev.Station)
 	pt.stale = stale
 	switch {
 	case ev.Implausible, !stale:
@@ -390,7 +425,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 			}
 			p.ch.rebuiltLate.Add(1)
 		}
-		pt.implausible = volunteer(ev.Source) || v.jumps(pt)
+		pt.implausible = selfReported(ev.Source) || v.jumps(pt)
 		ev.unserved = pt.implausible // its dedupe copies inherit it; the stream's own flags stay as they were
 	}
 	// A transmission of its own takes a byte free in its millisecond and joins the recent ones its copies find it
@@ -400,18 +435,6 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 		v.remember(pt)
 	}
 	p.noteReception(pt)
-}
-
-// markTrusted records that a trusted source heard the vessel's position at t (used when its copy was deduplicated).
-func (p *Pipeline) markTrusted(mmsi uint32, t time.Time) {
-	p.vmu.Lock()
-	if v := p.vessels[mmsi]; v != nil && t.After(v.TrustedAt) {
-		v.TrustedAt = t
-		if p.dirty != nil {
-			p.dirty[mmsi] = struct{}{}
-		}
-	}
-	p.vmu.Unlock()
 }
 
 // vesselSweep is how much reception time passes between sweeps of the vessel cache.
@@ -567,6 +590,7 @@ func (p *Pipeline) serveVessels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
+	countDistinctBoxes(r.Context(), limitKey(r), s.boxes, cl)
 	now := time.Now()
 	deep := (rules.areaAge == 0 || rules.areaAge > vesselTTL) && (len(s.boxes) > 0 || s.everything)
 	var emitted map[uint32]int // each vessel the cache answered, and its index in features
