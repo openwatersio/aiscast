@@ -174,9 +174,9 @@ type Pipeline struct {
 	refusals     refusalCounter // requests refused by a limit, by limit and tier
 	bans         banTable       // strikes and penalties (bans.go)
 	stats        struct {
-		keysMinted, keysRefusedUnsigned                                                                                                                atomic.Int64 // personal-token mints, and requests refused for not being signed
-		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, blocked, pingTimeouts, invalidMMSI atomic.Int64
-		bySource                                                                                                                                       sync.Map // source → *counterT
+		keysMinted, keysRefusedUnsigned                                                                                                                                  atomic.Int64 // personal-token mints, and requests refused for not being signed
+		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, blocked, longRangeYielded, pingTimeouts, invalidMMSI atomic.Int64
+		bySource                                                                                                                                                         sync.Map // source → *counterT
 	}
 }
 
@@ -466,6 +466,19 @@ func corruptBaseReport(ev *Event) bool {
 	return len(ev.Payload) > 168 || y != 0 && (y < 1998 || y > ev.Time.Year()+1)
 }
 
+// longRangeYields reports a long-range report (type 27) of a vessel that has an ordinary position newer than
+// vesselTTL. It adds nothing to one: its position is to a tenth of a minute, 185 m, and it comes from the same
+// transponder minutes apart. Dropped here, before dedupe, so its copies heard while it yields go the same way.
+func (p *Pipeline) longRangeYields(ev *Event) bool {
+	if !isLongRange(ev.Packet) {
+		return false
+	}
+	p.vmu.Lock()
+	defer p.vmu.Unlock()
+	v := p.vessels[ev.Packet.GetHeader().UserID]
+	return v != nil && v.HasPos && !v.long && ev.Time.Sub(v.PosAt) < vesselTTL
+}
+
 // emit is the common tail: dedupe on (payload, channel) within the window, then id, vessel cache, fan-out.
 func (p *Pipeline) emit(ev *Event) {
 	// Kept out of the cache, the record, history, the stream, and the delay stats, as is a corrupt base station
@@ -480,6 +493,10 @@ func (p *Pipeline) emit(ev *Event) {
 	}
 	if p.blocked[ev.Station] || ev.Sender != "" && p.blocked[ev.Sender] {
 		p.stats.blocked.Add(1) // the raw archive holds the reception; nothing else does
+		return
+	}
+	if p.longRangeYields(ev) {
+		p.stats.longRangeYielded.Add(1) // likewise
 		return
 	}
 	p.noteStatic(ev) // every copy, each under its source, whatever dedupe and the fold make of it

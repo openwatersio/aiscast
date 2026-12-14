@@ -381,6 +381,7 @@ func (c *chConn) seedVessels(ctx context.Context, p *Pipeline, at time.Time, arc
 		}
 		v := newVessel()
 		v.Lat, v.Lon, v.HasPos, v.PosAt, v.Seen = float64(lat6)/600000, float64(lon6)/600000, true, last, last
+		v.long = lat6%1000 == 0 && lon6%1000 == 0 // as coarsePos
 		v.Sog, v.Cog, v.Heading = float64(sog10)/10, float64(cog10)/10, heading
 		if a := p.anchorSeeds[mmsi]; a != nil {
 			v.moved = *a // where it was last moving, as live's anchor; its last position may be a still one

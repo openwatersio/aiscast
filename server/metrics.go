@@ -199,6 +199,7 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	counter("aiscast_client_drops_total", "events dropped because a client queue was full", p.stats.clientDrops.Load())
 	counter("aiscast_ping_timeouts_total", "stream connections closed because the client stopped answering pings", p.stats.pingTimeouts.Load())
 	counter("aiscast_ratelimited_total", "requests rejected by rate limits", p.stats.rateLimited.Load())
+	counter("aiscast_long_range_yielded_total", "long-range reports (type 27) dropped because the vessel had a newer ordinary position", p.stats.longRangeYielded.Load())
 	counter("aiscast_blocked_total", "messages dropped because their station is in BLOCKED_STATIONS", p.stats.blocked.Load())
 	counts, _ := p.rollups(time.Now())
 	read := false // a failed read of the flags leaves every station without them, which is not none flagged
