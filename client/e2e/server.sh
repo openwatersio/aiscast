@@ -29,7 +29,8 @@ if [ -z "$bin" ]; then
   bin="$here/.run/aiscast"
 fi
 cd "$here/.run"
-# Kystverket allows one connection per address, which a developer's own server may hold.
+# Kystverket is off whatever the shell exports: it allows one connection per address, which a developer's own
+# server may hold.
 # ISSUER_PUBKEYS comes from playwright.config.ts, which mints the tests' token. A fixed
 # STATION_SALT keeps the volunteer one station across reruns rather than a new one beside the last.
-ADDR=${ADDR:?set by playwright.config.ts} UDP_ADDR=${UDP_ADDR:?set by playwright.config.ts} STATION_SALT=e2e PPROF_ADDR=off KYSTVERKET=0 WS_CONNECTS_PER_MIN=10000 exec "$bin"
+ADDR=${ADDR:?set by playwright.config.ts} UDP_ADDR=${UDP_ADDR:?set by playwright.config.ts} STATION_SALT=e2e PPROF_ADDR=off KYSTVERKET=0 DIGITRAFFIC=1 WS_CONNECTS_PER_MIN=10000 exec "$bin"

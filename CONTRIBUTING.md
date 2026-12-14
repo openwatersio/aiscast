@@ -14,12 +14,12 @@ Every change follows the org-wide [rigor rules](https://github.com/openwatersio/
 
 ```sh
 cd server
-INSECURE_NO_AUTH=1 go run .   # Kystverket + Digitraffic in, WebSocket on :8080, UDP NMEA on :10110, archive/ in cwd
+INSECURE_NO_AUTH=1 KYSTVERKET=1 DIGITRAFFIC=1 go run .   # Kystverket + Digitraffic in, WebSocket on 127.0.0.1:8080, UDP NMEA on 127.0.0.1:10110
 ```
 
-`INSECURE_NO_AUTH=1` turns authentication off, so a caller with no valid token is an admin; never set it on a public host. Kystverket allows one TCP connection per source IP, so if another server is already running on your network set `KYSTVERKET=0`. Then put `AIS_API=http://localhost:8080` in `client/.dev.vars`, run `npm run dev -w client`, and open http://localhost:5173/ais/vessels, or point any aisstream.io client at `ws://localhost:8080/v0/stream` with any non-empty `APIKey`.
+`INSECURE_NO_AUTH=1` turns authentication off, so a caller with no valid token is an admin; never set it on a public host. The upstreams are off unless set. Kystverket allows one TCP connection per source IP, so if another server is already running on your network leave `KYSTVERKET` out. Then put `AIS_API=http://localhost:8080` in `client/.dev.vars`, run `npm run dev -w client`, and open http://localhost:5173/ais/vessels, or point any aisstream.io client at `ws://localhost:8080/v0/stream` with any non-empty `APIKey`.
 
-Go 1.27 and Node 24 (`mise.toml` supplies Node to local development and CI; `server/go.mod` is the authoritative Go version). `go test ./...` runs unit tests, the aisstream golden envelope, and the GPSD/libais public fixtures in `server/testdata/`. `go run ./cmd/loadtest -clients 1000 -duration 30s` against a server started with `WS_CONNECTS_PER_MIN=100000` measures fan-out. `go run ./cmd/aiscast-key` mints and inspects access tokens. `server/deploy/deploy.sh` builds the Linux binary in the Go container when run from macOS.
+Go 1.27 and Node 24 (`mise.toml` supplies Node to local development and CI; `server/go.mod` is the authoritative Go version). `go test ./...` runs unit tests, the aisstream golden envelope, and the GPSD/libais public fixtures in `server/testdata/`. `go run ./cmd/loadtest -clients 1000 -duration 30s` against a server started with `WS_CONNECTS_PER_MIN=100000` and an upstream such as `DIGITRAFFIC=1` measures fan-out. `go run ./cmd/aiscast-key` mints and inspects access tokens. `server/deploy/deploy.sh` builds the Linux binary in the Go container when run from macOS.
 
 ## Changes
 

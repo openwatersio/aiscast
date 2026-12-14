@@ -227,10 +227,16 @@ func viaProxy(r *http.Request) bool {
 	return err == nil && net.ParseIP(host).IsLoopback()
 }
 
-// accessDir is ACCESS_DIR, local staging that mirrors the bucket's layout; "off" turns the log off.
+// accessDir is ACCESS_DIR, local staging that mirrors the bucket's layout, or "" when the server keeps no access
+// log: "off", or unset with no ACCESS_BUCKET to upload it to.
 func accessDir() string {
-	if d := env("ACCESS_DIR", "access"); d != "off" {
+	switch d := os.Getenv("ACCESS_DIR"); {
+	case d == "off":
+		return ""
+	case d != "":
 		return d
+	case os.Getenv("ACCESS_BUCKET") != "":
+		return "access"
 	}
 	return ""
 }

@@ -122,13 +122,18 @@ type archive struct {
 	putLocks sync.Map // key -> *sync.Mutex
 }
 
-// archiveDir is where the raw archive is written, or "" when ARCHIVE_DIR=off turns it off. The server reads the
-// archive back only to upload it and for `aiscast replay`, which rebuilds ClickHouse from archived days, so a
-// server with no bucket and no ClickHouse has no use for it. With no bucket its hours are never deleted, which
-// fills the disk of a server left on.
+// archiveDir is where the raw archive is written, or "" when the server keeps none. The server reads the archive
+// back only to upload it and for `aiscast replay`, which rebuilds ClickHouse from archived days, so unset keeps
+// one only beside a bucket or ClickHouse. With no bucket its hours are never deleted, which fills the disk of a
+// server left on.
 func archiveDir() string {
-	if d := env("ARCHIVE_DIR", "archive"); d != "off" {
+	switch d := os.Getenv("ARCHIVE_DIR"); {
+	case d == "off":
+		return ""
+	case d != "":
 		return d
+	case os.Getenv("R2_BUCKET") != "" || os.Getenv("CLICKHOUSE_URL") != "":
+		return "archive"
 	}
 	return ""
 }
