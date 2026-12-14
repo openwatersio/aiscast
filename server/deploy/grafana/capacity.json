@@ -422,7 +422,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Network",
-      "description": "Bytes per second on the public interface. Sent is what Hetzner bills: 20 TB a month is included. An archive backfill shows as paired sent and received spikes, since it downloads hours from R2 and uploads results. The threshold lines at 4 MB/s and 7 MB/s are the EgressHigh alert's, and they apply to the 24-hour mean.",
+      "description": "Bytes per second on the public interface. Sent is what Hetzner bills: 20 TB a month is included, then €1/TB. An archive backfill shows as paired sent and received spikes, since it downloads hours from R2 and uploads results. EgressHigh warns at 7 MB/s (18.75 TB in a 31-day month); EgressCritical marks a 30 TB/month, €10 overage budget at 11.2 MB/s. Both apply to the 24-hour mean.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

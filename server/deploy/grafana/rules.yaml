@@ -193,19 +193,20 @@ groups:
           summary: '{{ $value | printf "%.1f" }} ping timeouts per second'
           description: Network trouble, or a client library that never answers pings.
 
-      # 20 TB a month is included; each TB over costs €1.
+      # A 31-day month at 7 MB/s is 18.75 TB, below the included 20 TB. Overage costs €1/TB,
+      # so critical is a €10 overage budget (30 TB/month), not a capacity or relay trigger.
       - alert: EgressHigh
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 6e6
+        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
         labels: {severity: warning}
         annotations:
           summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: A 15 TB a month pace.
+          description: An 18.75 TB pace in a 31-day month, approaching the included 20 TB.
       - alert: EgressCritical
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
+        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 11.2e6
         labels: {severity: critical}
         annotations:
           summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: The pace of the 20 TB a month included traffic. Time to add relays.
+          description: A 30 TB pace in a 31-day month, €10 over the included traffic. Review cost and high-egress clients; a relay is not automatic.
 
       - alert: ArchiveStagedHigh
         expr: aiscast_archive_staged_bytes > 5e9
