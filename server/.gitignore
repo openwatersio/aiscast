@@ -12,3 +12,5 @@
 /*.test
 /server
 /hub
+/station.salt
+/station.salt.tmp

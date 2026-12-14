@@ -180,16 +180,33 @@ func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (l
 	return lines, receiver, true
 }
 
-// stationSalt keys the UDP station ids. STATION_SALT keeps them stable across restarts; unset = per-boot random.
+// stationSalt keys the UDP station ids and the access log's client hashes. main replaces this random one with
+// STATION_SALT, or with the salt kept in a file, so the ids stay the same across restarts.
 var stationSalt = func() []byte {
-	if s := os.Getenv("STATION_SALT"); s != "" {
-		return []byte(s)
-	}
 	b := make([]byte, 16)
 	rand.Read(b)
-	log.Printf("STATION_SALT unset: UDP station ids change on restart")
 	return b
 }()
+
+// loadStationSalt reads the salt kept at path, making one on first start.
+func loadStationSalt(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		raw := make([]byte, 16)
+		rand.Read(raw)
+		b = []byte(hex.EncodeToString(raw))
+		if err = writeSynced(path+".tmp", b); err == nil {
+			err = os.Rename(path+".tmp", path) // whole or absent, as the node key is
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if b = bytes.TrimSpace(b); len(b) < 16 {
+		return nil, fmt.Errorf("%s: too short to be a station salt", path)
+	}
+	return b, nil
+}
 
 // udpStation names a UDP sender without exposing its address: station ids appear in public responses.
 func udpStation(ip string) string {

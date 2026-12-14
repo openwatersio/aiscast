@@ -94,7 +94,7 @@ func TestDeployBundleIncludesOpsPrivilege(t *testing.T) {
 		members[h.Name] = true
 	}
 	for _, name := range []string{
-		"apply.sh", "apt-update.sh", "aiscast-ops.sudoers", "aiscast.env.example",
+		"apply.sh", "apt-update.sh", "env-defaults.sh", "aiscast-ops.sudoers", "aiscast.env.example",
 		"alloy.env.example", "clickhouse-r2.env.example", "clickhouse-r2.xml", "rootfs/", "aiscast-linux",
 	} {
 		if !members[name] {
@@ -165,6 +165,61 @@ func TestAptUpdate(t *testing.T) {
 			}
 			if refused := c.ok && !c.installs; refused != strings.Contains(got, "::warning title=apt::") {
 				t.Errorf("warning %v:\n%s", refused, got)
+			}
+		})
+	}
+}
+
+// TestEnvDefaults runs deploy/env-defaults.sh, which apply.sh runs before each restart, against settings files
+// as a box may hold them. An unset or empty line meant on, or the working directory, to the binaries that ran
+// before the server's defaults were off and loopback, so each must come out set; a value the operator chose stays.
+func TestEnvDefaults(t *testing.T) {
+	if _, err := os.ReadFile("deploy/env-defaults.sh"); err != nil { // so the test cache sees the script change
+		t.Fatal(err)
+	}
+	all := []string{"UDP_ADDR=:10110", "KYSTVERKET=1", "DIGITRAFFIC=1", "ARCHIVE_DIR=/var/lib/aiscast/archive", "ACCESS_DIR=/var/lib/aiscast/access"}
+	for _, c := range []struct {
+		name, in string
+		added    []string
+	}{
+		{name: "no lines", in: "ISSUER_PUBKEYS=a:b\n", added: all},
+		{name: "no final newline", in: "ISSUER_PUBKEYS=a:b", added: all},
+		{name: "every line set", in: "UDP_ADDR=127.0.0.1:10110\nKYSTVERKET=0\nDIGITRAFFIC=0\nARCHIVE_DIR=off\nACCESS_DIR=off\n"},
+		{name: "empty, quoted empty and blank values", in: "UDP_ADDR=\nKYSTVERKET=\"\"\nDIGITRAFFIC= \nARCHIVE_DIR=''\nACCESS_DIR=\n", added: all},
+		{name: "indented and spaced lines are set", in: "  UDP_ADDR=127.0.0.1:10110\nKYSTVERKET =0\nDIGITRAFFIC= 0\nARCHIVE_DIR=a\nACCESS_DIR=b\n"},
+		{name: "the last line of a name wins", in: "KYSTVERKET=1\nKYSTVERKET=\nDIGITRAFFIC=\nDIGITRAFFIC=0\nUDP_ADDR=x:1\nARCHIVE_DIR=a\nACCESS_DIR=b\n", added: []string{"KYSTVERKET=1"}},
+		{name: "a comment is not a value", in: "#KYSTVERKET=0\nDIGITRAFFIC=1\nUDP_ADDR=x:1\nARCHIVE_DIR=a\nACCESS_DIR=b\n", added: []string{"KYSTVERKET=1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "aiscast.env")
+			if err := os.WriteFile(file, []byte(c.in), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for run := 1; run <= 2; run++ { // a second deploy adds nothing more
+				if out, err := exec.Command("sh", "deploy/env-defaults.sh", file).CombinedOutput(); err != nil {
+					t.Fatalf("run %d: %v\n%s", run, err, out)
+				}
+			}
+			got, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := c.in
+			if len(c.added) > 0 {
+				want = strings.TrimSuffix(want, "\n") + "\n" + strings.Join(c.added, "\n") + "\n"
+			}
+			if string(got) != want {
+				t.Errorf("settings file:\n%s\nwant:\n%s", got, want)
+			}
+			backup, err := os.ReadFile(file + ".pre-defaults")
+			if len(c.added) == 0 {
+				if !os.IsNotExist(err) {
+					t.Errorf("an unchanged file was backed up (err %v)", err)
+				}
+			} else if string(backup) != c.in {
+				t.Errorf("backup = %q (err %v), want the file as it was", backup, err)
+			} else if fi, _ := os.Stat(file + ".pre-defaults"); fi.Mode().Perm() != 0o600 {
+				t.Errorf("backup mode %v: it holds the file's secrets, want 0600", fi.Mode().Perm())
 			}
 		})
 	}

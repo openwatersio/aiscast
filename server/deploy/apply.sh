@@ -113,6 +113,8 @@ if [ "$(grep -cE '^CLICKHOUSE_R2_(COLD_URL|BACKUP_URL|ACCESS_KEY_ID|SECRET_ACCES
 elif [ -f /etc/clickhouse-server/config.d/r2.xml ]; then
 	echo '/etc/clickhouse-server/r2.env lacks an R2 URL or key, but r2.xml needs all four: ClickHouse will not start' >&2
 fi
+# Before the restart below, so a binary whose defaults this box does not want never starts without them.
+sh ./env-defaults.sh /etc/aiscast.env
 if [ ! -f /etc/alloy.env ]; then
 	install -m 600 alloy.env.example /etc/alloy.env
 	echo 'created /etc/alloy.env from template: fill in the Grafana Cloud credentials to ship metrics' >&2

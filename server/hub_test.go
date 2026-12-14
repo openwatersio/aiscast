@@ -258,8 +258,8 @@ func TestVesselsSnapshot(t *testing.T) {
 }
 
 func TestUDPStationHidesIP(t *testing.T) {
-	// A fixed salt keeps the digest deterministic. With the random one an unset STATION_SALT
-	// generates, a hex digest containing "203" fails the leak check by luck about once in 350 runs.
+	// A fixed salt keeps the digest deterministic. With the random one tests
+	// start with, a hex digest containing "203" fails the leak check by luck about once in 350 runs.
 	defer func(old []byte) { stationSalt = old }(stationSalt)
 	stationSalt = []byte("aiscast-test")
 	a, b := udpStation("203.0.113.5"), udpStation("203.0.113.6")

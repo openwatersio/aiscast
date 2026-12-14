@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -230,12 +232,78 @@ func TestArchiveOff(t *testing.T) {
 		t.Errorf("ARCHIVE_DIR=./off = %q, want the directory", got)
 	}
 	t.Setenv("ARCHIVE_DIR", "")
-	if got := archiveDir(); got != "archive" {
-		t.Errorf("unset ARCHIVE_DIR = %q, want the default directory", got)
+	t.Setenv("R2_BUCKET", "")
+	if got := archiveDir(); got != "" {
+		t.Errorf("unset ARCHIVE_DIR with no bucket and no ClickHouse = %q, want no archive", got)
 	}
+	t.Setenv("R2_BUCKET", "ais-archive")
+	if got := archiveDir(); got != "archive" {
+		t.Errorf("unset ARCHIVE_DIR beside a bucket = %q, want the default directory", got)
+	}
+	t.Setenv("R2_BUCKET", "")
 	t.Setenv("CLICKHOUSE_URL", "clickhouse://127.0.0.1:9000")
+	if got := archiveDir(); got != "archive" {
+		t.Errorf("unset ARCHIVE_DIR beside ClickHouse = %q, want the default directory", got)
+	}
 	if err := archiveOffConflict(); err != nil {
 		t.Errorf("an archive beside ClickHouse: %v", err)
+	}
+}
+
+func TestAccessDirDefaultsOff(t *testing.T) {
+	t.Setenv("ACCESS_BUCKET", "")
+	for v, want := range map[string]string{"": "", "off": "", "access": "access", "./off": "./off"} {
+		t.Setenv("ACCESS_DIR", v)
+		if got := accessDir(); got != want {
+			t.Errorf("ACCESS_DIR=%q: accessDir() = %q, want %q", v, got, want)
+		}
+	}
+	t.Setenv("ACCESS_BUCKET", "ais-access")
+	for v, want := range map[string]string{"": "access", "off": ""} {
+		t.Setenv("ACCESS_DIR", v)
+		if got := accessDir(); got != want {
+			t.Errorf("ACCESS_DIR=%q beside a bucket: accessDir() = %q, want %q", v, got, want)
+		}
+	}
+}
+
+func TestUnsetListenersAndUpstreams(t *testing.T) {
+	for _, addr := range []string{defaultAddr, defaultUDPAddr} {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			t.Errorf("default listener %q is not loopback (err %v)", addr, err)
+		}
+	}
+	for _, k := range []string{"KYSTVERKET", "DIGITRAFFIC"} {
+		for v, want := range map[string]bool{"": false, "0": false, "1": true} {
+			t.Setenv(k, v)
+			if upstreamOn(k) != want {
+				t.Errorf("%s=%q: on = %v, want %v", k, v, !want, want)
+			}
+		}
+	}
+}
+
+func TestStationSaltIsKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "station.salt")
+	first, err := loadStationSalt(path)
+	if err != nil || len(first) < 16 {
+		t.Fatalf("first start: salt %q, err %v", first, err)
+	}
+	if fi, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != 0o600 {
+		t.Errorf("salt file mode %v, want 0600", fi.Mode().Perm())
+	}
+	again, err := loadStationSalt(path)
+	if err != nil || !bytes.Equal(first, again) {
+		t.Errorf("second start: salt %q (err %v), want the first start's %q", again, err, first)
+	}
+	if err := os.WriteFile(path, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if salt, err := loadStationSalt(path); err == nil {
+		t.Errorf("a truncated salt file loaded as %q; ids keyed by a guessable salt expose sender addresses", salt)
 	}
 }
 

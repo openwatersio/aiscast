@@ -119,7 +119,7 @@ func (u *usageCounters) source(name string) *hourRing {
 }
 
 // sourceNames lists sources with a ring, dropping ones silent for the whole window so UDP station churn (ids
-// change per boot without STATION_SALT) cannot grow the map, the usage file, or the /v1/stats response forever.
+// change when the salt does) cannot grow the map, the usage file, or the /v1/stats response forever.
 func (u *usageCounters) sourceNames(now time.Time) []string {
 	h := now.Unix() / 3600
 	u.smu.Lock()

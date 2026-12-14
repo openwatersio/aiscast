@@ -7,6 +7,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -17,6 +18,16 @@ func env(k, def string) string {
 	}
 	return def
 }
+
+// The listeners' addresses when ADDR and UDP_ADDR are unset: loopback, so a server takes no connection from a
+// network its operator did not name. IPv4 only, as every local client of the server dials.
+const (
+	defaultAddr    = "127.0.0.1:8080"
+	defaultUDPAddr = "127.0.0.1:10110"
+)
+
+// upstreamOn is whether the keyless upstream named by its setting is pulled: only when set to 1.
+func upstreamOn(setting string) bool { return os.Getenv(setting) == "1" }
 
 // usageEvery spaces the usage counter writes. Shutdown writes the file too, so a deploy loses nothing, and
 // a crash loses at most this much of the counters.
@@ -54,14 +65,27 @@ func main() {
 	if err := archiveOffConflict(); err != nil {
 		log.Fatal(err)
 	}
+	if s := os.Getenv("STATION_SALT"); s != "" {
+		stationSalt = []byte(s)
+	} else {
+		path := filepath.Join(filepath.Dir(env("NODE_KEY", "node.key")), "station.salt")
+		if salt, err := loadStationSalt(path); err != nil {
+			log.Printf("station salt: %v; UDP station ids change on restart", err)
+		} else {
+			stationSalt = salt
+		}
+	}
 	arch := newArchive(archiveDir(), s3FromEnv())
 	if arch.dir == "" {
-		log.Printf("ARCHIVE_DIR=off: keeping no raw archive, so nothing received can be replayed")
+		log.Printf("keeping no raw archive, so nothing received can be replayed (ARCHIVE_DIR names a directory for one)")
 	}
 	go arch.sweepLoop() // reclaim what the bucket already has; slow, so it must not hold up ingest
 	p := newPipeline(arch)
 	go p.auth.pollEntitlements()
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
+	if _, err := os.Stat("access"); p.access.dir == "" && err == nil && os.Getenv("ACCESS_DIR") == "" {
+		log.Printf("keeping no access log, and ./access holds hours nothing will delete: set ACCESS_DIR=access to keep sweeping them, or remove the directory")
+	}
 	go p.access.sweepLoop()
 
 	// The record restores the vessel cache, so a restart resumes the map the last process left. A record
@@ -164,7 +188,7 @@ func main() {
 	if os.Getenv("AISHUB_USERNAME") != "" {
 		p.startAishubPacing(45 * time.Second)
 	}
-	if env("KYSTVERKET", "1") == "1" {
+	if upstreamOn("KYSTVERKET") {
 		go runTCPSource(p, "kystverket", env("KYSTVERKET_ADDR", "153.44.253.27:5631"))
 	}
 	if id := os.Getenv("BARENTSWATCH_CLIENT_ID"); id != "" {
@@ -174,7 +198,7 @@ func main() {
 			go runBarentswatch(p, env("BARENTSWATCH_URL", "https://live.ais.barentswatch.no/v1/ais"), id, secret)
 		}
 	}
-	if env("DIGITRAFFIC", "1") == "1" {
+	if upstreamOn("DIGITRAFFIC") {
 		go runDigitraffic(p, env("DIGITRAFFIC_URL", "wss://meri.digitraffic.fi:443/mqtt"))
 	}
 	if key := os.Getenv("AISSTREAM_API_KEY"); key != "" {
@@ -210,7 +234,8 @@ func main() {
 			}
 		}
 	}
-	udp, err := parseUDPAddrs(env("UDP_ADDR", ":10110"))
+	udpAddr := env("UDP_ADDR", defaultUDPAddr)
+	udp, err := parseUDPAddrs(udpAddr)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -292,8 +317,8 @@ func main() {
 		go func() { log.Printf("pprof: %v", http.ListenAndServe(a, nil)) }()
 	}
 
-	addr := env("ADDR", ":8080")
-	log.Printf("listening on %s (udp %s)", addr, env("UDP_ADDR", ":10110"))
+	addr := env("ADDR", defaultAddr)
+	log.Printf("listening on %s (udp %s)", addr, udpAddr)
 	p.probeKey = newProbeKey()
 	go p.runProbe(probeURL(addr))
 	log.Fatal(http.ListenAndServe(addr, httpHandler(p)))

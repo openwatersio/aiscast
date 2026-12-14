@@ -18,7 +18,7 @@ Run an AIS receiver? [Connect it to Open Waters](https://openwaters.io/ais/contr
 
 ## Run a node
 
-aiscast nodes form one network around a hub, Open Waters, listed in [server/peers_list.go](server/peers_list.go). On start, a node mints a token at the hub for its node key, publishes what its own volunteer receivers hear, and subscribes to everything the hub serves, including other nodes' receivers. The node's key is in `node.key`, and the server logs its account at start as `node mldsa44:...`. The hub serves a new node the whole stream once its stations earn the feeder tier, thinned at the feeder rate. To get it without thinning, write to hello@openwaters.io with that account. [docs/federation.md](docs/federation.md) covers how a node uses the stream.
+aiscast nodes form one network around a hub, Open Waters, listed in [server/peers_list.go](server/peers_list.go). On start, a node mints a token at the hub for its node key, publishes what its own volunteer receivers hear, and subscribes to everything the hub serves, including other nodes' receivers. The node's key is in `node.key`, and the server logs its account at start as `node mldsa44:...`. A node listens on loopback unless told otherwise: `UDP_ADDR=:10110` takes receivers on other machines, and `ADDR` names the address its clients reach. The hub serves a new node the whole stream once its stations earn the feeder tier, thinned at the feeder rate. To get it without thinning, write to hello@openwaters.io with that account. [docs/federation.md](docs/federation.md) covers how a node uses the stream.
 
 ## Contribute code
 
