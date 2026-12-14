@@ -103,7 +103,7 @@ test.describe("Slackwater tide widget", () => {
   });
 
   // The ferry's synthetic position is beside Port Angeles, a NOAA tide station the tides API
-  // predicts, so the openwaters.io station index gives its page a station to draw.
+  // predicts, so the fixture station index (e2e/stations-worker) gives its page a station to draw.
   async function openFerry(page: Page) {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
