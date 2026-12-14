@@ -461,14 +461,14 @@ func TestReplaySeedsWhatLiveHeldBeforeTheLeadIn(t *testing.T) {
 	before := day.Add(-warmup - 5*time.Minute)
 	if err := c.conn.Exec(ctx, "INSERT INTO "+db+".positions_1m (mmsi, slot, cell, ts, lat6, lon6, sog10, cog10, heading, navstat, source)"+
 		" VALUES (?, ?, 0, ?, ?, ?, 0, 3600, 511, 15, 'kystverket')", mmsi, before.Truncate(time.Minute), before,
-		int32(36.74*600000), int32(14.21*600000)); err != nil {
+		int32(36.7401*600000), int32(14.2101*600000)); err != nil {
 		t.Fatal(err)
 	}
 	// An archive's later row off Gibraltar, which never passed through live's cache, so it seeds nothing.
 	archived := before.Add(2 * time.Minute)
 	if err := c.conn.Exec(ctx, "INSERT INTO "+db+".positions_1m (mmsi, slot, cell, ts, lat6, lon6, sog10, cog10, heading, navstat, source)"+
 		" VALUES (?, ?, 0, ?, ?, ?, 0, 3600, 511, 15, 'marinecadastre')", mmsi, archived.Truncate(time.Minute), archived,
-		int32(35.96*600000), int32(-5.80*600000)); err != nil {
+		int32(35.9601*600000), int32(-5.8001*600000)); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.conn.Exec(ctx, "INSERT INTO "+db+".history_loads (source, file, day, etag, complete, loaded) VALUES ('marinecadastre', 'f', ?, 'e', true, now64(3))", day); err != nil {

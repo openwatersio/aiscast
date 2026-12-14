@@ -938,6 +938,7 @@ func (s *store) scan(sqlText string, args ...any) ([]record, error) {
 			return nil, err
 		}
 		v.ETA, v.PosAt, v.Seen = unpackETA(eta), fromMs(posAt), fromMs(seen)
+		v.long = v.HasPos && coarsePos(v.Lat, v.Lon)
 		v.StaticAt = fromMs(staticAt)
 		r.v, r.firstSeen = v, fromMs(first)
 		out = append(out, r)
@@ -1119,7 +1120,7 @@ func (v *vessel) state() *vessel {
 		Name: v.Name, Lat: v.Lat, Lon: v.Lon, HasPos: v.HasPos, Cog: v.Cog, Sog: v.Sog, Heading: v.Heading,
 		NavStatus: v.NavStatus, ShipType: v.ShipType, Kind: v.Kind, Class: v.Class, IMO: v.IMO, CallSign: v.CallSign,
 		Destination: v.Destination, ETA: v.ETA, Draught: v.Draught, Length: v.Length, Beam: v.Beam, Dim: v.Dim, Seen: v.Seen,
-		Source: v.Source, Station: v.Station, MsgType: v.MsgType, PosAt: v.PosAt, StaticAt: v.StaticAt,
+		Source: v.Source, Station: v.Station, MsgType: v.MsgType, PosAt: v.PosAt, StaticAt: v.StaticAt, long: v.long,
 	}
 }
 
@@ -1146,7 +1147,7 @@ func (v *vessel) merge(o *vessel) (changed bool) {
 	fill(v.Length == 0, o.Length != 0, func() { v.Length, v.Dim.A, v.Dim.B = o.Length, o.Dim.A, o.Dim.B })
 	fill(v.Beam == 0, o.Beam != 0, func() { v.Beam, v.Dim.C, v.Dim.D = o.Beam, o.Dim.C, o.Dim.D })
 	fill(!v.HasPos || o.PosAt.After(v.PosAt), o.HasPos, func() {
-		v.Lat, v.Lon, v.HasPos, v.PosAt, v.Cog, v.Sog, v.Heading = o.Lat, o.Lon, true, o.PosAt, o.Cog, o.Sog, o.Heading
+		v.Lat, v.Lon, v.HasPos, v.PosAt, v.Cog, v.Sog, v.Heading, v.long = o.Lat, o.Lon, true, o.PosAt, o.Cog, o.Sog, o.Heading, o.long
 	})
 	fill(v.NavStatus == 15 || o.Seen.After(v.Seen), o.NavStatus != 15 && o.NavStatus != v.NavStatus, func() { v.NavStatus = o.NavStatus })
 	fill(o.Seen.After(v.Seen), true, func() { v.Seen, v.Source, v.Station, v.MsgType = o.Seen, o.Source, o.Station, o.MsgType })
