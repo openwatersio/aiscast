@@ -20,6 +20,7 @@ Environment:
 - `AISHUB_USERNAME` (set = poll AISHub's aggregate snapshot), `AISHUB_INTERVAL` (`20s`, the limit AISHub set for our account).
 - `ARCHIVE_DIR` (`archive`).
 - `ACCESS_DIR` (`access`) + `ACCESS_BUCKET`: the access log, one JSON line per HTTP request, staged in hourly gzip files and uploaded under `access/v1/` to `ACCESS_BUCKET` with the R2 credentials. `off` turns it off. Without a bucket the hours stay on disk, and the sweep uploads them once one is set. See [Access log](#access-log).
+- `BANS_STATE` (`bans.json`): strikes, penalties and renewals, saved on shutdown and once a minute when they changed, and restored on boot, so a deploy does not forgive them. Time spent down counts toward a penalty. The file holds client addresses and token subjects, readable only by the server's user, and keeps each one until its strikes decay, a day for each strike. A crash loses what changed since the last save; a file that does not parse is logged and skipped. A file saved with `BANS=log` or `off` restores nothing into a server running `BANS=on`, so switching on starts clean, and running `log` or `off` even briefly forgives every penalty in force. Neighbors who renewed during an address penalty are kept only while it runs. An older build ignores the file, so a lift or renewal made while rolled back is not in it on rolling forward. To clear every strike and penalty, stop the server, delete the file, and start it.
 - `DEDUPE` (`dedupe.json`): the dedupe window, saved on shutdown and restored on boot so a restart cannot re-accept a copy inside the 10 s window.
 - `R2_BUCKET` + `R2_ACCOUNT_ID` + `R2_ACCESS_KEY_ID` + `R2_SECRET_ACCESS_KEY`: unset = archive stays local. Otherwise the server PUTs each hour to R2 over the S3 API on rotation. Shutdown closes the open hours without uploading them, so a restart takes seconds, and the next process's sweep uploads them at boot. `aiscast sweep` runs that sweep once and exits, for a box whose server will not start again. Use `S3_ENDPOINT`/`S3_REGION` for non-R2 targets.
 - `ISSUER_PUBKEYS` (`kid:base64url-pubkey,...`): the issuers whose tokens aiscast accepts.
@@ -113,7 +114,7 @@ A client may sign with the hedged (randomized) variant; the server verifies eith
 
 ## Lifting a penalty
 
-`GET /v1/admin/bans` with an admin token lists the addresses, IPv6 /48s, and tokens with strikes, and `DELETE /v1/admin/bans?kind=<address|network|token>&subject=<subject>` lifts one at once. Lifting an address leaves a penalty on its /48 in place. A restart clears them all.
+`GET /v1/admin/bans` with an admin token lists the addresses, IPv6 /48s, and tokens with strikes, and `DELETE /v1/admin/bans?kind=<address|network|token>&subject=<subject>` lifts one at once. Lifting an address leaves a penalty on its /48 in place. A lift is saved with the rest of the ban state, so a restart keeps it.
 
 ## Staff station naming
 

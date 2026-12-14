@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -790,5 +793,162 @@ func TestNoStrikesWhileHeldBySlash48(t *testing.T) {
 	}
 	if b.m["a:"+clean.addr] != nil || b.m["w:2001:db8:1::/48"].strikes != 1 {
 		t.Errorf("refusals under the /48's penalty struck: %v", b.list())
+	}
+}
+
+// Strikes, penalties and renewals survive a save and load; subjects that ran their course while the server
+// was down are dropped, and the /48 widening map is rebuilt.
+func TestBanStateSurvivesRestart(t *testing.T) {
+	b, clk := clockedTable(bansOn)
+	path := filepath.Join(t.TempDir(), "bans.json")
+	b.strike(banWho{class: banAddress, addr: "198.51.100.80"}, "test")
+	clk.advance(2 * time.Minute)
+	b.strike(banWho{class: banAddress, addr: "198.51.100.80"}, "test") // strike 2: 5 minutes
+	b.strike(banWho{class: banToken, sub: "ed25519:gone"}, "test")     // strike 1: 1 minute, decays in a day
+	b.renewed("198.51.100.80", "ed25519:neighbor", 1)
+	for i := range widenAt - 1 {
+		b.strike(banWho{class: banAddress, addr: addrKey(fmt.Sprintf("2001:db8:5:%x::1", i))}, "test")
+	}
+	if err := b.save(path, false); err != nil {
+		t.Fatal(err)
+	}
+
+	r, rclk := clockedTable(bansOn)
+	rclk.t = clk.t.Add(30 * time.Second) // the server was down 30 seconds
+	if n, err := r.load(path); err != nil || n != 2+widenAt-1 {
+		t.Fatalf("load: %d %v", n, err)
+	}
+	if wait, key := r.hold(banWho{class: banAddress, addr: "198.51.100.80"}); key != "a:198.51.100.80" || wait != 4*time.Minute+30*time.Second {
+		t.Errorf("restored address penalty: %v %q, want 4m30s left", wait, key)
+	}
+	if e := r.m["a:198.51.100.80"]; e.strikes != 2 || !e.renewed["ed25519:neighbor"] {
+		t.Errorf("restored entry: %+v", e)
+	}
+	if wait, _ := r.hold(banWho{class: banToken, sub: "ed25519:gone"}); wait != 30*time.Second {
+		t.Errorf("token penalty: %v, want 30s left", wait)
+	}
+	r.strike(banWho{class: banAddress, addr: addrKey("2001:db8:5:ff::1")}, "test") // the widenAt-th /64 in the /48
+	if wait, key := r.hold(banWho{class: banAddress, addr: addrKey("2001:db8:5:1234::1")}); wait == 0 || !strings.HasPrefix(key, "w:") {
+		t.Errorf("the /48 did not widen across a restart: %v %q", wait, key)
+	}
+
+	rclk.advance(time.Minute)
+	if wait, _ := r.hold(banWho{class: banToken, sub: "ed25519:gone"}); wait != 0 {
+		t.Errorf("a penalty that ended still holds: %v", wait)
+	}
+	rclk.advance(3 * strikeDecay) // every strike decays
+	if err := r.save(path, true); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := clockedTable(bansOn)
+	f.nowFunc = rclk.now
+	if n, err := f.load(path); err != nil || n != 0 {
+		t.Errorf("decayed subjects were saved: %d %v", n, err)
+	}
+}
+
+// save writes only when something changed, and a lift is a change, so a lifted penalty stays lifted.
+func TestBanStateSavesChangesAndLifts(t *testing.T) {
+	b, _ := clockedTable(bansOn)
+	path := filepath.Join(t.TempDir(), "bans.json")
+	if err := b.save(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("an unchanged table was written: %v", err)
+	}
+	b.strike(banWho{class: banAddress, addr: "198.51.100.81"}, "test")
+	if err := b.save(path, false); err != nil {
+		t.Fatal(err)
+	}
+	b.lift("a:198.51.100.81")
+	if err := b.save(path, false); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := clockedTable(bansOn)
+	if n, err := r.load(path); err != nil || n != 0 {
+		t.Errorf("a lifted penalty came back: %d %v", n, err)
+	}
+}
+
+// A file that does not parse, or holds keys and entries the table does not make, restores nothing harmful.
+func TestBanStateBadFile(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	os.WriteFile(bad, []byte("{not json"), 0o644)
+	b, _ := clockedTable(bansOn)
+	if _, err := b.load(bad); err == nil {
+		t.Error("a corrupt file loaded")
+	}
+	odd := filepath.Join(dir, "odd.json")
+	until := time.Now().Add(time.Hour).Format(time.RFC3339)
+	os.WriteFile(odd, []byte(`{"subjects":{"x:1":{"strikes":1,"until":"`+until+`"},"a:":{"strikes":1,"until":"`+until+`"},"a:198.51.100.82":{"strikes":0,"until":"`+until+`"}}}`), 0o644)
+	if n, err := b.load(odd); err != nil || n != 0 || b.n.Load() != 0 {
+		t.Errorf("odd entries restored: %d %v", n, err)
+	}
+}
+
+// A table saved in log mode restores nothing into one that holds, so switching on starts clean; it does
+// restore into another log-mode run.
+func TestBanStateLogModeDoesNotCarryIntoOn(t *testing.T) {
+	b, clk := clockedTable(bansLog)
+	path := filepath.Join(t.TempDir(), "bans.json")
+	b.strike(banWho{class: banAddress, addr: "198.51.100.83"}, "test")
+	if err := b.save(path, true); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("state file mode: %v %v", fi.Mode(), err)
+	}
+	on, _ := clockedTable(bansOn)
+	on.nowFunc = clk.now
+	if n, err := on.load(path); err != nil || n != 0 {
+		t.Errorf("log-mode state restored under on: %d %v", n, err)
+	}
+	log, _ := clockedTable(bansLog)
+	log.nowFunc = clk.now
+	if n, err := log.load(path); err != nil || n != 1 {
+		t.Errorf("log-mode state under log: %d %v", n, err)
+	}
+}
+
+// An entry stamped later than now, saved by a clock that ran ahead, is dropped rather than held past the
+// ladder with strikes that grow as they decay.
+func TestBanStateClockAhead(t *testing.T) {
+	b, clk := clockedTable(bansOn)
+	path := filepath.Join(t.TempDir(), "bans.json")
+	b.strike(banWho{class: banAddress, addr: "198.51.100.84"}, "test")
+	if err := b.save(path, true); err != nil {
+		t.Fatal(err)
+	}
+	r, rclk := clockedTable(bansOn)
+	rclk.t = clk.t.Add(-49 * time.Hour)
+	if n, err := r.load(path); err != nil || n != 0 {
+		t.Errorf("a future entry restored: %d %v", n, err)
+	}
+}
+
+// Saves run one at a time, and the last to finish holds the latest table.
+func TestBanStateConcurrentSaves(t *testing.T) {
+	b, _ := clockedTable(bansOn)
+	path := filepath.Join(t.TempDir(), "bans.json")
+	b.strike(banWho{class: banAddress, addr: "198.51.100.85"}, "test")
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if i == 10 {
+				b.lift("a:198.51.100.85")
+			}
+			if err := b.save(path, true); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	r, _ := clockedTable(bansOn)
+	if n, err := r.load(path); err != nil || n != 0 {
+		t.Errorf("after concurrent saves and a lift: %d %v", n, err)
 	}
 }

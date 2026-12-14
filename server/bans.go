@@ -44,7 +44,9 @@ import (
 // When widenAt /64s inside one IPv6 /48 are under penalty at once, the /48 earns a strike of its own and its
 // penalty holds every address inside it, as an address penalty would.
 //
-// State is in memory and bounded by banMaxSubjects. A restart forgets every strike and penalty.
+// State is in memory and bounded by banMaxSubjects. It is saved to a file on shutdown and once a minute when
+// it changed, and restored at start (see bans_state.go), so a restart forgets only the current minute's
+// refusal counts, and a crash also the strikes, lifts and renewals since the last save.
 
 // banLadder is the penalty for the first, second, ... strike; strikes past the last stay at the last.
 var banLadder = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 6 * time.Hour, 24 * time.Hour}
@@ -58,8 +60,8 @@ const (
 
 // strikeAfter is how many refusals from one limit inside a minute mark a caller as sending well past it:
 // as many as the limit allows, and at least strikeFloor. A client that stops at its first 429 sends at
-// most the requests it already had in flight, which a browser caps at a few dozen, so it never gets there;
-// one that reaches it has sent twice its limit in a minute and ignored every refusal on the way.
+// most the requests it already had in flight, so it gets there only if it had twice its limit in flight at
+// once; one that reaches it otherwise has sent twice its limit in a minute and ignored refusals on the way.
 func strikeAfter(limit int) int { return max(limit, strikeFloor) }
 
 // banMode is BANS: "on" holds, "log" (the default) records strikes and counts what it would hold while
@@ -178,6 +180,9 @@ type banTable struct {
 	held     map[[2]string]int64 // subject kind, mode
 	nowFunc  func() time.Time    // tests move the clock
 	logEvery time.Time
+	changes  int64      // counts strikes, lifts and renewals, so save writes only what changed
+	saved    int64      // changes at the last save
+	saving   sync.Mutex // one save at a time
 }
 
 func (b *banTable) now() time.Time {
@@ -321,7 +326,10 @@ func (b *banTable) renewed(ip, sub string, first int64) {
 			if e.renewed == nil {
 				e.renewed = map[string]bool{}
 			}
-			e.renewed[sub] = true
+			if !e.renewed[sub] {
+				e.renewed[sub] = true
+				b.changes++
+			}
 		}
 	}
 }
@@ -374,8 +382,9 @@ func (b *banTable) refused(who banWho, l *limiter, max int, byAddr bool) {
 }
 
 // strike gives each of the caller's subjects a strike for reason. It is the entry point for a budget that
-// spots a scraper by what it asks for rather than how often, such as distinct tiles or distinct boxes:
-// p.bans.strike(whoOf(r, cl, err), "distinct_tiles").
+// spots a scraper by what it asks for rather than how often, such as distinct tiles or distinct boxes. It
+// applies none of refused's rules, so such a caller must apply them itself: strike a token-class caller only
+// for a budget that counts by its token, and strike no one a penalty already holds (check hold first).
 func (b *banTable) strike(who banWho, reason string) {
 	if who.class == banExempt || b.mode == bansOff {
 		return
@@ -407,6 +416,7 @@ func (b *banTable) strikeLocked(key, reason string, now time.Time) {
 	}
 	e.strikes = e.decayed(now) + 1
 	e.last = now
+	b.changes++
 	if !e.penalized(now) {
 		e.since, e.renewed = now, nil
 	}
@@ -514,6 +524,9 @@ func (b *banTable) lift(key string) bool {
 	b.init()
 	_, ok := b.m[key]
 	delete(b.m, key)
+	if ok {
+		b.changes++
+	}
 	for rk := range b.windows {
 		if strings.HasPrefix(rk, key+"|") {
 			delete(b.windows, rk)
