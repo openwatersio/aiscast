@@ -122,7 +122,28 @@ type archive struct {
 	putLocks sync.Map // key -> *sync.Mutex
 }
 
-// newArchive with an empty dir is a no-op archive (tests).
+// archiveDir is where the raw archive is written, or "" when ARCHIVE_DIR=off turns it off. The server reads the
+// archive back only to upload it and for `aiscast replay`, which rebuilds ClickHouse from archived days, so a
+// server with no bucket and no ClickHouse has no use for it. With no bucket its hours are never deleted, which
+// fills the disk of a server left on.
+func archiveDir() string {
+	if d := env("ARCHIVE_DIR", "archive"); d != "off" {
+		return d
+	}
+	return ""
+}
+
+// archiveOffConflict refuses ARCHIVE_DIR=off beside ClickHouse. Replay replaces a stored day with what the
+// archive holds for it once the archive has nine in ten of that day's copies, so a day the archive was off for
+// part of would lose the rest from ClickHouse, with no raw copy to rebuild it from.
+func archiveOffConflict() error {
+	if archiveDir() == "" && os.Getenv("CLICKHOUSE_URL") != "" {
+		return errors.New("ARCHIVE_DIR=off with CLICKHOUSE_URL set: replay rebuilds ClickHouse from the raw archive, so a server that writes ClickHouse must keep one")
+	}
+	return nil
+}
+
+// newArchive with an empty dir is a no-op archive: ARCHIVE_DIR=off, and tests.
 func newArchive(dir string, s3 objectStore) *archive {
 	a := &archive{dir: dir, ch: make(chan Reception, 8192), done: make(chan chan struct{})}
 	if s3 != nil && !reflect.ValueOf(s3).IsNil() { // a typed-nil *s3Client must stay a nil store
@@ -524,7 +545,7 @@ func (a *archive) sweep() {
 // writing.
 func runSweep() {
 	for _, a := range []*archive{
-		newArchive(env("ARCHIVE_DIR", "archive"), s3FromEnv()),
+		newArchive(archiveDir(), s3FromEnv()),
 		newAccessArchive(accessDir(), accessStoreFromEnv()),
 	} {
 		a.sweep()

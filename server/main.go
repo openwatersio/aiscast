@@ -51,7 +51,13 @@ func main() {
 			return
 		}
 	}
-	arch := newArchive(env("ARCHIVE_DIR", "archive"), s3FromEnv())
+	if err := archiveOffConflict(); err != nil {
+		log.Fatal(err)
+	}
+	arch := newArchive(archiveDir(), s3FromEnv())
+	if arch.dir == "" {
+		log.Printf("ARCHIVE_DIR=off: keeping no raw archive, so nothing received can be replayed")
+	}
 	go arch.sweepLoop() // reclaim what the bucket already has; slow, so it must not hold up ingest
 	p := newPipeline(arch)
 	go p.auth.pollEntitlements()
@@ -183,11 +189,7 @@ func main() {
 		p.feeder = f
 	}
 	if u := os.Getenv("AISHUB_USERNAME"); u != "" {
-		iv, err := time.ParseDuration(env("AISHUB_INTERVAL", "20s"))
-		if err != nil || iv < 20*time.Second {
-			iv = 20 * time.Second
-		}
-		go runAishub(p, u, iv) // best effort, outside the health gate like aisstream
+		go runAishub(p, u, aishubInterval(os.Getenv("AISHUB_INTERVAL"))) // best effort, outside the health gate like aisstream
 	}
 	p.nodeSubs = parseNodeSubs(os.Getenv("NODE_SUBS"))
 	if len(peers) == 0 {
