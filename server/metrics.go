@@ -25,8 +25,9 @@ import (
 // deploy/grafana/ query these names, so a rename here breaks them.
 
 var (
-	streamProtocols = []string{"v0", "v1", "sse", "nmea", "mqtt"}
-	streamTiers     = []string{"anonymous", "anonymous_feeder", "personal", "feeder", "peer", "partner", "admin"}
+	streamProtocols    = []string{"v0", "v1", "sse", "nmea", "mqtt"}
+	streamTiers        = []string{"anonymous", "anonymous_feeder", "personal", "feeder", "peer", "partner", "admin"}
+	websocketProtocols = []string{"v0", "v1", "nmea"}
 )
 
 // tierOf is a connection's tier label: its role, or feeder for a connection currently earning that tier, kept
@@ -48,6 +49,7 @@ func tierOf(c *Claims) string {
 type streamGauge struct {
 	mu   sync.Mutex
 	n    map[[2]string]int
+	ws   map[[2]string]int   // protocol, compression negotiation
 	slow map[[2]string]int64 // streams closed with their fan-out queue overflowed, ever
 }
 
@@ -63,6 +65,27 @@ func (g *streamGauge) open(protocol string, c *Claims) func() {
 	return func() {
 		g.mu.Lock()
 		g.n[k]--
+		g.mu.Unlock()
+	}
+}
+
+// openWebSocket counts whether a subscribing WebSocket negotiated permessage-deflate. MQTT sockets only
+// publish, and SSE compression happens in Caddy, so neither belongs in this measurement.
+func (g *streamGauge) openWebSocket(protocol string, compressed bool) func() {
+	state := "disabled"
+	if compressed {
+		state = "enabled"
+	}
+	k := [2]string{protocol, state}
+	g.mu.Lock()
+	if g.ws == nil {
+		g.ws = map[[2]string]int{}
+	}
+	g.ws[k]++
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		g.ws[k]--
 		g.mu.Unlock()
 	}
 }
@@ -103,6 +126,22 @@ func (g *streamGauge) snapshot() map[[2]string]int {
 	}
 	g.mu.Lock()
 	for k, v := range g.n {
+		out[k] = v
+	}
+	g.mu.Unlock()
+	return out
+}
+
+// websocketSnapshot copies compression adoption with both states present for every outbound protocol.
+func (g *streamGauge) websocketSnapshot() map[[2]string]int {
+	out := map[[2]string]int{}
+	for _, p := range websocketProtocols {
+		for _, c := range []string{"disabled", "enabled"} {
+			out[[2]string{p, c}] = 0
+		}
+	}
+	g.mu.Lock()
+	for k, v := range g.ws {
 		out[k] = v
 	}
 	g.mu.Unlock()
@@ -450,6 +489,13 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(keys, func(a, b [2]string) int { return strings.Compare(a[0]+"\x00"+a[1], b[0]+"\x00"+b[1]) })
 	for _, k := range keys {
 		fmt.Fprintf(w, "aiscast_streams{protocol=%q,tier=%q} %d\n", k[0], k[1], streams[k])
+	}
+	metricHead(w, "aiscast_websocket_streams", "gauge", "open external subscribing WebSocket streams by protocol and whether permessage-deflate was negotiated; excludes the loopback health probe")
+	websockets := p.streams.websocketSnapshot()
+	for _, protocol := range websocketProtocols {
+		for _, compression := range []string{"disabled", "enabled"} {
+			fmt.Fprintf(w, "aiscast_websocket_streams{protocol=%q,compression=%q} %d\n", protocol, compression, websockets[[2]string{protocol, compression}])
+		}
 	}
 	metricHead(w, "aiscast_slow_disconnects_total", "counter", "streams closed because the client fell behind the fan-out; aiscast_client_drops_total counts the events this cost")
 	slow := p.streams.slowSnapshot()
