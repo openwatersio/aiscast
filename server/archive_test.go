@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -233,5 +236,32 @@ func TestArchiveOff(t *testing.T) {
 	t.Setenv("CLICKHOUSE_URL", "clickhouse://127.0.0.1:9000")
 	if err := archiveOffConflict(); err != nil {
 		t.Errorf("an archive beside ClickHouse: %v", err)
+	}
+}
+
+// main itself refuses ARCHIVE_DIR=off beside ClickHouse, before it opens a socket or a file. The test runs main
+// in a copy of this test binary, since the refusal exits the process.
+func TestMainRefusesArchiveOffBesideClickHouse(t *testing.T) {
+	if os.Getenv("AISCAST_TEST_RUN_MAIN") == "1" {
+		os.Args = os.Args[:1]
+		main()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainRefusesArchiveOffBesideClickHouse$")
+	cmd.Dir = t.TempDir()
+	// Every upstream and store off and loopback ports, so a main that got past the check would touch nothing
+	// outside the temporary directory before the timeout stops it.
+	cmd.Env = []string{
+		"AISCAST_TEST_RUN_MAIN=1", "ARCHIVE_DIR=off", "CLICKHOUSE_URL=clickhouse://127.0.0.1:1",
+		"ADDR=127.0.0.1:0", "UDP_ADDR=127.0.0.1:0", "KYSTVERKET=0", "DIGITRAFFIC=0", "ACCESS_DIR=off", "STORE=off",
+	}
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("main kept running with ARCHIVE_DIR=off beside CLICKHOUSE_URL:\n%s", out)
+	}
+	if err == nil || !strings.Contains(string(out), "ARCHIVE_DIR=off with CLICKHOUSE_URL set") {
+		t.Fatalf("main exited %v, want the refusal:\n%s", err, out)
 	}
 }
