@@ -72,6 +72,24 @@ func (l *limiter) allowMax(key string, max int) bool {
 	return ok
 }
 
+// spent is whether key has used all of max in its current window, without counting a request.
+func (l *limiter) spent(key string, max int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.seen[key]
+	return w != nil && time.Since(w.start) <= time.Minute && w.n >= max
+}
+
+// refund takes back one request counted for key in its current window, for a request that a second limit then
+// refused.
+func (l *limiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w := l.seen[key]; w != nil && time.Since(w.start) <= time.Minute && w.n > 0 {
+		w.n--
+	}
+}
+
 // check is allowMax that also says how long until the key's window ends, for Retry-After.
 func (l *limiter) check(key string, max int) (bool, time.Duration) {
 	now := time.Now()
@@ -99,6 +117,7 @@ var (
 	httpLimit         = newLimiter("http", httpPerMinute)                                           // per address, every HTTP GET endpoint but tiles
 	anonAreaLimit     = newLimiter("area", anonAreaPerMinute)                                       // per address, /v1/vessels area and list queries without a token
 	personalAreaLimit = newLimiter("area", personalAreaPerMinute)                                   // per address, the same with a personal token: tokens are free, so the address is what is scarce
+	tokenAreaLimit    = newLimiter("area", personalAreaPerMinute)                                   // per token, on top of personalAreaLimit: a token used from many addresses gets one budget, not one at each
 	anonTrackLimit    = newLimiter("track", anonTracksPerMinute)                                    // per address, /v1/vessels/{mmsi}/track without a token
 	tileLimit         = newLimiter("tiles", tilesPerMinute)                                         // per address, /v1/vessels/tiles
 	udpLimit          = newLimiter("udp", udpLinesPerMinute)                                        // per source address
@@ -191,6 +210,18 @@ func areaLimitFor(c *Claims) *limiter {
 	return personalAreaLimit
 }
 
+// tokenAreaLimitFor is the second budget an area or list query counts against when l is the personal one: the
+// token's own, counted wherever the token is used from. Nil for any other budget, and nil while addr has spent
+// l: the address budget then refuses the request, so a token flooding from one address earns the refusal for
+// the address as well as itself, and a request the address refuses does not use up the token. The two windows
+// start on their own, so a client that paces itself to keep them out of step is refused by the token alone.
+func tokenAreaLimitFor(l *limiter, addr string) *limiter {
+	if l == personalAreaLimit && !l.spent(addr, l.max) {
+		return tokenAreaLimit
+	}
+	return nil
+}
+
 // trackLimitFor is the budget of their own that anonymous track requests get, nil for any token.
 func trackLimitFor(c *Claims) *limiter {
 	if c == nil || (c.Role == "anonymous" && !c.Feeder) {
@@ -244,7 +275,8 @@ func (p *Pipeline) api(allow string, h http.HandlerFunc) http.HandlerFunc {
 }
 
 // apiBudget wraps a public JSON handler with open CORS, the penalty check, and a request limit: the one pick
-// chooses, per address, or the token's own rpm per token sub when it carries one. A token that does not
+// chooses, per address, with the token's own area budget on top when that one is the personal area budget, or
+// the token's own rpm per token sub when it carries one. A token that does not
 // verify is charged to its address as anonymous and then refused, so no endpoint answers it as anonymous. The
 // preflight is answered before the limit, so a client at the limit sees the 429 on its real request rather
 // than an opaque CORS failure, and the 429 carries the origin header for the same reason.
@@ -275,7 +307,17 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 				}
 				return "anonymous"
 			}
-			if l := pick(r, tier); p.limitedBy(w, l, limitKey(r), l.max, name, who) {
+			l := pick(r, tier)
+			// The token's own budget first: what it refuses does not use up the address's budget, which other
+			// tokens behind the same address share.
+			tl := tokenAreaLimitFor(l, limitKey(r))
+			if tl != nil && p.limitedScope(w, tl, cl.Sub, tl.max, name, who, false) {
+				return
+			}
+			if p.limitedBy(w, l, limitKey(r), l.max, name, who) {
+				if tl != nil { // requests arriving together spent the address after this one charged the token
+					tl.refund(cl.Sub)
+				}
 				return
 			}
 		}
@@ -324,13 +366,19 @@ func (p *Pipeline) limitedAs(w http.ResponseWriter, l *limiter, key string, max 
 
 // limitedBy is limitedAs for a caller whose tier costs something to resolve: tierOf runs only on a refusal.
 func (p *Pipeline) limitedBy(w http.ResponseWriter, l *limiter, key string, max int, tierOf func() string, who banWho) bool {
+	return p.limitedScope(w, l, key, max, tierOf, who, key == who.addr)
+}
+
+// limitedScope is limitedBy for a limit whose key does not say whether it counts by address: byAddr says so,
+// for the strike a refusal may earn. A token's subject is free text and can read like an address.
+func (p *Pipeline) limitedScope(w http.ResponseWriter, l *limiter, key string, max int, tierOf func() string, who banWho, byAddr bool) bool {
 	ok, wait := l.check(key, max)
 	if ok {
 		return false
 	}
 	tier := tierOf()
 	p.refuse(l.name, tier)
-	p.bans.refused(who, l, max, key == who.addr)
+	p.bans.refused(who, l, max, byAddr)
 	w.Header().Set("Retry-After", strconv.Itoa(retrySecs(wait)))
 	http.Error(w, refusalText(l, max, tier, wait), http.StatusTooManyRequests)
 	return true
@@ -353,6 +401,9 @@ func limitText(l *limiter, max int, tier string) string {
 	}
 	if tier == "anonymous" {
 		return fmt.Sprintf("%d %s a minute without a token", max, what)
+	}
+	if l == tokenAreaLimit {
+		return fmt.Sprintf("%d %s a minute for one token, counted across every address it is used from", max, what)
 	}
 	return fmt.Sprintf("%d %s a minute", max, what)
 }
