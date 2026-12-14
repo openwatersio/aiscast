@@ -146,6 +146,12 @@ func main() {
 	if n, err := p.loadDedupe(dedupe); err == nil {
 		log.Printf("restored %d dedupe entries from %s", n, dedupe)
 	}
+	bansState := env("BANS_STATE", "bans.json")
+	if n, err := p.bans.load(bansState); err == nil {
+		log.Printf("restored %d penalized or struck subjects from %s", n, bansState)
+	} else if !os.IsNotExist(err) {
+		log.Printf("bans: %v (strikes and penalties start empty)", err)
+	}
 	usage := env("USAGE", "vessels-usage.json")
 	if err := p.loadUsage(usage); err == nil {
 		log.Printf("restored usage counters from %s", usage)
@@ -241,6 +247,13 @@ func main() {
 	go p.logStats()
 	go p.runStationNames()
 	go func() {
+		for range time.Tick(time.Minute) {
+			if err := p.bans.save(bansState, false); err != nil {
+				log.Printf("bans: %v", err)
+			}
+		}
+	}()
+	go func() {
 		for range time.Tick(usageEvery) {
 			if err := p.saveUsage(usage); err != nil {
 				log.Printf("usage: %v", err)
@@ -255,6 +268,9 @@ func main() {
 		p.closeArchives() // state saves follow, so they see everything the archives saw
 		if err := p.saveUsage(usage); err != nil {
 			log.Printf("usage: %v", err)
+		}
+		if err := p.bans.save(bansState, true); err != nil {
+			log.Printf("bans: %v (the next process forgets strikes and penalties since the last save)", err)
 		}
 		if err := p.saveDedupe(dedupe); err != nil {
 			log.Printf("dedupe: %v (the next process may re-accept copies inside the window)", err)
@@ -310,6 +326,7 @@ func routes(p *Pipeline) map[string]http.HandlerFunc {
 		"/openapi.json":                  p.api(corsHeaders, serveOpenAPI),
 
 		"/v1/admin/stations/{station_id}/name": p.serveStationRename,
+		"/v1/admin/bans":                       p.serveBans,
 	}
 }
 

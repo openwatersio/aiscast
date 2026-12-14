@@ -349,6 +349,54 @@
         }
       }
     },
+    "/v1/admin/bans": {
+      "get": {
+        "operationId": "listBans",
+        "tags": ["Status"],
+        "summary": "List callers with strikes",
+        "description": "Requires an admin token. Every address, IPv6 /48 network, and token that has strikes left or is under penalty, penalized ones first. `mode` is `on` when penalties hold requests and `log` when they are only counted.",
+        "security": [{ "token": [] }],
+        "responses": {
+          "200": {
+            "description": "The ban table.",
+            "content": { "application/json": { "schema": {
+              "type": "object", "required": ["mode", "subjects"],
+              "properties": {
+                "mode": { "type": "string", "enum": ["on", "log", "off"] },
+                "subjects": { "type": "array", "items": {
+                  "type": "object", "required": ["subject", "kind", "strikes", "until", "held"],
+                  "properties": {
+                    "subject": { "type": "string", "description": "An IPv4 address, an IPv6 /64 or /48, or a token sub." },
+                    "kind": { "type": "string", "enum": ["address", "network", "token"] },
+                    "strikes": { "type": "integer", "description": "Strikes left after one is forgiven for each day without a new one." },
+                    "until": { "type": "string", "format": "date-time", "description": "When the latest penalty ends or ended." },
+                    "held": { "type": "boolean", "description": "Under penalty now." }
+                  }
+                } }
+              }
+            } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      },
+      "delete": {
+        "operationId": "liftBan",
+        "tags": ["Status"],
+        "summary": "Lift a penalty",
+        "description": "Requires an admin token. Removes a subject's strikes and ends its penalty at once. Lifting an address leaves a penalty on its /48 in place.",
+        "security": [{ "token": [] }],
+        "parameters": [
+          { "name": "kind", "in": "query", "required": true, "schema": { "type": "string", "enum": ["address", "network", "token"] }, "description": "As `GET /v1/admin/bans` lists it." },
+          { "name": "subject", "in": "query", "required": true, "schema": { "type": "string" }, "description": "As `GET /v1/admin/bans` lists it. A single IPv6 address names its /64." }
+        ],
+        "responses": {
+          "204": { "description": "Lifted." },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "description": "That subject has no strikes." }
+        }
+      }
+    },
     "/v1/stations": {
       "get": {
         "operationId": "listStations",
@@ -841,8 +889,8 @@
         "content": { "text/plain": { "schema": { "type": "string" } } }
       },
       "RateLimited": {
-        "description": "Over the per-address or per-station request limit. The body names the limit and says what to do instead.",
-        "headers": { "Retry-After": { "description": "Seconds until the limit's window ends.", "schema": { "type": "integer" } } },
+        "description": "Over the per-address or per-station request limit, or held by a penalty. The body names the limit or the penalty and says what to do instead. Everywhere but `/v1/receive`, a caller that keeps sending after its 429s earns strikes, and each strike holds every request from it for longer: 1 minute, 5 minutes, 30 minutes, 6 hours, then 24 hours. A held request's body starts with `held:`. A client that waits for `Retry-After`, and never has more than its limit in flight at once, gets one penalty at most.",
+        "headers": { "Retry-After": { "description": "Seconds until the limit's window or the penalty ends.", "schema": { "type": "integer" } } },
         "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited: 20 area and list queries on /v1/vessels a minute without a token. Retry in 41 s. For continuous updates subscribe to /v1/stream instead of polling. Limits and plans: https://github.com/openwatersio/aiscast/blob/main/docs/limits.md" } }
       }
     },

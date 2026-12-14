@@ -228,6 +228,7 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	for _, k := range rkeys {
 		fmt.Fprintf(w, "aiscast_limit_refusals_total{limit=%q,tier=%q} %d\n", k[0], k[1], refusals[k])
 	}
+	p.writeBanMetrics(w)
 	writeDistinctMetrics(w)
 	metricHead(w, "aiscast_keys_minted_total", "counter", "personal tokens minted")
 	fmt.Fprintf(w, "aiscast_keys_minted_total %d\n", p.stats.keysMinted.Load())
@@ -651,4 +652,33 @@ func writeRuntimeMetrics(w io.Writer) {
 			fmt.Fprintf(w, "%s %g\n", m.name, v.Float64())
 		}
 	}
+}
+
+// writeBanMetrics writes the strike and penalty series (bans.go).
+func (p *Pipeline) writeBanMetrics(w io.Writer) {
+	sorted := func(m map[[2]string]int64) [][2]string {
+		keys := slices.Collect(maps.Keys(m))
+		slices.SortFunc(keys, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
+		return keys
+	}
+	strikes, held := p.bans.counters()
+	metricHead(w, "aiscast_ban_strikes_total", "counter", "strikes given, by subject (address, network for an IPv6 /48, token) and reason (the limit sent past, or a budget)")
+	for _, k := range sorted(strikes) {
+		fmt.Fprintf(w, "aiscast_ban_strikes_total{subject=%q,reason=%q} %d\n", k[0], k[1], strikes[k])
+	}
+	metricHead(w, "aiscast_ban_held_total", "counter", "requests a penalty held, by the subject holding them and the mode: log counts what on would have held")
+	for _, k := range sorted(held) {
+		fmt.Fprintf(w, "aiscast_ban_held_total{subject=%q,mode=%q} %d\n", k[0], k[1], held[k])
+	}
+	metricHead(w, "aiscast_ban_penalized", "gauge", "subjects under penalty now, by subject")
+	pen := p.bans.penalized()
+	for _, k := range []string{"address", "network", "token"} {
+		fmt.Fprintf(w, "aiscast_ban_penalized{subject=%q} %d\n", k, pen[k])
+	}
+	metricHead(w, "aiscast_ban_enforced", "gauge", "1 when penalties hold requests (BANS=on), 0 when they are only counted")
+	enforced := 0
+	if p.bans.mode == bansOn {
+		enforced = 1
+	}
+	fmt.Fprintf(w, "aiscast_ban_enforced %d\n", enforced)
 }

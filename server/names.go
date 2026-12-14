@@ -450,6 +450,24 @@ func reservedName(lower string) bool {
 	return false
 }
 
+// firstSigned is when, by the server's clock, a signed mint was first accepted for the station id: unix
+// seconds, 0 if never. A record from before SignedAt was kept has only SignedTS, and answers 1, as old as
+// can be. SignedTS itself is the client's own ts and is never used for this.
+func (n *stationNames) firstSigned(id string) int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	m := n.m[id]
+	switch {
+	case m == nil:
+		return 0
+	case m.SignedAt > 0:
+		return m.SignedAt
+	case m.SignedTS > 0:
+		return 1
+	}
+	return 0
+}
+
 // signedBefore reports whether a signed mint has been accepted for the station id: its key has held a token.
 func (n *stationNames) signedBefore(id string) bool {
 	n.mu.Lock()

@@ -172,6 +172,7 @@ type Pipeline struct {
 	renameAuth   stationRenameAuth
 	mintKeys     mintBudget     // distinct keys given a token, per address
 	refusals     refusalCounter // requests refused by a limit, by limit and tier
+	bans         banTable       // strikes and penalties (bans.go)
 	stats        struct {
 		keysMinted, keysRefusedUnsigned                                                                                                                atomic.Int64 // personal-token mints, and requests refused for not being signed
 		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, blocked, pingTimeouts, invalidMMSI atomic.Int64
@@ -199,6 +200,7 @@ func newPipeline(arch *archive) *Pipeline {
 
 		renameAuth: newStationRenameAuth(),
 	}
+	p.bans.mode = banModeFromEnv()
 	p.mcp = newMCPService(p)
 	return p
 }

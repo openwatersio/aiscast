@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,6 +47,7 @@ func serveRobots(w http.ResponseWriter, r *http.Request) {
 
 type limiter struct {
 	mu   sync.Mutex
+	id   int64  // tells apart limits that share a name, for counting refusals toward a strike
 	name string // the limit label on aiscast_limit_refusals_total
 	max  int
 	seen map[string]*window
@@ -55,8 +58,10 @@ type window struct {
 	n     int
 }
 
+var limiterIDs atomic.Int64
+
 func newLimiter(name string, perMinute int) *limiter {
-	return &limiter{name: name, max: perMinute, seen: map[string]*window{}}
+	return &limiter{id: limiterIDs.Add(1), name: name, max: perMinute, seen: map[string]*window{}}
 }
 
 func (l *limiter) allow(key string) bool { return l.allowMax(key, l.max) }
@@ -146,14 +151,19 @@ func addrKey(ip string) string {
 // limitKey is the request's addrKey.
 func limitKey(r *http.Request) string { return addrKey(clientIP(r)) }
 
-// connectLimited applies the connect limit to a stream request: per token sub when it presents one, so a
-// neighbour behind the same egress cannot lock a token out of reconnecting, and the tighter anonymous one per
-// address otherwise.
+// connectLimited holds a stream request whose caller is under penalty, then applies the connect limit: per
+// token sub when it presents one, so a neighbour behind the same egress cannot lock a token out of
+// reconnecting, and the tighter anonymous one per address otherwise. A nil c is no token, or one that did not
+// verify.
 func (p *Pipeline) connectLimited(w http.ResponseWriter, c *Claims, r *http.Request) bool {
-	if c != nil {
-		return p.limitedAs(w, wsConnectLimit, c.Sub, wsConnectLimit.max, tierOf(c))
+	who := whoOf(r, c, nil)
+	if p.held(w, who) {
+		return true
 	}
-	return p.limitedAs(w, anonConnectLimit, limitKey(r), anonConnectLimit.max, "anonymous")
+	if c != nil {
+		return p.limitedAs(w, wsConnectLimit, c.Sub, wsConnectLimit.max, tierOf(c), who)
+	}
+	return p.limitedAs(w, anonConnectLimit, limitKey(r), anonConnectLimit.max, "anonymous", who)
 }
 
 // lowTier is the free tiers: no token, or a personal token that has not earned the feeder tier. A nil c is a
@@ -233,19 +243,23 @@ func (p *Pipeline) api(allow string, h http.HandlerFunc) http.HandlerFunc {
 	return p.apiBudget(allow, generalBudget, h)
 }
 
-// apiBudget wraps a public JSON handler with open CORS and a request limit: the one pick chooses, per address,
-// or the token's own rpm per token sub when it carries one. A token that does not verify is charged to its
-// address as anonymous and then refused, so no endpoint answers it as anonymous. The preflight is answered
-// before the limit, so a client at the limit sees the 429 on its real request rather than an opaque CORS
-// failure, and the 429 carries the origin header for the same reason.
+// apiBudget wraps a public JSON handler with open CORS, the penalty check, and a request limit: the one pick
+// chooses, per address, or the token's own rpm per token sub when it carries one. A token that does not
+// verify is charged to its address as anonymous and then refused, so no endpoint answers it as anonymous. The
+// preflight is answered before the limit, so a client at the limit sees the 429 on its real request rather
+// than an opaque CORS failure, and the 429 carries the origin header for the same reason.
 func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if preflight(w, r, allow) {
 			return
 		}
 		cl, err := p.socketClaims(r)
+		who := whoOf(r, cl, err)
+		if p.held(w, who) {
+			return
+		}
 		if rpm, ok := ownRPM(cl, err); ok {
-			if rpm > 0 && p.limitedAs(w, httpLimit, cl.Sub, rpm, tierOf(cl)) {
+			if rpm > 0 && p.limitedAs(w, httpLimit, cl.Sub, rpm, tierOf(cl), who) {
 				return
 			}
 		} else {
@@ -261,7 +275,7 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 				}
 				return "anonymous"
 			}
-			if l := pick(r, tier); p.limitedBy(w, l, limitKey(r), l.max, name) {
+			if l := pick(r, tier); p.limitedBy(w, l, limitKey(r), l.max, name, who) {
 				return
 			}
 		}
@@ -269,8 +283,22 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
-		h(w, withVerified(r, cl))
+		h(w, withCaller(withVerified(r, cl), who))
 	}
+}
+
+// callerKey carries the banWho apiBudget built into the handler, for a handler that charges a budget of
+// its own, as /mcp does.
+type callerKey struct{}
+
+func withCaller(r *http.Request, who banWho) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), callerKey{}, who))
+}
+
+// callerFrom is the banWho apiBudget stored in ctx; the zero banWho, never struck, when there is none.
+func callerFrom(ctx context.Context) banWho {
+	who, _ := ctx.Value(callerKey{}).(banWho)
+	return who
 }
 
 // ownRPM is the rpm claim of a token that verified, when it carries one. A token that did not verify has none,
@@ -283,24 +311,26 @@ func ownRPM(c *Claims, err error) (int, bool) {
 }
 
 // limited applies l to a caller whose tier the handler does not know yet.
-func (p *Pipeline) limited(w http.ResponseWriter, l *limiter, key string) bool {
-	return p.limitedAs(w, l, key, l.max, "")
+func (p *Pipeline) limited(w http.ResponseWriter, l *limiter, key string, who banWho) bool {
+	return p.limitedAs(w, l, key, l.max, "", who)
 }
 
 // limitedAs refuses a request past max with a 429 that says which limit it met, when to come back, and what
-// to do instead, so a client that reads its errors has no reason to keep sending.
-func (p *Pipeline) limitedAs(w http.ResponseWriter, l *limiter, key string, max int, tier string) bool {
-	return p.limitedBy(w, l, key, max, func() string { return tier })
+// to do instead, so a client that reads its errors has no reason to keep sending. A caller that keeps
+// sending anyway earns a strike (see banTable.refused).
+func (p *Pipeline) limitedAs(w http.ResponseWriter, l *limiter, key string, max int, tier string, who banWho) bool {
+	return p.limitedBy(w, l, key, max, func() string { return tier }, who)
 }
 
 // limitedBy is limitedAs for a caller whose tier costs something to resolve: tierOf runs only on a refusal.
-func (p *Pipeline) limitedBy(w http.ResponseWriter, l *limiter, key string, max int, tierOf func() string) bool {
+func (p *Pipeline) limitedBy(w http.ResponseWriter, l *limiter, key string, max int, tierOf func() string, who banWho) bool {
 	ok, wait := l.check(key, max)
 	if ok {
 		return false
 	}
 	tier := tierOf()
 	p.refuse(l.name, tier)
+	p.bans.refused(who, l, max, key == who.addr)
 	w.Header().Set("Retry-After", strconv.Itoa(retrySecs(wait)))
 	http.Error(w, refusalText(l, max, tier, wait), http.StatusTooManyRequests)
 	return true

@@ -95,7 +95,7 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := c.Sub
-	if p.limited(w, receiveLimit, id) {
+	if p.limited(w, receiveLimit, id, banWho{}) { // ingest, like UDP and publish, is never struck: a feeder past its limit loses posts
 		return
 	}
 	var rd io.Reader = http.MaxBytesReader(w, r.Body, maxBody)

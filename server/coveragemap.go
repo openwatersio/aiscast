@@ -495,7 +495,9 @@ func (p *Pipeline) serveCoverageTile(w http.ResponseWriter, r *http.Request) {
 	if preflight(w, r, corsHeaders) {
 		return
 	}
-	if p.limited(w, tileLimit, limitKey(r)) {
+	cl, err := p.socketClaims(r) // no token is needed, but one that verified keeps its holder out of an address penalty
+	who := whoOf(r, cl, err)
+	if p.held(w, who) || p.limited(w, tileLimit, limitKey(r), who) {
 		return
 	}
 	if !anonymousAccess {

@@ -57,12 +57,12 @@ func (p *Pipeline) effective(c *Claims, ip string) *Claims {
 	if c == nil || c.Feeder || (c.Role != "personal" && c.Role != "anonymous") {
 		return c
 	}
-	if (c.Role != "personal" || p.contributed24h(c) < feederMinEvents24h) &&
-		p.stations.events24h(p.stations.netIDs(netKey(ip), udpStation(ip)), time.Now()) < feederMinEvents24h {
+	own := c.Role == "personal" && p.contributed24h(c) >= feederMinEvents24h
+	if !own && p.stations.events24h(p.stations.netIDs(netKey(ip), udpStation(ip)), time.Now()) < feederMinEvents24h {
 		return c
 	}
 	e := *c
-	e.Feeder = true
+	e.Feeder, e.FeederOwn = true, own
 	e.Conns, e.Rate, e.Area, e.MMSIs = feederConns, feederRate, 0, feederMMSIs
 	return &e
 }

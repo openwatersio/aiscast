@@ -243,9 +243,15 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 	if code == mqttAccepted {
 		noteClaims(r, cl) // CONNECT can name a token the upgrade request did not carry
 	}
-	if code == mqttAccepted && (reqClaims == nil || cl.Sub != reqClaims.Sub) && !wsConnectLimit.allow(cl.Sub) {
-		p.refuse("connect", tierOf(cl))
-		code = mqttUnavailable
+	if code == mqttAccepted && (reqClaims == nil || cl.Sub != reqClaims.Sub) {
+		who := whoAt(ip, cl)
+		if wait, _ := p.bans.hold(who); wait > 0 {
+			code = mqttUnavailable
+		} else if !wsConnectLimit.allow(cl.Sub) {
+			p.refuse("connect", tierOf(cl))
+			p.bans.refused(who, wsConnectLimit, wsConnectLimit.max, false)
+			code = mqttUnavailable
+		}
 	}
 	if code == mqttAccepted {
 		release, err := acquireStream(cl, ip)

@@ -225,7 +225,10 @@ func wsWrite(ctx context.Context, c *websocket.Conn, b []byte) error {
 }
 
 func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
-	if p.limited(w, wsConnectLimit, limitKey(r)) {
+	// The token arrives after the handshake, so a penalty is checked once it does. The connect limit's
+	// refusals strike no one: every /v0 caller has a token, and striking its address would hold the
+	// tokenless neighbors there while most tokens pass an address penalty.
+	if p.limited(w, wsConnectLimit, limitKey(r), banWho{}) {
 		return
 	}
 	c, err := websocket.Accept(w, r, wsOpts)
@@ -275,6 +278,13 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		if msg == "" {
 			noteClaims(r, cl)
 		}
+		reason := ""
+		if msg == "" && release == nil {
+			if wait, key := p.bans.hold(whoAt(ip, cl)); wait > 0 {
+				msg = p.bans.heldText(key, wait)
+				reason = fmt.Sprintf("held: retry in %d s", retrySecs(wait)) // a close reason holds 123 bytes
+			}
+		}
 		if msg == "" && release == nil {
 			var err error
 			if release, err = acquireStream(cl, ip); err != nil {
@@ -289,7 +299,10 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		}
 		if msg != "" {
 			wsWriteJSON(ctx, c, map[string]string{"error": msg})
-			c.Close(websocket.StatusPolicyViolation, msg)
+			if reason == "" {
+				reason = msg
+			}
+			c.Close(websocket.StatusPolicyViolation, reason)
 			return false
 		}
 		filter.Store(f) // resend replaces the subscription
@@ -427,7 +440,9 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	// socket waiting up to the CONNECT deadline, so a looser address-keyed ceiling bounds those.
 	connectChecked := cl != nil || !offersMQTT(r)
 	if !connectChecked {
-		if p.limited(w, mqttAdmitLimit, limitKey(r)) {
+		// Not held or struck: the address is all that is known, and the feeder tokens that CONNECT
+		// names are not held by an address penalty. serveMQTT checks once CONNECT names the token.
+		if p.limited(w, mqttAdmitLimit, limitKey(r), banWho{}) {
 			return
 		}
 	} else if p.connectLimited(w, cl, r) {
@@ -598,12 +613,18 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					errf("already registered")
 					continue
 				}
+				mreq := mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig}
+				if wait, key := p.mintHeld(ip, mreq); wait > 0 { // before the mint limit, so a held frame is not counted there
+					errf(p.mintHeldError(key, wait).msg)
+					continue
+				}
 				if !keysLimit.allow(addrKey(ip)) { // before the mint, so spammed frames don't pay key derivation
 					p.refuse("keys", "anonymous")
+					p.bans.refused(whoAt(ip, nil), keysLimit, keysLimit.max, true)
 					errf("rate limited")
 					continue
 				}
-				tok, nc, nameErr, err := p.mintPersonal(ip, mintedBy(r), mintRequest{Pubkey: f.Pubkey, Alg: f.Alg, TTL: f.TTL, BindIP: f.BindIP, Name: f.Name, VesselName: f.VesselName, TS: f.TS, Sig: f.Sig})
+				tok, nc, nameErr, err := p.mintPersonal(ip, mintedBy(r), mreq)
 				if err != nil {
 					errf(err.Error())
 					continue
