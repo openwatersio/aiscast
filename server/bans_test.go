@@ -336,8 +336,8 @@ func TestBansLogMode(t *testing.T) {
 func banPipeline(t *testing.T) *Pipeline {
 	t.Helper()
 	p := testPipeline(t)
-	allowAnon = false
-	t.Cleanup(func() { allowAnon = true })
+	noAuth = false
+	t.Cleanup(func() { noAuth = true })
 	p.bans.mode = bansOn
 	return p
 }
