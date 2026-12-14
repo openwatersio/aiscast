@@ -544,3 +544,40 @@ func TestRefusalsCountTheEarnedTier(t *testing.T) {
 		t.Errorf("refusals by tier: %v", got)
 	}
 }
+
+// A request that charged the token's area budget and was then refused by the address's gives the token's
+// charge back, however many requests arrive together.
+func TestTokenAreaChargeRefunded(t *testing.T) {
+	l := newLimiter("area", 3)
+	l.check("k", 3)
+	l.check("k", 3)
+	l.refund("k")
+	if l.spent("k", 2) || !l.spent("k", 1) {
+		t.Error("a refund did not take back one request")
+	}
+	l.refund("k")
+	l.refund("k") // never below nothing, and nothing for a key not seen
+	l.refund("other")
+	if ok, _ := l.check("k", 1); !ok {
+		t.Error("refunds went below an empty window")
+	}
+
+	p := testPipeline(t)
+	personalAreaLimit, tokenAreaLimit = newLimiter("area", 5), newLimiter("area", 50)
+	defer func() {
+		personalAreaLimit, tokenAreaLimit = newLimiter("area", personalAreaPerMinute), newLimiter("area", personalAreaPerMinute)
+	}()
+	ctx := context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, &Claims{Sub: "ed25519:c", Role: "personal"}), mcpAddrKey{}, "192.0.2.60")
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.mcpCharge(ctx, areaLimitFor)
+		}()
+	}
+	wg.Wait()
+	if tokenAreaLimit.spent("ed25519:c", 6) || !tokenAreaLimit.spent("ed25519:c", 5) {
+		t.Error("40 calls together at an address that allows 5 did not leave the token charged for exactly 5")
+	}
+}

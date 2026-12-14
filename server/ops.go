@@ -80,6 +80,16 @@ func (l *limiter) spent(key string, max int) bool {
 	return w != nil && time.Since(w.start) <= time.Minute && w.n >= max
 }
 
+// refund takes back one request counted for key in its current window, for a request that a second limit then
+// refused.
+func (l *limiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w := l.seen[key]; w != nil && time.Since(w.start) <= time.Minute && w.n > 0 {
+		w.n--
+	}
+}
+
 // check is allowMax that also says how long until the key's window ends, for Retry-After.
 func (l *limiter) check(key string, max int) (bool, time.Duration) {
 	now := time.Now()
@@ -300,10 +310,14 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 			l := pick(r, tier)
 			// The token's own budget first: what it refuses does not use up the address's budget, which other
 			// tokens behind the same address share.
-			if tl := tokenAreaLimitFor(l, limitKey(r)); tl != nil && p.limitedScope(w, tl, cl.Sub, tl.max, name, who, false) {
+			tl := tokenAreaLimitFor(l, limitKey(r))
+			if tl != nil && p.limitedScope(w, tl, cl.Sub, tl.max, name, who, false) {
 				return
 			}
 			if p.limitedBy(w, l, limitKey(r), l.max, name, who) {
+				if tl != nil { // requests arriving together spent the address after this one charged the token
+					tl.refund(cl.Sub)
+				}
 				return
 			}
 		}

@@ -85,12 +85,16 @@ func (p *Pipeline) mcpCharge(ctx context.Context, pick func(*Claims) *limiter) e
 		p.bans.refused(callerFrom(ctx), l, l.max, byAddr)
 		return errors.New(refusalText(l, l.max, tierOf(cl), wait))
 	}
-	if tl := tokenAreaLimitFor(l, addr); tl != nil { // the token's own budget first, as apiBudget counts it
+	tl := tokenAreaLimitFor(l, addr) // the token's own budget first, as apiBudget counts it
+	if tl != nil {
 		if ok, wait := tl.check(cl.Sub, tl.max); !ok {
 			return refuse(tl, false, wait)
 		}
 	}
 	if ok, wait := l.check(addr, l.max); !ok {
+		if tl != nil {
+			tl.refund(cl.Sub)
+		}
 		return refuse(l, true, wait)
 	}
 	return nil
