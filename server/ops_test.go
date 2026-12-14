@@ -189,7 +189,9 @@ func TestRequestBudgets(t *testing.T) {
 	noAuth = false
 	defer func() { noAuth = true }()
 	httpLimit, anonAreaLimit, personalAreaLimit, anonTrackLimit = newLimiter("http", 5), newLimiter("area", 2), newLimiter("area", 4), newLimiter("track", 1)
+	tokenAreaLimit = newLimiter("area", 6)
 	defer func() {
+		tokenAreaLimit = newLimiter("area", personalAreaPerMinute)
 		httpLimit, anonAreaLimit = newLimiter("http", httpPerMinute), newLimiter("area", anonAreaPerMinute)
 		personalAreaLimit, anonTrackLimit = newLimiter("area", personalAreaPerMinute), newLimiter("track", anonTracksPerMinute)
 	}()
@@ -249,6 +251,30 @@ func TestRequestBudgets(t *testing.T) {
 	if ok := count(area, personal, v4, 6); ok != 4 {
 		t.Errorf("personal area queries: %d of 6 allowed, want 4", ok)
 	}
+	// a token has a budget of its own as well, 6 here: after 4 from one address, a second address gives it 2
+	// more, not that address's 4, and a third gives it none
+	roaming, _ := signToken(priv, personalClaims(kid, "ed25519:r", time.Now()))
+	if ok := count(area, roaming, "192.0.2.19", 4) + count(area, roaming, "192.0.2.20", 6); ok != 6 {
+		t.Errorf("personal area queries from two addresses: %d of 10 allowed, want 6", ok)
+	}
+	if ok := count(area, roaming, "192.0.2.21", 3); ok != 0 {
+		t.Errorf("personal area queries from a third address: %d of 3 allowed, want 0", ok)
+	}
+	res = get(area, roaming, "192.0.2.21")
+	if body, _ := io.ReadAll(res.Body); !strings.Contains(string(body), "a minute for one token, counted across every address") {
+		t.Errorf("the token budget's refusal does not say it counts by token: %q", body)
+	}
+	// what the token's budget refused did not use up the third address, which another token still has
+	other, _ := signToken(priv, personalClaims(kid, "ed25519:y", time.Now()))
+	if ok := count(area, other, "192.0.2.21", 6); ok != 4 {
+		t.Errorf("another token behind that address: %d of 6 allowed, want 4", ok)
+	}
+	// and what an address refuses, once others behind it have spent it, does not use up a token: this one
+	// is refused there and still has its whole budget elsewhere
+	late, _ := signToken(priv, personalClaims(kid, "ed25519:l", time.Now()))
+	if ok := count(area, late, "192.0.2.21", 5) + count(area, late, "192.0.2.22", 4); ok != 4 {
+		t.Errorf("a token refused by a spent address, then on a fresh one: %d allowed, want 4", ok)
+	}
 	// from the feeder tier up, an area query is one more request against the shared budget
 	if ok := count(area, feeder, "192.0.2.9", 6); ok != 5 {
 		t.Errorf("feeder area queries: %d of 6 allowed, want 5", ok)
@@ -296,6 +322,21 @@ func TestMCPChargesBudgets(t *testing.T) {
 	}
 	if n := p.refusals.snapshot()[[2]string{"area", "anonymous"}]; n != 1 {
 		t.Errorf("area refusals: %d, want 1", n)
+	}
+	// a personal token's calls count against the token as well as the address
+	personalAreaLimit, tokenAreaLimit = newLimiter("area", 2), newLimiter("area", 3)
+	defer func() {
+		personalAreaLimit, tokenAreaLimit = newLimiter("area", personalAreaPerMinute), newLimiter("area", personalAreaPerMinute)
+	}()
+	tok := &Claims{Sub: "ed25519:m", Role: "personal"}
+	var ok int
+	for _, addr := range []string{"192.0.2.30", "192.0.2.30", "192.0.2.31", "192.0.2.31", "192.0.2.32"} {
+		if p.mcpCharge(from(addr, tok), areaLimitFor) == nil {
+			ok++
+		}
+	}
+	if ok != 3 {
+		t.Errorf("a personal token's area calls from three addresses: %d allowed, want 3", ok)
 	}
 	// the feeder tier has no budget of its own, a caller that did not come over HTTP has no address to count
 	// by, and a token with its own request limit is counted by that alone
@@ -501,5 +542,42 @@ func TestRefusalsCountTheEarnedTier(t *testing.T) {
 	}
 	if got := p.refusals.snapshot(); got[[2]string{"http", "anonymous_feeder"}] != 1 || got[[2]string{"http", "anonymous"}] != 0 {
 		t.Errorf("refusals by tier: %v", got)
+	}
+}
+
+// A request that charged the token's area budget and was then refused by the address's gives the token's
+// charge back, however many requests arrive together.
+func TestTokenAreaChargeRefunded(t *testing.T) {
+	l := newLimiter("area", 3)
+	l.check("k", 3)
+	l.check("k", 3)
+	l.refund("k")
+	if l.spent("k", 2) || !l.spent("k", 1) {
+		t.Error("a refund did not take back one request")
+	}
+	l.refund("k")
+	l.refund("k") // never below nothing, and nothing for a key not seen
+	l.refund("other")
+	if ok, _ := l.check("k", 1); !ok {
+		t.Error("refunds went below an empty window")
+	}
+
+	p := testPipeline(t)
+	personalAreaLimit, tokenAreaLimit = newLimiter("area", 5), newLimiter("area", 50)
+	defer func() {
+		personalAreaLimit, tokenAreaLimit = newLimiter("area", personalAreaPerMinute), newLimiter("area", personalAreaPerMinute)
+	}()
+	ctx := context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, &Claims{Sub: "ed25519:c", Role: "personal"}), mcpAddrKey{}, "192.0.2.60")
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.mcpCharge(ctx, areaLimitFor)
+		}()
+	}
+	wg.Wait()
+	if tokenAreaLimit.spent("ed25519:c", 6) || !tokenAreaLimit.spent("ed25519:c", 5) {
+		t.Error("40 calls together at an address that allows 5 did not leave the token charged for exactly 5")
 	}
 }

@@ -20,7 +20,7 @@ const (
 	anonMMSIs, personalMMSIs, feederMMSIs     = 10, 50, 200  // vessels that may be followed by MMSI or IMO per subscription
 	addrMaxStreams                            = 32           // concurrent streams per address across all tokens; roomy for a shared egress (CGNAT, marina wifi)
 	httpPerMinute                             = 120          // per address: the JSON endpoints share it
-	anonAreaPerMinute, personalAreaPerMinute  = 20, 60       // per address: area and list queries on /v1/vessels, which the map's in-view list sends 10 to 20 times a minute while panning
+	anonAreaPerMinute, personalAreaPerMinute  = 20, 60       // per address, and the personal one per token as well: area and list queries on /v1/vessels, which the map's in-view list sends while panning
 	anonTracksPerMinute                       = 12           // per address: a vessel page asks once per range
 	connectsPerMinute, anonConnectsPerMinute  = 20, 10       // stream connects per token, and per address without one
 	keysPerMinute, keysPerHour                = 10, 5        // per address: token requests a minute, and distinct keys given a token an hour
