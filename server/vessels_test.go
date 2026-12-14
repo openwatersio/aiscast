@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +39,8 @@ func TestUpdateVesselStalePosition(t *testing.T) {
 	}
 
 	// within 1 s counts as fresh (sources stamp whole seconds)
-	p.updateVessel(pos(t0.Add(-500*time.Millisecond), 51))
-	if p.vessels[1].Lat != 51 {
+	p.updateVessel(pos(t0.Add(-500*time.Millisecond), 50.1))
+	if p.vessels[1].Lat != 50.1 {
 		t.Fatalf("sub-second-older event should apply: %+v", p.vessels[1])
 	}
 }
@@ -666,5 +667,218 @@ func TestReturningGearKeepsItsKind(t *testing.T) {
 	x, y := tileOf(44.13, -125.03, 10)
 	if f := decodeTile(t, get(t, p, fmt.Sprintf("/v1/vessels/tiles/10/%d/%d", x, y)).Body.Bytes())[233510227]; f.props["kind"] != "gear" || f.props["hdg"] != nil {
 		t.Errorf("the returning buoy's tile feature: %v", f.props)
+	}
+}
+
+// Reports stamped under a second apart are still judged: stations that hear one vessel deliver its reports that
+// close all day, and a far position in that second is a jump at any speed.
+func TestAJumpWithinTheSameSecondIsImplausible(t *testing.T) {
+	p := testPipeline(t)
+	const mmsi = 257003100
+	t0 := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
+	fold := func(at time.Duration, lat, lon float64) *Event {
+		ev := &Event{Time: t0.Add(at), Source: "station:a", Station: "station:a", MMSI: mmsi, Type: "PositionReport", Packet: posReport(mmsi, lat, lon)}
+		p.updateVessel(ev)
+		return ev
+	}
+	fold(0, -33.863, 151.196)
+	if ev := fold(300*time.Millisecond, -33.863, 163.838); !ev.Implausible {
+		t.Error("630 nm in 0.3 s was folded")
+	}
+	if ev := fold(600*time.Millisecond, -33.864, 151.197); ev.Implausible {
+		t.Error("a report metres away in the same second was flagged")
+	}
+	if !posAt(t, p.vessels[mmsi], -33.864, 151.197) {
+		t.Errorf("the vessel is at %+v", p.vessels[mmsi])
+	}
+}
+
+// The late-report test and the archive loader's hold under a second apart to the fold's rule.
+func TestEveryJumpTestCountsUnderASecondAsASecond(t *testing.T) {
+	t0 := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
+	v := newVessel()
+	v.Lat, v.Lon, v.HasPos, v.PosAt = -33.863, 151.196, true, t0
+	at := func(d time.Duration, lat, lon float64) trackPoint {
+		return trackPoint{ts: t0.Add(d), lat6: int32(math.Round(lat * 600000)), lon6: int32(math.Round(lon * 600000))}
+	}
+	row := func(d time.Duration, lat, lon float64) archiveRow {
+		pt := at(d, lat, lon)
+		return archiveRow{ts: pt.ts, lat6: pt.lat6, lon6: pt.lon6}
+	}
+	for _, d := range []time.Duration{-300 * time.Millisecond, 0, 300 * time.Millisecond} {
+		if !v.jumps(at(d, -33.863, 163.838)) {
+			t.Errorf("a late report 630 nm away, %v from the position, is not a jump", d)
+		}
+		if v.jumps(at(d, -33.9, 151.25)) {
+			t.Errorf("a late report 3 nm away, %v from the position, is a jump", d)
+		}
+		if !historyJumps(row(0, -33.863, 151.196), row(d, -33.863, 163.838)) {
+			t.Errorf("archive rows 630 nm and %v apart are not a jump", d)
+		}
+	}
+}
+
+// The box the fold checks before the distance never hides a jump: its far corner on the equator, where a degree
+// of longitude is longest, is within implausibleJumpNM.
+func TestTheJumpBoxHoldsNoJump(t *testing.T) {
+	if jumped(0, 0, jumpBoxDeg, jumpBoxDeg, 0) {
+		t.Errorf("the corner of the box is %.4f nm away, over the %v nm floor", nm(0, 0, jumpBoxDeg, jumpBoxDeg), implausibleJumpNM)
+	}
+}
+
+// longRange is a long-range report (type 27) at whole tenths of a minute.
+func longRange(mmsi uint32, lat10, lon10 int) ais.Packet {
+	return ais.LongRangeAisBroadcastMessage{Header: ais.Header{MessageID: 27, UserID: mmsi}, Valid: true,
+		Latitude: ais.FieldLatLonCoarse(float64(lat10) / 600), Longitude: ais.FieldLatLonCoarse(float64(lon10) / 600),
+		Cog: 511, Sog: 63, NavigationalStatus: 15}
+}
+
+// A vessel first heard by a long-range report with a wrong longitude, as some transponders send in every one, is
+// not held there: the first ordinary report takes it, and from then on the long-range ones are dropped.
+func TestAFinerReportIsNotHeldByALongRangePosition(t *testing.T) {
+	p := testPipeline(t)
+	p.attachClickHouse(&chStore{w: &fakeCH{}})
+	const mmsi = 503150060
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
+	sub := p.subscribe()
+	at := func(d time.Duration, pkt ais.Packet) bool {
+		before := p.stats.implausible.Load()
+		p.ingestPacket("station:a", "station:a", t0.Add(d), t0.Add(d), pkt)
+		return p.stats.implausible.Load() != before
+	}
+	stuck := longRange(mmsi, -20318, 98303) // 33°51.8'S 163°50.3'E, from a vessel at 151°11.8'E
+	if at(0, stuck) || at(3*time.Minute, longRange(mmsi, -20319, 98303)) {
+		t.Fatal("the long-range reports that place the vessel were flagged")
+	}
+	if at(3*time.Minute+10*time.Second, posReport(mmsi, -33.8631, 151.1962)) {
+		t.Error("a finer report was flagged against a long-range position 630 nm away")
+	}
+	if v := p.vessels[mmsi]; !posAt(t, v, -33.8631, 151.1962) {
+		t.Errorf("the finer report did not take the vessel: %+v", v)
+	}
+	if at(6*time.Minute, longRange(mmsi, -20317, 98303)) || p.stats.longRangeYielded.Load() != 1 {
+		t.Error("the next long-range report was not dropped")
+	}
+	if !at(6*time.Minute+10*time.Second, posReport(mmsi, 20.0001, 151.1962)) {
+		t.Error("a finer report far from a finer position was not flagged")
+	}
+	if v := p.vessels[mmsi]; !posAt(t, v, -33.8631, 151.1962) {
+		t.Errorf("the vessel moved: %+v", v)
+	}
+	if q := queued(p, mmsi); len(q) != 4 || q[2].implausible || !q[3].implausible {
+		t.Errorf("queued %+v", q)
+	}
+	if len(sub.ch) != 3 {
+		t.Errorf("%d events reached the subscriber, want the 3 that were not jumps", len(sub.ch))
+	}
+}
+
+// A long-range report of a vessel with an ordinary position newer than vesselTTL is dropped, and every copy with it:
+// it writes no row, reaches no subscriber, and leaves the vessel as it was, so the next ordinary report is tested
+// against the ordinary one. Once that position is vesselTTL old, a long-range report takes the vessel, however far.
+func TestALongRangeReportYieldsToAnOrdinaryPosition(t *testing.T) {
+	p := testPipeline(t)
+	p.attachClickHouse(&chStore{w: &fakeCH{}})
+	const mmsi = 257003200
+	t0 := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	at := func(station string, d time.Duration, pkt ais.Packet) bool {
+		before := p.stats.implausible.Load()
+		p.ingestPacket(station, station, t0.Add(d), t0.Add(d), pkt)
+		return p.stats.implausible.Load() != before
+	}
+	at("station:a", 0, posReport(mmsi, -33.8631, 151.1962))
+	sub := p.subscribe()
+	near := longRange(mmsi, -20318, 90718) // 33°51.8'S 151°11.8'E, 150 m off
+	at("station:a", time.Minute, near)
+	at("station:b", time.Minute+time.Second, near)                 // a copy
+	at("station:a", 2*time.Minute, longRange(mmsi, -20318, 98303)) // and one 630 nm off
+	v := p.vessels[mmsi]
+	if !posAt(t, v, -33.8631, 151.1962) || !v.PosAt.Equal(t0) || !v.Seen.Equal(t0) || v.long {
+		t.Errorf("a long-range report touched the vessel: %+v", v)
+	}
+	if q := queued(p, mmsi); len(q) != 1 || len(sub.ch) != 0 || p.stats.longRangeYielded.Load() != 3 || p.stats.implausible.Load() != 0 {
+		t.Errorf("%d rows, %d events, %d yielded, %d implausible", len(q), len(sub.ch), p.stats.longRangeYielded.Load(), p.stats.implausible.Load())
+	}
+	if !at("station:a", 2*time.Minute+10*time.Second, posReport(mmsi, 20.0001, 151.1962)) {
+		t.Error("an ordinary report after the long-range ones was not tested against the ordinary position")
+	}
+	// A static report keeps the vessel in the cache past the sweep, with its ordinary position ageing.
+	static := ais.ShipStaticData{Header: ais.Header{MessageID: 5, UserID: mmsi}, Valid: true, Name: "MOORED"}
+	at("station:a", vesselTTL-10*time.Minute, static)
+	at("station:a", vesselTTL-time.Second, longRange(mmsi, -20400, 98303))
+	if v := p.vessels[mmsi]; v == nil || !posAt(t, v, -33.8631, 151.1962) || p.stats.longRangeYielded.Load() != 4 {
+		t.Fatalf("a long-range report a second inside %v was not dropped: %+v", vesselTTL, v)
+	}
+	if at("station:a", vesselTTL, longRange(mmsi, -20400, 98303)) || !posAt(t, p.vessels[mmsi], -34.0, 98303.0/600) || !p.vessels[mmsi].long {
+		t.Errorf("a long-range report %v after the ordinary one did not take the vessel: %+v", vesselTTL, p.vessels[mmsi])
+	}
+	if p.vessels[mmsi].Name != "MOORED" {
+		t.Error("the vessel was swept, so the report was only its first")
+	}
+}
+
+// The fold marks what it queues, so a late ordinary report near the ordinary position is kept though a wrong
+// long-range position is nearer it in time.
+func TestALateOrdinaryReportPassesAWrongLongRangePosition(t *testing.T) {
+	p := testPipeline(t)
+	p.attachClickHouse(&chStore{w: &fakeCH{}})
+	const mmsi = 503150060
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Second)
+	p.ingestPacket("station:a", "station:a", t0, t0, longRange(mmsi, -20318, 98303))
+	p.ingestPacket("station:a", "station:a", t0.Add(3*time.Minute), t0.Add(3*time.Minute), posReport(mmsi, -33.8631, 151.1962))
+	p.ingestPacket("barentswatch", "barentswatch", t0.Add(time.Minute), t0.Add(4*time.Minute), posReport(mmsi, -33.8641, 151.1972))
+	q := queued(p, mmsi)
+	if len(q) != 3 || !q[0].long || q[1].long || !q[2].stale || q[2].implausible {
+		t.Errorf("queued %+v", q)
+	}
+}
+
+// A position restored without its kind is taken for a long-range report's when it is on whole tenths of a minute.
+func TestARestoredPositionOnTheGridIsLongRange(t *testing.T) {
+	p := storePipeline(t)
+	now := time.Now().Truncate(time.Second)
+	p.ingestPacket("station:a", "station:a", now.Add(-20*time.Second), now.Add(-20*time.Second), longRange(257000003, 35400, 6360))
+	p.ingestPacket("station:a", "station:a", now.Add(-10*time.Second), now.Add(-10*time.Second), posReport(257000004, 59.5001, 10.6001))
+	mustFlush(t, p)
+	next := restartedPipeline(t, p)
+	next.vmu.RLock()
+	defer next.vmu.RUnlock()
+	if a, b := next.vessels[257000003], next.vessels[257000004]; a == nil || b == nil || !a.long || b.long {
+		t.Errorf("restored %+v and %+v", a, b)
+	}
+}
+
+// A late report is tested against the vessel's positions of its own kind: a true ordinary report stamped before the
+// vessel's newest is not a jump from a long-range position that was wrong.
+func TestALateReportIsTestedAgainstItsOwnKind(t *testing.T) {
+	t0 := time.Date(2026, 8, 21, 10, 0, 0, 0, time.UTC)
+	pt := func(d time.Duration, lat, lon float64, long bool) trackPoint {
+		return trackPoint{ts: t0.Add(d), lat6: int32(math.Round(lat * 600000)), lon6: int32(math.Round(lon * 600000)), long: long}
+	}
+	v := newVessel()
+	v.remember(pt(0, -20318.0/600, 98303.0/600, true))
+	v.Lat, v.Lon, v.HasPos, v.PosAt = -33.8631, 151.1962, true, t0.Add(3*time.Minute)
+	if v.jumps(pt(time.Minute, -33.8632, 151.1963, false)) {
+		t.Error("an ordinary late report was a jump from a long-range position")
+	}
+	if !v.jumps(pt(time.Minute, 20.0001, 151.1962, false)) {
+		t.Error("an ordinary late report 3,000 nm from the ordinary position was not a jump")
+	}
+	if !v.jumps(pt(time.Minute, -20318.0/600, 90718.0/600, true)) {
+		t.Error("a long-range late report 630 nm from the long-range position was not a jump")
+	}
+}
+
+func TestCoarsePos(t *testing.T) {
+	for _, c := range []struct {
+		lat, lon float64
+		want     bool
+	}{
+		{-20318.0 / 600, 98303.0 / 600, true}, {58.016667, 7.501667, true}, {-33.8631, 151.1962, false},
+		{-20318.0 / 600, 151.1962, false}, {-33.8631, 98303.0 / 600, false},
+	} {
+		if got := coarsePos(c.lat, c.lon); got != c.want {
+			t.Errorf("coarsePos(%v, %v) = %v", c.lat, c.lon, got)
+		}
 	}
 }

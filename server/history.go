@@ -534,11 +534,9 @@ func historyVessel(source string, rows []archiveRow, loaded time.Time) ([]trackP
 	return out, n
 }
 
-// historyJumps is the fold's test between two rows: more than implausibleJumpNM at more than implausibleKnots.
+// historyJumps is the fold's test between two rows.
 func historyJumps(x, y archiveRow) bool {
-	dt := absDur(y.ts.Sub(x.ts)).Seconds()
-	d := nm(float64(x.lat6)/600000, float64(x.lon6)/600000, float64(y.lat6)/600000, float64(y.lon6)/600000)
-	return dt >= 1 && d > implausibleJumpNM && d/(dt/3600) > implausibleKnots
+	return jumped(float64(x.lat6)/600000, float64(x.lon6)/600000, float64(y.lat6)/600000, float64(y.lon6)/600000, y.ts.Sub(x.ts).Seconds())
 }
 
 // sqlString quotes s as a ClickHouse string literal.
