@@ -45,7 +45,13 @@ func main() {
 			return
 		}
 	}
-	arch := newArchive(env("ARCHIVE_DIR", "archive"), s3FromEnv())
+	if err := archiveOffConflict(); err != nil {
+		log.Fatal(err)
+	}
+	arch := newArchive(archiveDir(), s3FromEnv())
+	if arch.dir == "" {
+		log.Printf("ARCHIVE_DIR=off: keeping no raw archive, so nothing received can be replayed")
+	}
 	go arch.sweepLoop() // reclaim what the bucket already has; slow, so it must not hold up ingest
 	p := newPipeline(arch)
 	go p.auth.pollEntitlements()
