@@ -1,6 +1,7 @@
 import { ArrowLeftRight, Check, Copy, Share } from "lucide-react";
 import { useEffect, useState, type PointerEvent } from "react";
 import { data, Link, redirect } from "react-router";
+import { StationCheck } from "../components/StationCheck";
 import { PageTitle, Panel } from "../components/Panel";
 import { RouteError, routeErrorHeaders, routeErrorMeta } from "../components/RouteError";
 import { Facts } from "../components/ui/Facts";
@@ -9,6 +10,7 @@ import { Prompt, ReceiverLink } from "../components/ui/Prompt";
 import { ClassDot, List, ListRow, StationTitle, StatusDot } from "../components/ui/List";
 import { Section, Tile } from "../components/ui/Section";
 import {
+  isTokenStation,
   CLASS_COLORS,
   CLASS_LABELS,
   flagEmoji,
@@ -42,28 +44,37 @@ import { shareLink } from "../lib/share";
 import type { BBox } from "../lib/stream";
 import type { Route } from "./+types/station";
 
-async function load(auth: ApiAuth, id: string) {
+async function load(auth: ApiAuth, id: string, request: Request) {
   if (!id) throw data("Not found", { status: 404 });
   const receiver = volunteerReceiver(id);
   if (receiver) throw redirect(`/stations/${receiver}`, 301);
+  if (isTokenStation(id) && new URL(request.url).searchParams.get("setup") === "1") {
+    return data({ id, found: undefined, setup: true }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+  }
   const found = await orUnavailable(getStation(auth, id));
-  return data({ id, found }, found ? undefined : { status: 404 });
+  return data({ id, found, setup: false }, found ? undefined : { status: 404 });
 }
 
-export function loader({ params, context }: Route.LoaderArgs) {
-  return load(context.get(serverEnv), params["*"]);
+export function loader({ params, context, request }: Route.LoaderArgs) {
+  return load(context.get(serverEnv), params["*"], request);
 }
 
-export function clientLoader({ params }: Route.ClientLoaderArgs) {
-  return load(browserAuth(), params["*"]);
+export function clientLoader({ params, request }: Route.ClientLoaderArgs) {
+  return load(browserAuth(), params["*"], request);
 }
 
 const n = (v: number) => v.toLocaleString("en-US");
 
-export const headers = routeErrorHeaders;
+export const headers = ({ errorHeaders, loaderHeaders }: Route.HeadersArgs) =>
+  errorHeaders ? routeErrorHeaders({ errorHeaders }) : loaderHeaders;
 
 export function meta({ loaderData, error }: Route.MetaArgs) {
   if (!loaderData) return routeErrorMeta(error);
+  if (loaderData.setup) return pageMeta({
+    title: "Check my station | Open Waters AIS",
+    description: "Check for incoming AIS reports and troubleshoot your receiver output.",
+    noindex: true,
+  });
   const id = loaderData.id;
   const st = loaderData?.found?.station;
   const title = st ? stationTitle(st) : id;
@@ -82,6 +93,15 @@ export function meta({ loaderData, error }: Route.MetaArgs) {
 // Keyed by the station, so moving from one station's page to another's starts fresh: no footprint, list,
 // or pinned class carries over.
 export default function Station({ loaderData }: Route.ComponentProps) {
+  if (loaderData.setup) {
+    const { id } = loaderData;
+    return (
+      <Panel back="/stations" title="Check my station">
+        <PageTitle>Check my station</PageTitle>
+        <StationCheck key={id} id={id} />
+      </Panel>
+    );
+  }
   return <StationPage key={loaderData.id} loaderData={loaderData} />;
 }
 
@@ -162,6 +182,7 @@ function StationPage({ loaderData }: Pick<Route.ComponentProps, "loaderData">) {
         <StationTitle name={st ? stationName(st) : { title: id }} suffixClassName="text-headline" />
       </PageTitle>
 
+      {isTokenStation(id) && <Link className="mt-2 block py-2 text-accent" to="?setup=1">Check reception</Link>}
       {!st ? (
         <>
           <Tile className="mt-4 text-body text-fg-secondary">No station with this id has been heard recently.</Tile>
