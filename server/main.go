@@ -23,6 +23,12 @@ func env(k, def string) string {
 const usageEvery = time.Minute
 
 func main() {
+	if _, set := os.LookupEnv("ALLOW_ANON"); set { // set to anything, nothing included: the name is gone
+		log.Fatal("ALLOW_ANON is not a setting. INSECURE_NO_AUTH=1 turns authentication off for local development; ANONYMOUS_ACCESS=off refuses requests with no token.")
+	}
+	if err := accessConflict(); err != nil {
+		log.Fatal(err)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "replay":
@@ -192,7 +198,7 @@ func main() {
 		log.Printf("NODE_KEY: %v; not joining the network", err)
 	} else {
 		log.Printf("node %s", nodeSub(key))
-		if !allowAnon { // local development stays off the network
+		if !noAuth { // local development stays off the network
 			for _, pr := range peers {
 				go runPeer(p, pr, key)
 			}
@@ -272,6 +278,7 @@ func main() {
 
 	addr := env("ADDR", ":8080")
 	log.Printf("listening on %s (udp %s)", addr, env("UDP_ADDR", ":10110"))
+	p.probeKey = newProbeKey()
 	go p.runProbe(probeURL(addr))
 	log.Fatal(http.ListenAndServe(addr, httpHandler(p)))
 }

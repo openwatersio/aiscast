@@ -77,7 +77,7 @@ func TestMetrics(t *testing.T) {
 		`aiscast_http_request_duration_seconds_count{route="/v1/vessels"} 1`,
 		`aiscast_http_request_duration_seconds_bucket{route="/v1/vessels",le="+Inf"} 1`,
 		`aiscast_http_request_duration_seconds_count{route="/mcp"} 0`,
-		`aiscast_streams{protocol="v1",tier="admin"} 1`, // ALLOW_ANON in tests: a tokenless socket is admin
+		`aiscast_streams{protocol="v1",tier="admin"} 1`, // INSECURE_NO_AUTH in tests: a tokenless socket is admin
 		`aiscast_streams{protocol="mqtt",tier="feeder"} 0`,
 		`aiscast_fanout_sends_total{protocol="v1"} 1`,
 		fmt.Sprintf(`aiscast_fanout_bytes_total{protocol="v1"} %d`, len(msg)),

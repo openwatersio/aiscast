@@ -49,8 +49,8 @@ func TestRobotsDisallowsEverything(t *testing.T) {
 // endpoint answers OPTIONS allowing that header. The query string keeps working for clients that need it.
 func TestPreflightAllowsAuthorization(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	tok, _ := signToken(priv, Claims{Kid: kid, Sub: "web", Role: "personal", Exp: time.Now().Add(time.Hour).Unix()})
 	srv := httptest.NewServer(httpHandler(p))
@@ -101,8 +101,8 @@ func TestPreflightAllowsAuthorization(t *testing.T) {
 // not verify is refused even by endpoints that never read the token.
 func TestTokenRequestLimit(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	httpLimit, tileLimit = newLimiter("test", 3), newLimiter("test", 2)
 	defer func() { httpLimit, tileLimit = newLimiter("http", httpPerMinute), newLimiter("tiles", tilesPerMinute) }()
 	kid, priv := testIssuer(t, p)
@@ -186,8 +186,8 @@ func TestAddrKey(t *testing.T) {
 // which limit it met, when to come back, and what to do instead.
 func TestRequestBudgets(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	httpLimit, anonAreaLimit, personalAreaLimit, anonTrackLimit = newLimiter("http", 5), newLimiter("area", 2), newLimiter("area", 4), newLimiter("track", 1)
 	defer func() {
 		httpLimit, anonAreaLimit = newLimiter("http", httpPerMinute), newLimiter("area", anonAreaPerMinute)
@@ -427,8 +427,8 @@ func TestMintBudget(t *testing.T) {
 // held a token before, whatever the process remembers of the hour.
 func TestMintBudgetOverHTTP(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	pub, seed := newIssuerKey()
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	pb, _ := base64.RawURLEncoding.DecodeString(pub)
@@ -484,8 +484,8 @@ func TestMintBudgetOverHTTP(t *testing.T) {
 // by UDP is not counted as anonymous.
 func TestRefusalsCountTheEarnedTier(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	httpLimit = newLimiter("http", 1)
 	defer func() { httpLimit = newLimiter("http", httpPerMinute) }()
 	const ip = "192.0.2.77"

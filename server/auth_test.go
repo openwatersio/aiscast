@@ -26,8 +26,8 @@ func testIssuer(t *testing.T, p *Pipeline) (string, ed25519.PrivateKey) {
 // /v1/stream greets every socket with its effective limits before anything else.
 func TestV1Welcome(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
@@ -75,8 +75,8 @@ func TestV1Welcome(t *testing.T) {
 
 func TestTokens(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	now := time.Now()
 	mk := func(c Claims) string {
@@ -169,8 +169,8 @@ func TestTokens(t *testing.T) {
 
 func TestPersonalKeys(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	pub, seed := newIssuerKey()
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	pb, _ := base64.RawURLEncoding.DecodeString(pub)
@@ -208,8 +208,8 @@ func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 func registerConn(t *testing.T, keysPerMin int) (*Pipeline, func(string), func() map[string]any) {
 	t.Helper()
 	p := testPipeline(t)
-	allowAnon = false
-	t.Cleanup(func() { allowAnon = true })
+	noAuth = false
+	t.Cleanup(func() { noAuth = true })
 	pub, seed := newIssuerKey()
 	t.Setenv("PERSONAL_ISSUER_KEY", "p:"+seed)
 	pb, _ := base64.RawURLEncoding.DecodeString(pub)
@@ -385,8 +385,8 @@ func TestV1RegisterAtAddressCap(t *testing.T) {
 
 func TestV1SocketTokenScope(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	exp := time.Now().Add(time.Hour).Unix()
 	personal, _ := signToken(priv, Claims{Kid: kid, Sub: "p1", Role: "personal", Exp: exp, BBox: []bbox{{55, 5, 65, 15}}})
@@ -436,8 +436,8 @@ func TestLimitsClaims(t *testing.T) {
 	}
 	// /v0: personal token with the default area cannot take the whole world
 	pp := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, pp)
 	tok, _ := signToken(priv, personalClaims(kid, "ed25519:x", time.Now()))
 	if _, _, msg := pp.parseV0Sub([]byte(`{"APIKey":"`+tok+`","BoundingBoxes":[[[-90,-180],[90,180]]]}`), "1.2.3.4"); msg != errBoxDenied {
@@ -450,8 +450,8 @@ func TestLimitsClaims(t *testing.T) {
 
 func TestTiersAndPlausibility(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	// in the past so the trust timeline below (events up to now+10min) never trips the future-stamp cap
 	now := time.Now().Add(-20 * time.Minute)
@@ -632,8 +632,8 @@ func TestTiersAndPlausibility(t *testing.T) {
 
 func TestMMSISubscriptions(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	tok, _ := signToken(priv, personalClaims(kid, "ed25519:m", time.Now()))
 	// /v0: a world bbox is fine when an MMSI filter bounds the traffic; too many MMSIs for the tier is refused
@@ -668,8 +668,8 @@ func TestMMSISubscriptions(t *testing.T) {
 // negative area: the key may only follow vessels by MMSI; no bbox or whole-world subscription on any endpoint.
 func TestMMSIOnlyKey(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	tok, _ := signToken(priv, Claims{Kid: kid, Sub: "fleet", Role: "partner", Area: -1, MMSIs: 230, Exp: time.Now().Add(time.Hour).Unix()})
 	many := make([]string, 0, 230)

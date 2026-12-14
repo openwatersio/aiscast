@@ -216,8 +216,11 @@ func verifierFromEnv() *verifier {
 			v.revoked[s] = true
 		}
 	}
-	if len(v.keys) == 0 && !allowAnon {
-		log.Printf("ISSUER_PUBKEYS unset: no token can verify; only ALLOW_ANON=1 would admit anyone")
+	if len(v.keys) == 0 && !noAuth {
+		log.Printf("ISSUER_PUBKEYS unset: no token can verify; only INSECURE_NO_AUTH=1 would admit anyone")
+	}
+	if !anonymousAccess && !noAuth && v.keys[personalKid()] != nil {
+		log.Printf("ANONYMOUS_ACCESS=off with PERSONAL_ISSUER_KEY set: anyone can still mint a personal token at /v1/keys and use it")
 	}
 	return v
 }
@@ -320,7 +323,7 @@ func requestToken(r *http.Request) string {
 	return r.URL.Query().Get("key")
 }
 
-// authorize: token from the request, verified, role allows action, IP allowed. With ALLOW_ANON a missing or
+// authorize: token from the request, verified, role allows action, IP allowed. With INSECURE_NO_AUTH a missing or
 // bad token yields an anonymous admin identity (local development only).
 func (p *Pipeline) authorize(r *http.Request, action string) (*Claims, error) {
 	c, err := p.authorizeToken(requestToken(r), clientIP(r), action)
@@ -338,7 +341,7 @@ func (e forbiddenError) Error() string { return e.msg }
 func (p *Pipeline) authorizeToken(tok, ip, action string) (*Claims, error) {
 	c, err := p.auth.verify(tok, time.Now())
 	if err != nil {
-		if allowAnon {
+		if noAuth {
 			return &Claims{Sub: "anon", Role: "admin"}, nil
 		}
 		return nil, err
@@ -361,19 +364,26 @@ func withVerified(r *http.Request, c *Claims) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), verifiedKey{}, c))
 }
 
-// socketClaims verifies the token on a WebSocket request. No token → anonymous (nil, nil). A token that is
-// present but invalid, or not valid from this address, is an error: it must never degrade to anonymous access.
+// errTokenRequired refuses a request with no token while ANONYMOUS_ACCESS is off.
+var errTokenRequired = errors.New("a token is required: this server does not serve anonymous requests")
+
+// socketClaims verifies the token on a WebSocket request. No token → anonymous (nil, nil), or errTokenRequired
+// while ANONYMOUS_ACCESS is off. A token that is present but invalid, or not valid from this address, is an
+// error: it must never degrade to anonymous access.
 func (p *Pipeline) socketClaims(r *http.Request) (*Claims, error) {
 	if c, ok := r.Context().Value(verifiedKey{}).(*Claims); ok {
 		return c, nil
 	}
 	tok := requestToken(r)
-	if tok == "" {
+	if tok == "" || p.isProbe(tok) {
+		if tok == "" && !anonymousAccess && !noAuth {
+			return nil, errTokenRequired
+		}
 		return nil, nil
 	}
 	c, err := p.auth.verify(tok, time.Now())
 	if err != nil {
-		if allowAnon {
+		if noAuth {
 			return &Claims{Sub: "anon", Role: "admin"}, nil
 		}
 		return nil, err
@@ -392,7 +402,7 @@ func (p *Pipeline) orAnonymous(cl *Claims, r *http.Request) *Claims {
 	if cl != nil {
 		return cl
 	}
-	if allowAnon {
+	if noAuth {
 		return &Claims{Sub: "anon", Role: "admin"}
 	}
 	ip := clientIP(r)

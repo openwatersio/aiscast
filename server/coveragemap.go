@@ -489,13 +489,20 @@ func (d *coverageData) tile(z, x, y int) []byte {
 var errNoCoverage = errors.New("coverage is not available: no day of it has been loaded")
 
 // serveCoverageTile: GET /v1/coverage/tiles/{z}/{x}/{y} → the coverage cells in one tile, gzipped. The cells
-// carry no vessel identity, so no token is needed and no area cap applies; the tile rate limit bounds how many.
+// carry no vessel identity, so no token is read and no area cap applies; the tile rate limit bounds how many.
+// With ANONYMOUS_ACCESS off the request needs a valid token like every other.
 func (p *Pipeline) serveCoverageTile(w http.ResponseWriter, r *http.Request) {
 	if preflight(w, r, corsHeaders) {
 		return
 	}
 	if p.limited(w, tileLimit, limitKey(r)) {
 		return
+	}
+	if !anonymousAccess {
+		if _, err := p.socketClaims(r); err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
 	}
 	z, x, y, ok := tileCoords(r)
 	if !ok {
@@ -518,7 +525,7 @@ func (p *Pipeline) serveCoverageTile(w http.ResponseWriter, r *http.Request) {
 	b := cache.get(fmt.Sprintf("%s/%d/%d/%d/%d", station, d.loaded, z, x, y), time.Now(), func() []byte {
 		return gzipBytes(d.tile(z, x, y))
 	})
-	writeTile(w, r, b, "public, max-age=3600")
+	writeTile(w, r, b, cacheScope()+", max-age=3600")
 }
 
 // errNoStationCoverage answers a station that heard nothing in the window, an id no station has, or, for a moment,
@@ -575,10 +582,23 @@ func (p *Pipeline) serveCoverageTileJSON(w http.ResponseWriter, r *http.Request)
 	}
 	name, desc, query, bounds, fit := "Open Waters AIS coverage", "Where there are vessel positions from any source", "", []float64{-180, -mercatorLat, 180, mercatorLat}, []float64(nil)
 	if station != "" {
-		name, desc, query, bounds, fit = "Open Waters AIS coverage of "+station, "Where "+station+" heard vessel positions", "?station="+url.QueryEscape(station), d.bounds(0), d.bounds(0.05)
+		name, desc, bounds, fit = "Open Waters AIS coverage of "+station, "Where "+station+" heard vessel positions", d.bounds(0), d.bounds(0.05)
+	}
+	// The tile URL carries the request's key, as the vessel TileJSON's does, so a map that put its token on this
+	// URL fetches the tiles with it.
+	tileQuery := url.Values{}
+	if station != "" {
+		tileQuery.Set("station", station)
+	}
+	if key := r.URL.Query().Get("key"); key != "" {
+		tileQuery.Set("key", key)
+	}
+	if len(tileQuery) > 0 {
+		query = "?" + tileQuery.Encode()
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("Cache-Control", cacheScope()+", max-age=300")
+	varyOnToken(w.Header(), cacheScope())
 	tj := map[string]any{
 		"tilejson":      "3.0.0",
 		"name":          name,

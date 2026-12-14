@@ -19,7 +19,7 @@ import (
 )
 
 func testPipeline(t *testing.T) *Pipeline {
-	allowAnon = true
+	noAuth, anonymousAccess = true, true                       // whatever the shell that runs the tests exports
 	wsConnectLimit = newLimiter("connect", wsConnectLimit.max) // package-level, so connects otherwise accumulate across tests
 	anonConnectLimit = newLimiter("connect", anonConnectLimit.max)
 	httpLimit = newLimiter("http", httpLimit.max) // and requests
@@ -151,7 +151,7 @@ func TestReceiveHTTP(t *testing.T) {
 	}
 	select {
 	case ev := <-sub.ch:
-		if ev.Source != "station:anon" || ev.MMSI != 227006760 { // ALLOW_ANON identity
+		if ev.Source != "station:anon" || ev.MMSI != 227006760 { // INSECURE_NO_AUTH identity
 			t.Errorf("unexpected event %+v", ev)
 		}
 	case <-time.After(time.Second):
@@ -610,8 +610,8 @@ func TestStationDetail(t *testing.T) {
 
 func TestNMEAFeed(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	feeder, _ := signToken(priv, Claims{Kid: kid, Sub: "st1", Role: "feeder", Exp: time.Now().Add(time.Hour).Unix()})
 	personal, _ := signToken(priv, Claims{Kid: kid, Sub: "p", Role: "personal", Exp: time.Now().Add(time.Hour).Unix()})
@@ -753,8 +753,8 @@ func TestV1SSE(t *testing.T) {
 
 func TestV1SSERejections(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false // exercise the anonymous tier's caps rather than ALLOW_ANON's admin claims
-	defer func() { allowAnon = true }()
+	noAuth = false // exercise the anonymous tier's caps rather than INSECURE_NO_AUTH's admin claims
+	defer func() { noAuth = true }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 
@@ -795,8 +795,8 @@ func TestV1SSERejections(t *testing.T) {
 // allowance by alternating transports.
 func TestV1ConnectLimitSharedAcrossTransports(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	anonConnectLimit = newLimiter("connect", 1)
 	defer func() { anonConnectLimit = newLimiter("connect", anonConnectsPerMinute) }()
 	srv := httptest.NewServer(httpHandler(p))
@@ -820,8 +820,8 @@ func TestV1ConnectLimitSharedAcrossTransports(t *testing.T) {
 // dropped reader.
 func TestV1SSEReleasesSlots(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 

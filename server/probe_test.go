@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestProbe(t *testing.T) {
 	saved := probeBoxes
 	probeBoxes = []bbox{{-90, -180, 90, 180}}
 	defer func() { probeBoxes = saved }()
-	go p.probeOnce("ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/stream")
+	go p.probeOnce(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/stream")
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 		time.Sleep(50 * time.Millisecond)
 		p.Ingest(Reception{Source: "t", Station: "t", RecvTime: time.Now(), Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})

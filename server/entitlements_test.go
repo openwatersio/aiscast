@@ -203,8 +203,8 @@ func TestAccountEntitlementClosesWebSockets(t *testing.T) {
 			for _, change := range []string{"expiry", route.limit} {
 				t.Run(change, func(t *testing.T) {
 					p := testPipeline(t)
-					allowAnon = false
-					defer func() { allowAnon = true }()
+					noAuth = false
+					defer func() { noAuth = true }()
 					kid, key := testIssuer(t, p)
 					p.auth.accountIssuer = kid
 					p.auth.entitlements = &entitlementCache{}

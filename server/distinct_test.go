@@ -189,8 +189,8 @@ func TestDistinctTilesPerSlash64(t *testing.T) {
 // Boxes count below the feeder tier only, and a search is not an area query.
 func TestDistinctBoxesBelowFeeder(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	dir := t.TempDir()
 	p.access = newAccessArchive(dir, nil)
 	kid, priv := testIssuer(t, p)
@@ -220,8 +220,8 @@ func TestDistinctBoxesBelowFeeder(t *testing.T) {
 // A token's own request limit exempts it as the rate limits do: rpm 0 from tiles, any rpm from boxes.
 func TestDistinctSkipsOwnRPM(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	dir := t.TempDir()
 	p.access = newAccessArchive(dir, nil)
 	kid, priv := testIssuer(t, p)
@@ -320,8 +320,8 @@ func TestBoxItemTellsPanningFromSweeping(t *testing.T) {
 // Over HTTP an /mcp area call reaches the access log with its count, as /v1/vessels does.
 func TestDistinctMCPAccessLog(t *testing.T) {
 	p := mcpSeed(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	dir := t.TempDir()
 	p.access = newAccessArchive(dir, nil)
 	srv := httptest.NewServer(httpHandler(p))

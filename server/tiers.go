@@ -9,7 +9,8 @@ import (
 )
 
 // Tiers, as documented in docs/limits.md. Tokens exist to bound load and recognise contribution, not to
-// protect data: every limit here is a cost axis (streams, rate, area), never a secret.
+// protect data: every limit here is a cost axis (streams, rate, area), never a secret. ANONYMOUS_ACCESS=off is the
+// exception, where a token is what admits a caller at all.
 
 const (
 	anonConns, anonRate, anonArea             = 2, 20, 100.0 // per address, subscribe only
