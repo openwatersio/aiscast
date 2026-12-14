@@ -80,13 +80,20 @@ func (p *Pipeline) mcpCharge(ctx context.Context, pick func(*Claims) *limiter) e
 	if addr == "" || l == nil || cl.RPM != nil {
 		return nil
 	}
-	ok, wait := l.check(addr, l.max)
-	if ok {
-		return nil
+	refuse := func(l *limiter, byAddr bool, wait time.Duration) error {
+		p.refuse(l.name, tierOf(cl))
+		p.bans.refused(callerFrom(ctx), l, l.max, byAddr)
+		return errors.New(refusalText(l, l.max, tierOf(cl), wait))
 	}
-	p.refuse(l.name, tierOf(cl))
-	p.bans.refused(callerFrom(ctx), l, l.max, true)
-	return errors.New(refusalText(l, l.max, tierOf(cl), wait))
+	if tl := tokenAreaLimitFor(l, addr); tl != nil { // the token's own budget first, as apiBudget counts it
+		if ok, wait := tl.check(cl.Sub, tl.max); !ok {
+			return refuse(tl, false, wait)
+		}
+	}
+	if ok, wait := l.check(addr, l.max); !ok {
+		return refuse(l, true, wait)
+	}
+	return nil
 }
 
 func mcpPtr[T any](v T) *T { return &v }

@@ -952,3 +952,52 @@ func TestBanStateConcurrentSaves(t *testing.T) {
 		t.Errorf("after concurrent saves and a lift: %d %v", n, err)
 	}
 }
+
+// A personal token that floods area queries from one address strikes the address as well as itself, so minting
+// another token does not shed the penalty. One that is past its own budget only because it roams strikes
+// itself alone, even when its subject reads like the address it is at.
+func TestTokenAreaBudgetStrikes(t *testing.T) {
+	p := banPipeline(t)
+	personalAreaLimit, tokenAreaLimit = newLimiter("area", 2), newLimiter("area", 2)
+	t.Cleanup(func() {
+		personalAreaLimit, tokenAreaLimit = newLimiter("area", personalAreaPerMinute), newLimiter("area", personalAreaPerMinute)
+	})
+	kid, priv := testIssuer(t, p)
+	h := httpHandler(p)
+	const area = "/v1/vessels?bbox=49,0,50,1"
+	struck := func(k string) bool {
+		p.bans.mu.Lock()
+		defer p.bans.mu.Unlock()
+		return p.bans.m[k] != nil && p.bans.m[k].strikes > 0
+	}
+
+	flood, _ := signToken(priv, personalClaims(kid, "ed25519:flood", time.Now()))
+	for range 2 + strikeAfter(2) {
+		h.ServeHTTP(httptest.NewRecorder(), reqFrom("GET", area, "198.51.100.40", flood))
+	}
+	if !struck("a:198.51.100.40") || !struck("t:ed25519:flood") {
+		t.Errorf("one token flooding from one address: %v", p.bans.list())
+	}
+
+	// over MCP the same flood is the address's too
+	ctx := context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, &Claims{Sub: "ed25519:mcp", Role: "personal"}), mcpAddrKey{}, "198.51.100.41")
+	ctx = context.WithValue(ctx, callerKey{}, banWho{class: banPersonal, addr: "198.51.100.41", sub: "ed25519:mcp"})
+	for range 2 + strikeAfter(2) {
+		p.mcpCharge(ctx, areaLimitFor)
+	}
+	if !struck("a:198.51.100.41") || !struck("t:ed25519:mcp") {
+		t.Errorf("one token flooding over MCP from one address: %v", p.bans.list())
+	}
+
+	// a token spends its budget at one address, then asks from another whose name is its subject
+	roam, _ := signToken(priv, Claims{Kid: kid, Sub: "198.51.100.43", Role: "personal", Exp: time.Now().Add(time.Hour).Unix()})
+	for range 2 {
+		h.ServeHTTP(httptest.NewRecorder(), reqFrom("GET", area, "198.51.100.42", roam))
+	}
+	for range strikeAfter(2) {
+		h.ServeHTTP(httptest.NewRecorder(), reqFrom("GET", area, "198.51.100.43", roam))
+	}
+	if struck("a:198.51.100.43") || struck("a:198.51.100.42") || !struck("t:198.51.100.43") {
+		t.Errorf("a roaming token past its own budget: %v", p.bans.list())
+	}
+}
