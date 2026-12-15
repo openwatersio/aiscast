@@ -323,20 +323,20 @@ func TestISEDRecordErrorsDoNotStarveRound(t *testing.T) {
 	now := time.Now().UTC()
 	p.ingestPacket("kystverket", "kystverket", now, now, posReport(316061185, 49.3, -123.1))
 	p.ingestPacket("kystverket", "kystverket", now, now, staticCallSign(316061185, "RUBYS STAR", ""))
-	for i := 1; i <= isedRecordFailuresInARow+1; i++ {
+	for i := 1; i <= isedRecordFailuresPerRound+1; i++ {
 		p.ingestPacket("kystverket", "kystverket", now, now, staticCallSign(316000000+uint32(i), "BAD RECORD", ""))
 	}
 	mustFlush(t, p)
 	if n := p.backfillISED(now, srv.URL, time.Minute); n != 0 {
 		t.Fatalf("first round checked %d vessels, want the record-error cap before the valid vessel", n)
 	}
-	if got := requests.Load(); got != int64(isedRecordFailuresInARow) {
-		t.Fatalf("first round made %d asks, want the cap %d", got, isedRecordFailuresInARow)
+	if got := requests.Load(); got != int64(isedRecordFailuresPerRound) {
+		t.Fatalf("first round made %d asks, want the cap %d", got, isedRecordFailuresPerRound)
 	}
 	if n := p.backfillISED(now, srv.URL, time.Minute); n != 1 {
 		t.Fatalf("second round checked %d vessels, want the valid vessel after the deferred records", n)
 	}
-	if got := requests.Load(); got != int64(isedRecordFailuresInARow+2) {
+	if got := requests.Load(); got != int64(isedRecordFailuresPerRound+2) {
 		t.Fatalf("two rounds made %d asks, want deferred records skipped and 2 new asks", got)
 	}
 }
@@ -356,9 +356,9 @@ func TestISEDRecordErrorLimitIsRoundWide(t *testing.T) {
 		fmt.Fprintf(w, `<section id="searchResultsPanel"><p id="searchResultsCount">1 record found</p><table id="searchResults"><thead><tr><th>MMSI</th><th>Vessel name</th><th>Call sign</th></tr></thead><tbody><tr><td>%s</td><td></td><td></td></tr></tbody></table></section><section id="emptySearchResultsPanel" hidden></section>`, mmsi)
 	}))
 	t.Cleanup(srv.Close)
-	oldLimit, oldPause := isedRecordFailuresInARow, isedPause
-	isedRecordFailuresInARow, isedPause = 3, 0
-	t.Cleanup(func() { isedRecordFailuresInARow, isedPause = oldLimit, oldPause })
+	oldLimit, oldPause := isedRecordFailuresPerRound, isedPause
+	isedRecordFailuresPerRound, isedPause = 3, 0
+	t.Cleanup(func() { isedRecordFailuresPerRound, isedPause = oldLimit, oldPause })
 	now := time.Now().UTC()
 	for i := uint32(1); i <= 6; i++ {
 		p.ingestPacket("kystverket", "kystverket", now.Add(-time.Duration(i)*time.Second), now, staticCallSign(316000000+i, "VESSEL", ""))

@@ -42,9 +42,9 @@ var (
 	isedPause = time.Second
 	// isedFailuresInARow ends a round: the service is down, not one vessel's record.
 	isedFailuresInARow = 3
-	// isedRecordFailuresInARow advances past a bounded number of malformed individual records, then
+	// isedRecordFailuresPerRound advances past a bounded number of malformed individual records, then
 	// stops in case the result shape changed for every vessel. Deferred records retry the next day.
-	isedRecordFailuresInARow = 20
+	isedRecordFailuresPerRound = 20
 )
 
 var isedClient = &http.Client{
@@ -462,7 +462,7 @@ func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Dura
 				if deferErr := p.store.deferISED(mmsi, retryAt); deferErr == nil {
 					failed = 0
 					recordFailures++
-					if recordFailures >= isedRecordFailuresInARow {
+					if recordFailures >= isedRecordFailuresPerRound {
 						return n
 					}
 					continue
