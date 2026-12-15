@@ -474,7 +474,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: ISED rounds are failing and no vessel has been checked in two days
-          description: The registry endpoint is refusing every ask. journalctl -u aiscast | grep 'ised:' on the box for the error, and mind the pending bulk-access request before raising the rate.
+          description: The registry has not produced a successful answer while asks are failing. journalctl -u aiscast | grep 'ised:' on the box for the error, and mind the pending bulk-access request before raising the rate.
 
       # A station is flagged when its impossible jumps cover at least 5 vessels and 5% of what it heard in a day.
       # Nothing acts on that but this alert. The gauge is absent while the station figures are stale, and a

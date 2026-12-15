@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,7 +63,7 @@ func TestISEDRoundsAndServe(t *testing.T) {
 	mustFlush(t, p)
 	// Historical import writes the same vessel-record shape directly; keep its shorter group identity
 	// out of the registry queue too.
-	if _, err := p.store.db.Exec(`INSERT INTO vessels (mmsi, name, kind, flag, seen, first_seen) VALUES (31600001, 'GROUP', 'vessel', 'CA', ?, ?)`, now.UnixMilli(), now.UnixMilli()); err != nil {
+	if _, err := p.store.db.Exec(`INSERT INTO vessels (mmsi, name, kind, flag, seen, first_seen) VALUES (31600001, 'GROUP', 'vessel', 'CA', ?, ?); INSERT INTO ised (mmsi, name, callsign, checked_at) VALUES (31600001, 'STALE GROUP', 'CGROUP', 1)`, now.UnixMilli(), now.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	var shortIdentities int
@@ -116,6 +117,9 @@ func TestISEDRoundsAndServe(t *testing.T) {
 	if err := p.loadISEDStats(); err != nil || p.ised.ships.Load() != 1 {
 		t.Errorf("stats from boot: %d, %v", p.ised.ships.Load(), err)
 	}
+	if got := p.isedOf(31600001); len(got) != 0 {
+		t.Errorf("served legacy non-ship registration: %+v", got)
+	}
 }
 
 func TestISEDReadsColumnsByHeader(t *testing.T) {
@@ -127,6 +131,21 @@ func TestISEDReadsColumnsByHeader(t *testing.T) {
 	ship, err := fetchISED(t.Context(), srv.URL, 316061185)
 	if err != nil || ship.Name != "RUBY'S STAR" || ship.CallSign != "" {
 		t.Fatalf("ship %+v, err %v", ship, err)
+	}
+}
+
+func TestISEDRejectsRedirect(t *testing.T) {
+	miss := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<section id="searchResultsPanel"><p id="searchResultsCount">No records found</p><table id="searchResults"><thead><tr><th>MMSI</th><th>Vessel name</th><th>Call sign</th></tr></thead><tbody></tbody></table></section><section id="emptySearchResultsPanel" hidden></section>`)
+	}))
+	t.Cleanup(miss.Close)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, miss.URL, http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
+	if _, err := fetchISED(t.Context(), redirect.URL, 316061185); err == nil || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("redirect accepted as a registry answer: %v", err)
 	}
 }
 
@@ -218,6 +237,8 @@ func TestISEDRejectsAmbiguousHTML(t *testing.T) {
 		"false empty":      open + `<p id="searchResultsCount">1 record found</p><table id="searchResults">` + header + `<tbody></tbody></table>` + close + complete,
 		"duplicate result": empty + hit + complete,
 		"early completion": complete + hit,
+		"row in header":    strings.Replace(empty, `<tbody></tbody>`, `<tr><td>316061185</td><td>RUBY'S STAR</td><td>CFN5678</td></tr><tbody></tbody>`, 1),
+		"row in footer":    strings.Replace(empty, `</table>`, `<tfoot><tr><td>316061185</td><td>RUBY'S STAR</td><td>CFN5678</td></tr></tfoot></table>`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -317,6 +338,37 @@ func TestISEDRecordErrorsDoNotStarveRound(t *testing.T) {
 	}
 	if got := requests.Load(); got != int64(isedRecordFailuresInARow+2) {
 		t.Fatalf("two rounds made %d asks, want deferred records skipped and 2 new asks", got)
+	}
+}
+
+func TestISEDRecordErrorLimitIsRoundWide(t *testing.T) {
+	p := storePipeline(t)
+	requests := &atomic.Int64{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		mmsi := r.URL.Query().Get("mmsi")
+		n, _ := strconv.ParseUint(mmsi, 10, 32)
+		if n%2 == 0 {
+			fmt.Fprint(w, `<section id="searchResultsPanel"><p id="searchResultsCount">No records found</p><table id="searchResults"><thead><tr><th>MMSI</th><th>Vessel name</th><th>Call sign</th></tr></thead><tbody></tbody></table></section><section id="emptySearchResultsPanel" hidden></section>`)
+			return
+		}
+		fmt.Fprintf(w, `<section id="searchResultsPanel"><p id="searchResultsCount">1 record found</p><table id="searchResults"><thead><tr><th>MMSI</th><th>Vessel name</th><th>Call sign</th></tr></thead><tbody><tr><td>%s</td><td></td><td></td></tr></tbody></table></section><section id="emptySearchResultsPanel" hidden></section>`, mmsi)
+	}))
+	t.Cleanup(srv.Close)
+	oldLimit, oldPause := isedRecordFailuresInARow, isedPause
+	isedRecordFailuresInARow, isedPause = 3, 0
+	t.Cleanup(func() { isedRecordFailuresInARow, isedPause = oldLimit, oldPause })
+	now := time.Now().UTC()
+	for i := uint32(1); i <= 6; i++ {
+		p.ingestPacket("kystverket", "kystverket", now.Add(-time.Duration(i)*time.Second), now, staticCallSign(316000000+i, "VESSEL", ""))
+	}
+	mustFlush(t, p)
+	if n := p.backfillISED(now, srv.URL, time.Minute); n != 2 {
+		t.Fatalf("checked %d valid records before round-wide malformed-record limit, want 2", n)
+	}
+	if got := requests.Load(); got != 5 {
+		t.Fatalf("made %d requests, want stop at the third malformed record after 5 total", got)
 	}
 }
 

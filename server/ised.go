@@ -47,7 +47,12 @@ var (
 	isedRecordFailuresInARow = 20
 )
 
-var isedClient = &http.Client{Timeout: time.Minute}
+var isedClient = &http.Client{
+	Timeout: time.Minute,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // isedRecordError is a malformed record in an otherwise recognizable response. It must not let a
 // few permanently bad records at the head of the queue stop checks for every older vessel.
@@ -65,7 +70,7 @@ type isedShip struct {
 	MMSI      uint32
 	Name      string
 	CallSign  string
-	checkedAt int64 // unix ms of the last ask
+	checkedAt int64 // unix ms of the last good answer, or a synthetic value that schedules a malformed-record retry
 }
 
 // isedStats is read by /metrics.
@@ -140,8 +145,15 @@ func fetchISED(ctx context.Context, endpoint string, mmsi uint32) (*isedShip, er
 		countPanel.Parent != complete.Parent || !htmlPrecedesSibling(countPanel, complete) {
 		return nil, fmt.Errorf("%d: unrelated search result elements", mmsi)
 	}
-	headerRow := htmlFirstElement(htmlFirstElement(table, "thead"), "tr")
-	headers := htmlChildElements(headerRow, "th", "td")
+	sections := htmlChildElements(table, "thead", "tbody", "tfoot")
+	if len(sections) != 2 || sections[0].Data != "thead" || sections[1].Data != "tbody" {
+		return nil, fmt.Errorf("%d: unrecognized search results table", mmsi)
+	}
+	headerRows := htmlChildElements(sections[0], "tr")
+	if len(headerRows) != 1 {
+		return nil, fmt.Errorf("%d: unrecognized search results header", mmsi)
+	}
+	headers := htmlChildElements(headerRows[0], "th", "td")
 	if len(headers) == 0 {
 		return nil, fmt.Errorf("%d: search results header missing", mmsi)
 	}
@@ -160,10 +172,7 @@ func fetchISED(ctx context.Context, endpoint string, mmsi uint32) (*isedShip, er
 		return nil, fmt.Errorf("%d: unrecognized search results columns", mmsi)
 	}
 
-	var rows []*html.Node
-	for _, tbody := range htmlChildElements(table, "tbody") {
-		rows = append(rows, htmlChildElements(tbody, "tr")...)
-	}
+	rows := htmlChildElements(sections[1], "tr")
 	want := strconv.FormatUint(uint64(mmsi), 10)
 	var match *isedShip
 	for _, row := range rows {
@@ -193,9 +202,6 @@ func fetchISED(ctx context.Context, endpoint string, mmsi uint32) (*isedShip, er
 		}
 		if strings.ContainsRune(match.Name, utf8.RuneError) || strings.ContainsRune(match.CallSign, utf8.RuneError) {
 			return nil, isedBadRecord(mmsi, "search result contains invalid text")
-		}
-		if utf8.RuneCountInString(match.Name) > 55 || utf8.RuneCountInString(match.CallSign) > 10 {
-			return nil, isedBadRecord(mmsi, "search result fields exceed their form limits")
 		}
 		return match, nil
 	}
@@ -333,7 +339,8 @@ func (s *store) isedByMMSI(mmsis []uint32) (map[uint32]*isedShip, error) {
 	for i, m := range mmsis {
 		args[i] = m
 	}
-	rows, err := s.db.Query(`SELECT mmsi, name, callsign, checked_at FROM ised WHERE name != '' AND mmsi IN (?`+
+	rows, err := s.db.Query(`SELECT mmsi, name, callsign, checked_at FROM ised
+		WHERE name != '' AND mmsi BETWEEN 316000000 AND 316999999 AND mmsi IN (?`+
 		strings.Repeat(",?", len(mmsis)-1)+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -349,8 +356,8 @@ func (s *store) isedByMMSI(mmsis []uint32) (map[uint32]*isedShip, error) {
 	return out, rows.Err()
 }
 
-// isedDueSQL is the round's due query, a named constant so the plan test can hold it to its indexes:
-// the nine-digit Canadian ship identities the network has heard that were never asked about, or not
+// isedDueSQL is the round's due query: the nine-digit Canadian ship identities the network has heard
+// that were never asked about, or not
 // in a season, most recently heard first. Shorter group and coast identities need leading zeroes the
 // numeric vessel record does not retain, and the public form accepts nine-digit ship MMSIs.
 const isedDueSQL = `SELECT v.mmsi FROM vessels v LEFT JOIN ised i ON i.mmsi = v.mmsi
@@ -395,7 +402,7 @@ func (p *Pipeline) isedOf(mmsis ...uint32) map[uint32]*isedShip {
 // rounds off.
 func (p *Pipeline) loadISEDStats() error {
 	var n int64
-	if err := p.store.db.QueryRow(`SELECT count(*) FROM ised WHERE name != ''`).Scan(&n); err != nil {
+	if err := p.store.db.QueryRow(`SELECT count(*) FROM ised WHERE name != '' AND mmsi BETWEEN 316000000 AND 316999999`).Scan(&n); err != nil {
 		return err
 	}
 	p.ised.ships.Store(n)
@@ -433,7 +440,7 @@ func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Dura
 		}
 		log.Printf("ised: checked %d Canadian vessels", n)
 	}()
-	failed, recordFailed := 0, 0
+	failed, recordFailures := 0, 0
 	for i, mmsi := range due {
 		if i > 0 {
 			select {
@@ -454,8 +461,8 @@ func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Dura
 				retryAt := now.Add(-(isedRecheck - isedRecordRetry))
 				if deferErr := p.store.deferISED(mmsi, retryAt); deferErr == nil {
 					failed = 0
-					recordFailed++
-					if recordFailed >= isedRecordFailuresInARow {
+					recordFailures++
+					if recordFailures >= isedRecordFailuresInARow {
 						return n
 					}
 					continue
@@ -463,13 +470,12 @@ func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Dura
 					log.Printf("ised: defer %d: %v", mmsi, deferErr)
 				}
 			}
-			recordFailed = 0
 			if failed++; failed >= isedFailuresInARow {
 				return n
 			}
 			continue
 		}
-		failed, recordFailed = 0, 0
+		failed = 0
 		n++
 		p.ised.checked.Add(1)
 	}
