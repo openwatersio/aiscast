@@ -8,24 +8,32 @@ package main
 // Serving reads only the table. Crown copyright; the per-vessel credit names the database.
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
 )
 
 const (
-	isedEndpoint = "https://ised-isde.canada.ca/mmsi-ismm/api/ship"
+	isedEndpoint = "https://ised-isde.canada.ca/mmsi-ismm/forms/public/ship/view/search-results"
 	isedLicense  = "Crown copyright (Canada)"
 	// isedRecheck is how long an answer stands, found or not: registrations change on the timescale of
 	// boat sales, and a vessel with no record may get one.
-	isedRecheck = 90 * 24 * time.Hour
+	isedRecheck     = 90 * 24 * time.Hour
+	isedRecordRetry = 24 * time.Hour
 )
 
 var (
@@ -34,9 +42,22 @@ var (
 	isedPause = time.Second
 	// isedFailuresInARow ends a round: the service is down, not one vessel's record.
 	isedFailuresInARow = 3
+	// isedRecordFailuresInARow advances past a bounded number of malformed individual records, then
+	// stops in case the result shape changed for every vessel. Deferred records retry the next day.
+	isedRecordFailuresInARow = 20
 )
 
 var isedClient = &http.Client{Timeout: time.Minute}
+
+// isedRecordError is a malformed record in an otherwise recognizable response. It must not let a
+// few permanently bad records at the head of the queue stop checks for every older vessel.
+type isedRecordError struct{ err error }
+
+func (e *isedRecordError) Error() string { return e.err.Error() }
+
+func isedBadRecord(mmsi uint32, problem string) error {
+	return &isedRecordError{err: fmt.Errorf("%d: %s", mmsi, problem)}
+}
 
 // isedShip is one answer from the database, which can be that there is no record: a row with an empty
 // name is a vessel ISED was asked about and had nothing for.
@@ -55,12 +76,20 @@ type isedStats struct {
 // fetchISED asks the database about one MMSI. A vessel with no record answers an empty ship, which is
 // still an answer worth keeping.
 func fetchISED(ctx context.Context, endpoint string, mmsi uint32) (*isedShip, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?mmsi="+strconv.FormatUint(uint64(mmsi), 10), nil)
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("mmsi", strconv.FormatUint(uint64(mmsi), 10))
+	q.Set("lang", "en")
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", wikidataUserAgent)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", "text/html")
 	res, err := isedClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -69,24 +98,211 @@ func fetchISED(ctx context.Context, endpoint string, mmsi uint32) (*isedShip, er
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%d: %s", mmsi, res.Status)
 	}
-	var answer struct {
-		Records []struct {
-			MMSI     string `json:"mmsi"` // served with stray spaces: " 316061185"
-			Name     string `json:"vesselName"`
-			CallSign string `json:"callSign"`
-		} `json:"records"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&answer); err != nil {
+	const maxResponse = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
+	if err != nil {
 		return nil, fmt.Errorf("%d: %w", mmsi, err)
 	}
-	out := &isedShip{MMSI: mmsi}
-	for _, r := range answer.Records {
-		if strings.TrimSpace(r.MMSI) == strconv.FormatUint(uint64(mmsi), 10) {
-			out.Name, out.CallSign = strings.TrimSpace(r.Name), strings.TrimSpace(r.CallSign)
-			break
+	if len(body) > maxResponse {
+		return nil, fmt.Errorf("%d: response exceeds %d bytes", mmsi, maxResponse)
+	}
+	mediaType, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || mediaType != "text/html" {
+		return nil, fmt.Errorf("%d: unexpected Content-Type %q", mmsi, res.Header.Get("Content-Type"))
+	}
+	var decoded io.Reader = bytes.NewReader(body)
+	if label := params["charset"]; label != "" {
+		_, canonical := charset.Lookup(label)
+		if canonical == "utf-8" && !utf8.Valid(body) {
+			return nil, fmt.Errorf("%d: response declares UTF-8 but contains invalid bytes", mmsi)
+		}
+		decoded, err = charset.NewReaderLabel(label, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("%d: decode response: %w", mmsi, err)
+		}
+	} else if !utf8.Valid(body) {
+		return nil, fmt.Errorf("%d: response has no charset and is not UTF-8", mmsi)
+	}
+	doc, err := html.Parse(decoded)
+	if err != nil {
+		return nil, fmt.Errorf("%d: %w", mmsi, err)
+	}
+	// The empty panel follows the table on both hit and miss pages. Requiring each result id exactly
+	// once prevents the HTML parser's recovery, or duplicate fragments, from becoming a negative.
+	complete, completeOK := htmlUniqueElementByID(doc, "emptySearchResultsPanel")
+	countNode, countOK := htmlUniqueElementByID(doc, "searchResultsCount")
+	table, tableOK := htmlUniqueElementByID(doc, "searchResults")
+	if !completeOK || !countOK || !tableOK || complete.Data != "section" || table.Data != "table" {
+		return nil, fmt.Errorf("%d: incomplete or ambiguous search results page", mmsi)
+	}
+	countPanel := htmlAncestorByID(countNode, "searchResultsPanel")
+	if countPanel == nil || countPanel != htmlAncestorByID(table, "searchResultsPanel") ||
+		countPanel.Parent != complete.Parent || !htmlPrecedesSibling(countPanel, complete) {
+		return nil, fmt.Errorf("%d: unrelated search result elements", mmsi)
+	}
+	headerRow := htmlFirstElement(htmlFirstElement(table, "thead"), "tr")
+	headers := htmlChildElements(headerRow, "th", "td")
+	if len(headers) == 0 {
+		return nil, fmt.Errorf("%d: search results header missing", mmsi)
+	}
+	columns := map[string]int{}
+	for i, header := range headers {
+		name := htmlText(header)
+		if _, duplicate := columns[name]; duplicate {
+			return nil, fmt.Errorf("%d: duplicate search results column %q", mmsi, name)
+		}
+		columns[name] = i
+	}
+	mmsiColumn, mmsiOK := columns["MMSI"]
+	nameColumn, nameOK := columns["Vessel name"]
+	callSignColumn, callSignOK := columns["Call sign"]
+	if !mmsiOK || !nameOK || !callSignOK {
+		return nil, fmt.Errorf("%d: unrecognized search results columns", mmsi)
+	}
+
+	var rows []*html.Node
+	for _, tbody := range htmlChildElements(table, "tbody") {
+		rows = append(rows, htmlChildElements(tbody, "tr")...)
+	}
+	want := strconv.FormatUint(uint64(mmsi), 10)
+	var match *isedShip
+	for _, row := range rows {
+		cells := htmlChildElements(row, "th", "td")
+		if len(cells) != len(headers) {
+			return nil, fmt.Errorf("%d: unrecognized search result row", mmsi)
+		}
+		if htmlText(cells[mmsiColumn]) != want {
+			continue
+		}
+		if match != nil {
+			return nil, fmt.Errorf("%d: duplicate search results", mmsi)
+		}
+		match = &isedShip{
+			MMSI:     mmsi,
+			Name:     htmlText(cells[nameColumn]),
+			CallSign: htmlText(cells[callSignColumn]),
 		}
 	}
-	return out, nil
+	count := htmlText(countNode)
+	if match != nil {
+		if count != "1 record found" || len(rows) != 1 {
+			return nil, fmt.Errorf("%d: contradictory search results", mmsi)
+		}
+		if match.Name == "" {
+			return nil, isedBadRecord(mmsi, "search result has no vessel name")
+		}
+		if strings.ContainsRune(match.Name, utf8.RuneError) || strings.ContainsRune(match.CallSign, utf8.RuneError) {
+			return nil, isedBadRecord(mmsi, "search result contains invalid text")
+		}
+		if utf8.RuneCountInString(match.Name) > 55 || utf8.RuneCountInString(match.CallSign) > 10 {
+			return nil, isedBadRecord(mmsi, "search result fields exceed their form limits")
+		}
+		return match, nil
+	}
+	if len(rows) != 0 {
+		return nil, fmt.Errorf("%d: search results did not contain the requested MMSI", mmsi)
+	}
+	if count != "No records found" {
+		return nil, fmt.Errorf("%d: search results did not confirm an empty result", mmsi)
+	}
+	return &isedShip{MMSI: mmsi}, nil
+}
+
+func htmlUniqueElementByID(n *html.Node, id string) (*html.Node, bool) {
+	var found *html.Node
+	count := 0
+	var countMatches func(*html.Node)
+	countMatches = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			for _, a := range n.Attr {
+				if a.Key == "id" && a.Val == id {
+					count++
+					if count == 1 {
+						found = n
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			countMatches(c)
+		}
+	}
+	found = nil
+	countMatches(n)
+	return found, count == 1
+}
+
+func htmlAncestorByID(n *html.Node, id string) *html.Node {
+	for n = n.Parent; n != nil; n = n.Parent {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		for _, a := range n.Attr {
+			if a.Key == "id" && a.Val == id {
+				return n
+			}
+		}
+	}
+	return nil
+}
+
+func htmlPrecedesSibling(first, second *html.Node) bool {
+	for n := first.NextSibling; n != nil; n = n.NextSibling {
+		if n == second {
+			return true
+		}
+	}
+	return false
+}
+
+func htmlFirstElement(n *html.Node, name string) *html.Node {
+	if n == nil {
+		return nil
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == name {
+			return c
+		}
+		if found := htmlFirstElement(c, name); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+func htmlChildElements(n *html.Node, names ...string) []*html.Node {
+	if n == nil {
+		return nil
+	}
+	wanted := map[string]bool{}
+	for _, name := range names {
+		wanted[name] = true
+	}
+	var out []*html.Node
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && wanted[c.Data] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func htmlText(n *html.Node) string {
+	var b strings.Builder
+	var visit func(*html.Node)
+	visit = func(n *html.Node) {
+		if n == nil {
+			return
+		}
+		if n.Type == html.TextNode {
+			b.WriteString(n.Data)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			visit(c)
+		}
+	}
+	visit(n)
+	return strings.Join(strings.Fields(b.String()), " ")
 }
 
 // ---- the store ----
@@ -96,6 +312,14 @@ func (s *store) setISED(v *isedShip, at time.Time) error {
 	_, err := s.db.Exec(`INSERT INTO ised (mmsi, name, callsign, checked_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT (mmsi) DO UPDATE SET name = excluded.name, callsign = excluded.callsign, checked_at = excluded.checked_at`,
 		v.MMSI, v.Name, v.CallSign, at.UnixMilli())
+	return err
+}
+
+// deferISED keeps a malformed record out of the next rounds without treating it as a confirmed miss.
+// An existing good registration stays available while the record waits for its shorter retry.
+func (s *store) deferISED(mmsi uint32, retryAt time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO ised (mmsi, name, callsign, checked_at) VALUES (?, '', '', ?)
+		ON CONFLICT (mmsi) DO UPDATE SET checked_at = excluded.checked_at`, mmsi, retryAt.UnixMilli())
 	return err
 }
 
@@ -126,10 +350,12 @@ func (s *store) isedByMMSI(mmsis []uint32) (map[uint32]*isedShip, error) {
 }
 
 // isedDueSQL is the round's due query, a named constant so the plan test can hold it to its indexes:
-// the CA-flag vessels the network has heard that were never asked about, or not in a season, most
-// recently heard first.
+// the nine-digit Canadian ship identities the network has heard that were never asked about, or not
+// in a season, most recently heard first. Shorter group and coast identities need leading zeroes the
+// numeric vessel record does not retain, and the public form accepts nine-digit ship MMSIs.
 const isedDueSQL = `SELECT v.mmsi FROM vessels v LEFT JOIN ised i ON i.mmsi = v.mmsi
-	WHERE v.flag = 'CA' AND v.kind = 'vessel' AND (i.mmsi IS NULL OR i.checked_at < ?)
+	WHERE v.flag = 'CA' AND v.kind = 'vessel' AND v.mmsi BETWEEN 316000000 AND 316999999
+		AND (i.mmsi IS NULL OR i.checked_at < ?)
 	ORDER BY v.seen DESC, v.mmsi LIMIT 2000`
 
 func (s *store) isedDue(ctx context.Context, cutoff time.Time) ([]uint32, error) {
@@ -186,9 +412,9 @@ func (p *Pipeline) runISED(endpoint string) {
 }
 
 // backfillISED asks about the vessels that are due, one at a time, until none are left or budget runs
-// out. A vessel whose ask fails is passed over until the next round; isedFailuresInARow failures end
-// the round.
-func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Duration) int {
+// out. Service failures wait for the next round. A malformed individual record waits a day, while a
+// bounded run can advance past it without either starving older vessels or treating it as a miss.
+func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Duration) (n int) {
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	due, err := p.store.isedDue(ctx, now.Add(-isedRecheck))
@@ -196,7 +422,18 @@ func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Dura
 		log.Printf("ised: %v", err)
 		return 0
 	}
-	n, failed := 0, 0
+	defer func() {
+		if n == 0 {
+			return
+		}
+		// Recount on every exit after a write. A recheck can replace a positive answer with an
+		// empty one, and a later failure or the round budget must not leave the gauge stale.
+		if err := p.loadISEDStats(); err != nil {
+			log.Printf("ised: %v", err)
+		}
+		log.Printf("ised: checked %d Canadian vessels", n)
+	}()
+	failed, recordFailed := 0, 0
 	for i, mmsi := range due {
 		if i > 0 {
 			select {
@@ -212,26 +449,33 @@ func (p *Pipeline) backfillISED(now time.Time, endpoint string, budget time.Dura
 		if err != nil {
 			p.ised.failures.Add(1)
 			log.Printf("ised: %v", err)
+			var recordErr *isedRecordError
+			if errors.As(err, &recordErr) {
+				retryAt := now.Add(-(isedRecheck - isedRecordRetry))
+				if deferErr := p.store.deferISED(mmsi, retryAt); deferErr == nil {
+					failed = 0
+					recordFailed++
+					if recordFailed >= isedRecordFailuresInARow {
+						return n
+					}
+					continue
+				} else {
+					log.Printf("ised: defer %d: %v", mmsi, deferErr)
+				}
+			}
+			recordFailed = 0
 			if failed++; failed >= isedFailuresInARow {
 				return n
 			}
 			continue
 		}
-		failed = 0
+		failed, recordFailed = 0, 0
 		n++
 		p.ised.checked.Add(1)
-	}
-	if n > 0 {
-		// The gauge is recounted from the table rather than incremented per answer: a recheck updates
-		// a row without changing the count, and a record can also disappear.
-		if err := p.loadISEDStats(); err != nil {
-			log.Printf("ised: %v", err)
-		}
-		log.Printf("ised: checked %d Canadian vessels", n)
 	}
 	return n
 }
 
-// isedSearchPage is the public search the data comes from, for the credit. The page reads no URL
-// parameters, so there is no per-vessel link; a reader pastes the MMSI.
-const isedSearchPage = "https://ised-isde.canada.ca/mmsi-ismm/eng/shipSearch.html"
+// isedSearchPage is the public search form the data comes from, for the credit. It is stable across
+// vessels; a reader pastes the MMSI to inspect an individual result.
+const isedSearchPage = "https://ised-isde.canada.ca/mmsi-ismm/forms/public/ship/view/search-criteria?lang=en"
