@@ -4,9 +4,9 @@
 
 You can add your boat's station to your Open Waters account from the plugin's settings.
 
-- Plugin Config has a link, **Claim this AIS station on Open Waters…**, at the bottom. It opens Open Waters, where you sign in and confirm the station, with no token to copy. Sharing still needs no account. The link shows on Signal K server 2.19 or later, and the README has the address to open on older servers.
-- The contributor agreement in Plugin Config is a link, on Signal K server 2.19 or later.
-- When the boat's key file cannot be read, the plugin stops and reports the error, and starts again once you restart it. It used to make a new key, which made a new station.
+- Plugin Config has a link, **Claim this AIS station on Open Waters…**, at the bottom. It opens Open Waters, where you sign in and confirm the station, with no token to copy. Sharing still needs no account. The link shows on Signal K server 2.19 or later, and the README has the address to open on older servers. [#474](https://github.com/openwatersio/aiscast/pull/474)
+- The contributor agreement in Plugin Config is a link, on Signal K server 2.19 or later. [#474](https://github.com/openwatersio/aiscast/pull/474)
+- When the boat's key file cannot be read, the plugin stops and reports the error, and starts again once you restart it. It used to make a new key, which made a new station. [#474](https://github.com/openwatersio/aiscast/pull/474)
 
 ## 0.8.1
 
