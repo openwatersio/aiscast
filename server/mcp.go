@@ -23,7 +23,7 @@ import (
 
 // mcpVersion is the tool-set version clients see; server.json at the repo root carries the same number
 // and the two are checked against each other in mcp_test.go. Bump on any change to a tool or its schema.
-const mcpVersion = "0.19.0"
+const mcpVersion = "0.20.0"
 
 const (
 	mcpDefaultLimit    = 50  // rows per call unless asked; ~120 B of JSON each keeps a page under 10k tokens
@@ -41,6 +41,7 @@ const mcpInstructions = `Open Waters AIS (https://openwaters.io/ais/) is the ope
 - Destination, ETA, draught, dimensions, call sign, and IMO come from a vessel's static data, which it sends every six minutes, so a vessel heard for the first time may lack them. Flag comes from the MMSI's maritime identification digits and is present when those are known. The ETA gives the month and day of the next expected arrival, without a year.
 - Anonymous calls may cover 100 square degrees and look up 10 vessels by MMSI per call. A free personal token from ` + mcpTokenURL + `, sent as an Authorization: Bearer header, raises that to 400 square degrees and 50 vessels. A tool says so when a call exceeds its limit, with how long until the limit allows it. A caller that keeps calling past a limit is refused every request for a penalty that grows with each repeat, from one minute to a day; the refusal gives the time left.
 - Looking vessels up by IMO number needs a feeder or partner token; every tier sees the IMO in the vessels it gets back. A feeder token is a personal token whose station feeds the network. One IMO can be reported by several vessels: a ship that changed flag keeps its IMO under a new MMSI, and some vessels send placeholder numbers such as 1234567.
+- Looking vessels up by ENI, the eight-digit European number of an inland vessel, needs no special token. An ENI comes from the Inland AIS static message, so only sources that carry binary messages supply it (volunteer stations, Kystverket, aisstream.io), and a vessel is found by ENI only once that message has been heard. One ENI can be reported by several vessels.
 - The credit lines in each result's attribution field are required wherever the data is displayed.
 - A supplement to onboard AIS, never a substitute, and not for safety of navigation.
 - get_vessel_track answers where a vessel has been, up to a year per call.
@@ -115,7 +116,7 @@ func newMCPService(p *Pipeline) *mcpService {
 			SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) { c.TTLMs, c.CacheScope = 3600_000, "public" },
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_vessels", Title: "Vessels by MMSI", Annotations: ro("Vessels by MMSI"),
-		Description: "Last known position and particulars of specific vessels by MMSI (Maritime Mobile Service Identity), or by IMO number with a feeder or partner token: the last report heard for each, however long ago, with destination, ETA, draught, and dimensions once its static data has been heard, and which identifiers match no vessel the network has heard. A vessel whose IMO number has a Wikidata item also carries its type, builder, year built, tonnage, registered dimensions, registry, home port, owner, operator, former names, and Wikipedia and Commons links from there, and a documented US vessel its service type, status, official number, registered dimensions, and tonnage from the US Coast Guard."},
+		Description: "Last known position and particulars of specific vessels by MMSI (Maritime Mobile Service Identity), or by IMO number with a feeder or partner token, or by ENI (the eight-digit European number of an inland vessel) with any token: the last report heard for each, however long ago, with destination, ETA, draught, and dimensions once its static data has been heard, and which identifiers match no vessel the network has heard. A vessel whose IMO number has a Wikidata item also carries its type, builder, year built, tonnage, registered dimensions, registry, home port, owner, operator, former names, and Wikipedia and Commons links from there, and a documented US vessel its service type, status, official number, registered dimensions, and tonnage from the US Coast Guard."},
 		p.mcpGetVessels)
 	mcp.AddTool(s, &mcp.Tool{Name: "find_vessels_in_area", Title: "Vessels in an area", Annotations: ro("Vessels in an area"),
 		Description: "Vessels currently inside a latitude/longitude bounding box, newest report first, with optional kind and ship-type filters. Anonymous calls may cover 100 square degrees per call."},
@@ -124,7 +125,7 @@ func newMCPService(p *Pipeline) *mcpService {
 		Description: "Vessels within a radius (default 10 NM, maximum 50) of a point or of another vessel's last known position, nearest first, each with distance and bearing from the centre."},
 		p.mcpFindNear)
 	mcp.AddTool(s, &mcp.Tool{Name: "search_vessels_by_name", Title: "Search vessels by name", Annotations: ro("Search vessels by name"),
-		Description: "Vessels whose name contains the text, case-insensitive, among every vessel the network has heard, each with its MMSI and last known position when available. An optional bounding box narrows the search. With a feeder or partner token, text of the form IMO 9241061 finds the vessels reporting that IMO number, and a bare seven-digit number finds them ahead of the name matches."},
+		Description: "Vessels whose name contains the text, case-insensitive, among every vessel the network has heard, each with its MMSI and last known position when available. An optional bounding box narrows the search. With a feeder or partner token, text of the form IMO 9241061 finds the vessels reporting that IMO number, and a bare seven-digit number finds them ahead of the name matches. With any token, text of the form ENI 02103547 finds the vessels reporting that ENI, and a bare eight-digit number finds them ahead of the name matches."},
 		p.mcpSearchByName)
 	mcp.AddTool(s, &mcp.Tool{Name: "get_vessel_track", Title: "Where a vessel has been", Annotations: ro("Where a vessel has been"),
 		Description: "The positions heard from one vessel over a time range, oldest first, with speed, course, and navigational status. Positions implying an impossible speed for the vessel are left out. A vessel can be identified by MMSI, or by IMO with a feeder or partner token. A call covers up to a year. By default the track is simplified by shape: the positions that hold its path, with breaks where the vessel went unheard; interval_minutes asks for even spacing instead."},
@@ -210,9 +211,10 @@ type mcpVessel struct {
 type mcpVessels struct {
 	Vessels     []mcpVessel       `json:"vessels"`
 	Total       int               `json:"total" jsonschema:"vessels matched before the limit was applied"`
-	Truncated   bool              `json:"truncated" jsonschema:"true when rows were left out: total exceeds the rows returned, or an IMO number is reported by more than the 10 vessels returned for it"`
+	Truncated   bool              `json:"truncated" jsonschema:"true when rows were left out: total exceeds the rows returned, or an IMO number or ENI is reported by more than the 10 vessels returned for it"`
 	Unknown     []uint32          `json:"unknown_mmsi,omitempty" jsonschema:"requested MMSIs matching no vessel the network has heard"`
 	UnknownIMO  []uint32          `json:"unknown_imo,omitempty" jsonschema:"requested IMO numbers matching no vessel the network has heard"`
+	UnknownENI  []string          `json:"unknown_eni,omitempty" jsonschema:"requested ENIs matching no vessel the network has heard"`
 	Attribution map[string]string `json:"attribution" jsonschema:"attribution required when displaying the rows, by source kind"`
 }
 
@@ -418,17 +420,22 @@ func mcpCheckBoxes(cl *Claims, boxes []bbox) error {
 	return errors.New(msg)
 }
 
-func mcpCheckMMSIs(cl *Claims, mmsis, imos int) error {
-	n := mmsis + imos
+func mcpCheckMMSIs(cl *Claims, mmsis, imos, enis int) error {
+	n := mmsis + imos + enis
 	if n == 0 {
-		return errors.New("give at least one mmsi or imo")
+		return errors.New("give at least one mmsi, imo, or eni")
 	}
 	if cl.allowsMMSIs(n) {
 		return nil
 	}
 	what := "MMSIs"
-	if imos > 0 {
+	switch {
+	case imos > 0 && enis > 0:
+		what = "MMSIs, IMO numbers, and ENIs"
+	case imos > 0:
 		what = "MMSIs and IMO numbers"
+	case enis > 0:
+		what = "MMSIs and ENIs"
 	}
 	msg := fmt.Sprintf("%d %s requested; this key allows %d per call. Split the list", n, what, cl.MMSIs)
 	if cl.Role == "anonymous" {
@@ -442,6 +449,7 @@ func mcpCheckMMSIs(cl *Claims, mmsis, imos int) error {
 type mcpGetIn struct {
 	MMSI []uint32 `json:"mmsi,omitempty" jsonschema:"MMSIs to look up; anonymous calls may pass 10 identifiers per call, a personal token 50"`
 	IMO  []uint32 `json:"imo,omitempty" jsonschema:"IMO numbers to look up, counted with mmsi against the same cap; needs a feeder or partner token. Each returns up to 10 vessels that reported it, most recently heard first, and a vessel is found by IMO only once its static data has been heard"`
+	ENI  []string `json:"eni,omitempty" jsonschema:"ENIs of inland vessels to look up, counted with mmsi and imo against the same cap. Each returns the vessels that reported it, most recently heard first"`
 }
 
 func (p *Pipeline) mcpGetVessels(ctx context.Context, _ *mcp.CallToolRequest, in mcpGetIn) (*mcp.CallToolResult, mcpVessels, error) {
@@ -457,7 +465,10 @@ func (p *Pipeline) mcpGetVessels(ctx context.Context, _ *mcp.CallToolRequest, in
 			return nil, mcpVessels{}, errors.New(msg)
 		}
 	}
-	// Each vessel's place in the answer: request order with IMOs after MMSIs, and an IMO's vessels most
+	if msg := checkENIs(in.ENI); msg != "" {
+		return nil, mcpVessels{}, errors.New(msg)
+	}
+	// Each vessel's place in the answer: request order with IMOs, then ENIs, after MMSIs, and an IMO's or ENI's vessels most
 	// recently heard first. A repeated identifier counts once against the cap, as on /v1/vessels.
 	want, imoAt := map[uint32]int{}, map[uint32]int{}
 	for i, m := range in.MMSI {
@@ -472,10 +483,24 @@ func (p *Pipeline) mcpGetVessels(ctx context.Context, _ *mcp.CallToolRequest, in
 			imos = append(imos, n)
 		}
 	}
-	if err := mcpCheckMMSIs(cl, len(want), len(imos)); err != nil {
+	eniAt := map[string]int{}
+	var enis []string
+	for i, e := range in.ENI {
+		if _, ok := eniAt[e]; !ok {
+			eniAt[e] = len(in.MMSI) + len(in.IMO) + i
+			enis = append(enis, e)
+		}
+	}
+	if err := mcpCheckMMSIs(cl, len(want), len(imos), len(enis)); err != nil {
 		return nil, mcpVessels{}, err
 	}
 	byIMO, cut, err := p.resolveIMOs(imos)
+	var byENI map[string][]record
+	if err == nil {
+		var cutENI bool
+		byENI, cutENI, err = p.resolveENIs(enis)
+		cut = cut || cutENI
+	}
 	if errors.Is(err, errTooManyTerms) {
 		return nil, mcpVessels{}, errors.New("too many identifiers for one call; split the list")
 	}
@@ -487,6 +512,13 @@ func (p *Pipeline) mcpGetVessels(ctx context.Context, _ *mcp.CallToolRequest, in
 		for j, rec := range byIMO[n] {
 			if _, ok := want[rec.mmsi]; !ok {
 				want[rec.mmsi] = imoAt[n]*maxMMSIsPerIMO + j
+			}
+		}
+	}
+	for _, e := range enis {
+		for j, rec := range byENI[e] {
+			if _, ok := want[rec.mmsi]; !ok {
+				want[rec.mmsi] = eniAt[e]*maxMMSIsPerENI + j
 			}
 		}
 	}
@@ -582,6 +614,11 @@ func (p *Pipeline) mcpGetVessels(ctx context.Context, _ *mcp.CallToolRequest, in
 			out.UnknownIMO = append(out.UnknownIMO, n)
 		}
 	}
+	for _, e := range enis {
+		if len(byENI[e]) == 0 {
+			out.UnknownENI = append(out.UnknownENI, e)
+		}
+	}
 	return nil, out, nil
 }
 
@@ -622,29 +659,43 @@ func (p *Pipeline) mcpByIMO(now time.Time, imo uint32, flag string, box *bbox) (
 	if err != nil {
 		return nil, false, err
 	}
+	return p.mcpRowsOf(now, byIMO[imo], flag, box), cut, nil
+}
+
+// mcpByENI is mcpByIMO for an ENI.
+func (p *Pipeline) mcpByENI(now time.Time, eni string, flag string, box *bbox) (_ []mcpVessel, cut bool, _ error) {
+	byENI, cut, err := p.resolveENIs([]string{eni})
+	if err != nil {
+		return nil, false, err
+	}
+	return p.mcpRowsOf(now, byENI[eni], flag, box), cut, nil
+}
+
+// mcpRowsOf is the rows for recs, in their order, that pass the search's flag and box.
+func (p *Pipeline) mcpRowsOf(now time.Time, recs []record, flag string, box *bbox) []mcpVessel {
 	var rows []mcpVessel
 	p.vmu.RLock()
 	defer p.vmu.RUnlock()
-	for _, rec := range byIMO[imo] {
+	for _, rec := range recs {
 		v, _ := p.newestState(rec)
 		if (flag == "" || servedFlag(rec.mmsi, v.Kind) == flag) && (box == nil || v.HasPos && box.contains(v.Lat, v.Lon)) {
 			rows = append(rows, mcpRow(rec.mmsi, v, now))
 		}
 	}
-	return rows, cut, nil
+	return rows
 }
 
-// mcpIMOFirst puts the vessels an IMO found ahead of a search's other matches, each listed once.
-func mcpIMOFirst(byIMO []mcpVessel, out mcpVessels, limit int) mcpVessels {
-	if len(byIMO) == 0 {
+// mcpFoundFirst puts the vessels an IMO or ENI found ahead of a search's other matches, each listed once.
+func mcpFoundFirst(lookup []mcpVessel, out mcpVessels, limit int) mcpVessels {
+	if len(lookup) == 0 {
 		return out
 	}
 	found := map[uint32]bool{}
-	for _, r := range byIMO {
+	for _, r := range lookup {
 		found[r.MMSI] = true
 	}
-	rows := byIMO
-	total := out.Total + len(byIMO)
+	rows := lookup
+	total := out.Total + len(lookup)
 	for _, r := range out.Vessels {
 		if found[r.MMSI] {
 			total--
@@ -830,7 +881,7 @@ func bearing(lat1, lon1, lat2, lon2 float64) float64 {
 }
 
 type mcpNameIn struct {
-	Name  string  `json:"name" jsonschema:"text to find in the vessel name, at least 2 characters, case-insensitive; with a feeder or partner token, IMO followed by an IMO number finds that IMO"`
+	Name  string  `json:"name" jsonschema:"text to find in the vessel name, at least 2 characters, case-insensitive; with a feeder or partner token, IMO followed by an IMO number finds that IMO; with any token, ENI followed by an eight-digit ENI finds that ENI"`
 	BBox  *mcpBox `json:"bbox,omitempty" jsonschema:"only vessels whose last position is inside this box"`
 	Flag  string  `json:"flag,omitempty" jsonschema:"only vessels flying this flag: ISO 3166-1 alpha-2, e.g. NO, FI, MH"`
 	Limit int     `json:"limit,omitempty" jsonschema:"rows to return: default 50, maximum 200"`
@@ -853,6 +904,8 @@ func (p *Pipeline) mcpSearchByName(ctx context.Context, _ *mcp.CallToolRequest, 
 		}
 		imo = 0
 	}
+	eni, eniExplicit := eniQuery(q) // no tier gate
+	explicit = explicit || eniExplicit
 	flag, err := mcpFlag(in.Flag)
 	if err != nil {
 		return nil, mcpVessels{}, err
@@ -870,6 +923,12 @@ func (p *Pipeline) mcpSearchByName(ctx context.Context, _ *mcp.CallToolRequest, 
 	var cut bool
 	if imo != 0 {
 		if byIMO, cut, err = p.mcpByIMO(now, imo, flag, box); err != nil {
+			log.Printf("store: %v", err)
+			return nil, mcpVessels{}, errMCPRecord
+		}
+	}
+	if eni != "" {
+		if byIMO, cut, err = p.mcpByENI(now, eni, flag, box); err != nil {
 			log.Printf("store: %v", err)
 			return nil, mcpVessels{}, errMCPRecord
 		}
@@ -894,7 +953,7 @@ func (p *Pipeline) mcpSearchByName(ctx context.Context, _ *mcp.CallToolRequest, 
 			}
 			return box == nil || (v.HasPos && box.contains(v.Lat, v.Lon))
 		})
-		out := mcpIMOFirst(byIMO, mcpPage(rows, byName, limit), limit)
+		out := mcpFoundFirst(byIMO, mcpPage(rows, byName, limit), limit)
 		out.Truncated = out.Truncated || cut
 		return nil, out, nil
 	}
@@ -927,7 +986,7 @@ func (p *Pipeline) mcpSearchByName(ctx context.Context, _ *mcp.CallToolRequest, 
 	out := mcpPage(rows, byName, limit)
 	out.Total = max(total, out.Total)
 	out.Truncated = out.Total > len(out.Vessels)
-	out = mcpIMOFirst(byIMO, out, limit)
+	out = mcpFoundFirst(byIMO, out, limit)
 	out.Truncated = out.Truncated || cut
 	return nil, out, nil
 }

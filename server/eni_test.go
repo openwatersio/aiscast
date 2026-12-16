@@ -235,3 +235,67 @@ func TestENIResolverPaths(t *testing.T) {
 	heardENI(t, p, 244650947, "04812030", time.Minute)
 	check("cache", p)
 }
+
+func TestMCPGetVesselsByENI(t *testing.T) {
+	p := eniScene(t)
+	cs := mcpClient(t, p) // anonymous: ENI lookup has no tier gate
+	var out mcpVessels
+
+	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"eni": []string{"02103547", "99999999"}}, &out); msg != "" {
+		t.Fatalf("eni lookup: %q", msg)
+	}
+	if len(out.Vessels) != 1 || out.Vessels[0].MMSI != 244650946 || out.Vessels[0].ENI != "02103547" || !slices.Equal(out.UnknownENI, []string{"99999999"}) || out.Truncated {
+		t.Errorf("eni lookup: %+v", out)
+	}
+
+	// request order: MMSIs, then IMOs, then ENIs
+	heardIMO(p, 244650948, 0, "THIRD", time.Minute)
+	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"mmsi": []uint32{244650948}, "eni": []string{"04812030", "02103547"}}, &out); msg != "" {
+		t.Fatalf("mmsi with eni: %q", msg)
+	}
+	var got []uint32
+	for _, v := range out.Vessels {
+		got = append(got, v.MMSI)
+	}
+	if !slices.Equal(got, []uint32{244650948, 244650947, 244650946}) {
+		t.Errorf("order: %v", got)
+	}
+
+	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"eni": []string{"2103547"}}, &out); msg != eniRule {
+		t.Errorf("bad eni: %q", msg)
+	}
+
+	// ENIs count against the cap, and the refusal names them
+	var many []string
+	for i := range anonMMSIs + 1 {
+		many = append(many, fmt.Sprintf("%08d", i+1))
+	}
+	msg := mcpCall(t, cs, "get_vessels", map[string]any{"eni": many}, &out)
+	if !strings.Contains(msg, "ENIs") || !strings.Contains(msg, fmt.Sprintf("allows %d", anonMMSIs)) {
+		t.Errorf("cap: %q", msg)
+	}
+
+	// no identifier at all
+	if msg := mcpCall(t, cs, "get_vessels", map[string]any{}, &out); msg != "give at least one mmsi, imo, or eni" {
+		t.Errorf("empty: %q", msg)
+	}
+}
+
+func TestMCPSearchByENI(t *testing.T) {
+	p := eniScene(t)
+	cs := mcpClient(t, p)
+	var out mcpVessels
+
+	if msg := mcpCall(t, cs, "search_vessels_by_name", map[string]any{"name": "ENI 02103547"}, &out); msg != "" {
+		t.Fatalf("explicit: %q", msg)
+	}
+	if len(out.Vessels) != 1 || out.Vessels[0].MMSI != 244650946 {
+		t.Errorf("explicit: %+v", out)
+	}
+	if msg := mcpCall(t, cs, "search_vessels_by_name", map[string]any{"name": "02103547"}, &out); msg != "" {
+		t.Fatalf("bare: %q", msg)
+	}
+	if len(out.Vessels) == 0 || out.Vessels[0].MMSI != 244650946 {
+		t.Errorf("bare: %+v", out)
+	}
+}
