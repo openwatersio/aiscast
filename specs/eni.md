@@ -115,7 +115,7 @@ MCP: `get_vessels` takes an `eni` list beside `mmsi` and `imo`, counted against 
 
 ## Tests
 
-- `server/testdata/gpsd_sample.aivdm` holds single-sentence messages with DAC 200, FI 10. A test pins the ENI and the other fields of one by hand, checked against GPSD's published decode of the same sentence.
+- `server/testdata/gpsd_sample.aivdm` holds a single-sentence message with DAC 200, FI 10. A test pins its ENI and other fields by hand, checked against GPSD's published decode of the same sentence.
 - Short, long, padded, all-zero, and non-digit ENIs.
 - The fold, the upsert keeping an ENI through a message without one, and a file from before the column gaining it.
 - `eni=` alone and with `mmsi`, `imo`, and `bbox`; the cap; several vessels on one ENI; an unknown ENI; anonymous access.
