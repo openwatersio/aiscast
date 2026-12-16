@@ -29,8 +29,9 @@ type inlandStatic struct {
 const eniBits = 48
 
 // inlandStaticOf decodes m when it is a valid Inland AIS static message whose payload holds the ENI. go-ais
-// hands BinaryData over as one bit per byte, so a field is read bit by bit; a field past the end of a short
-// payload reads as zero, as go-ais reads its own.
+// hands BinaryData over as one bit per byte, so a field is read bit by bit. A field wholly past the end of a
+// short payload reads as zero; a field the payload cuts off part-way holds only the bits that arrived, so its
+// value is not reliable.
 func inlandStaticOf(m ais.BinaryBroadcastMessage) (inlandStatic, bool) {
 	if !m.Valid || m.ApplicationID.DesignatedAreaCode != inlandDAC || m.ApplicationID.FunctionIdentifier != inlandFI ||
 		len(m.BinaryData) < eniBits {
