@@ -11,3 +11,5 @@ spec
 client/e2e/.run/
 client/test-results/
 client/playwright-report/
+
+.openclaw/
