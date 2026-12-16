@@ -102,9 +102,8 @@ func (p *Pipeline) resolveENIs(enis []string) (_ map[string][]record, cut bool, 
 	return out, cut, nil
 }
 
-// followENIs adds the vessels reporting enis to s. A subscription keeps no ENIs to follow a vessel that first
-// reports one later, since a vessel's ENI is broadcast with the rest of its static data and does not appear
-// after its first report.
+// followENIs adds the vessels reporting enis to s. ENI lookup is a list query on /v1/vessels: it names the vessels
+// reporting the ENI now, and a stream or the tiles do not follow by ENI.
 func (p *Pipeline) followENIs(s *v1Sub, enis []string) error {
 	if len(enis) == 0 {
 		return nil

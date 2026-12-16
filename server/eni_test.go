@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,21 @@ func TestENILookup(t *testing.T) {
 	}
 }
 
+// The identifiers and the box are ORed, as imo and bbox are.
+func TestENILookupORsTheOtherFilters(t *testing.T) {
+	p := eniScene(t)
+	noAuth = false
+	defer func() { noAuth = true }()
+	heardIMO(p, 244650948, 9241061, "THIRD", time.Minute) // at 59.9, 10.7, away from the ENI's vessels
+	if got := ids(getFC(t, p, "/v1/vessels?eni=02103547&bbox=59,10,61,11")); !sameIDs(got, 244650946, 244650948) {
+		t.Errorf("eni with a box that holds another vessel: %v", got)
+	}
+	_, feeder, _ := imoTokens(t, p)
+	if got := ids(getFC(t, p, withKey("/v1/vessels?eni=02103547&imo=9241061", feeder))); !sameIDs(got, 244650946, 244650948) {
+		t.Errorf("eni with imo: %v", got)
+	}
+}
+
 func TestENILookupRefusesABadNumber(t *testing.T) {
 	p := eniScene(t)
 	for _, q := range []string{"eni=2103547", "eni=0210354A", "eni=", "eni=00000000", "eni=02103547,x", "eni=&eni=02103547", "eni=021035471"} {
@@ -120,6 +136,20 @@ func TestENIPlaceholderIsCapped(t *testing.T) {
 	}
 }
 
+func TestMCPENIPlaceholderIsCapped(t *testing.T) {
+	p, _ := trackPipeline(t)
+	for i := range uint32(maxMMSIsPerENI + 2) {
+		heardENI(t, p, 244000100+i, "12345678", time.Duration(maxMMSIsPerENI+2-i)*time.Hour)
+	}
+	var out mcpVessels
+	if msg := mcpCall(t, mcpClient(t, p), "get_vessels", map[string]any{"eni": []string{"12345678"}}, &out); msg != "" {
+		t.Fatalf("placeholder: %q", msg)
+	}
+	if len(out.Vessels) != maxMMSIsPerENI || !out.Truncated {
+		t.Errorf("placeholder: %d vessels, truncated %v", len(out.Vessels), out.Truncated)
+	}
+}
+
 func TestENIFollowsAChange(t *testing.T) {
 	p := eniScene(t)
 	at := time.Now()
@@ -142,7 +172,8 @@ func TestENISearch(t *testing.T) {
 	p := eniScene(t)
 	noAuth = false
 	defer func() { noAuth = true }()
-	heardIMO(p, 21035471, 0, "PREFIX MATCH", 0) // MMSI 021035471, a coast station, starts with the ENI's digits
+	heardIMO(p, 21035471, 0, "PREFIX MATCH", 0)  // MMSI 021035471, a coast station, starts with the ENI's digits
+	heardIMO(p, 210354700, 0, "SEVEN DIGITS", 0) // the first MMSI a seven-digit 2103547 covers
 	for _, q := range []string{"ENI%2002103547", "eni02103547", "Eni%2002103547"} {
 		if got := ids(getFC(t, p, "/v1/vessels?q="+q)); !slices.Equal(got, []uint32{244650946}) {
 			t.Errorf("%s: %v", q, got)
@@ -153,8 +184,8 @@ func TestENISearch(t *testing.T) {
 		t.Errorf("bare eight digits: %v", got)
 	}
 	// seven digits are no ENI, so nothing is added
-	if got := ids(getFC(t, p, "/v1/vessels?q=2103547")); slices.Contains(got, 244650946) {
-		t.Errorf("seven digits found the ENI: %v", got)
+	if got := ids(getFC(t, p, "/v1/vessels?q=2103547")); !slices.Equal(got, []uint32{210354700}) {
+		t.Errorf("seven digits: %v", got)
 	}
 	// text that is no ENI stays a name search
 	if got := ids(getFC(t, p, "/v1/vessels?q=ENI%20123")); len(got) != 0 {
@@ -193,20 +224,17 @@ func TestENIQuery(t *testing.T) {
 	}
 }
 
-// The stream follows a vessel that first reports an identifier after the subscription is made, which an ENI does
-// not do, so it takes no ENI filter.
+// ENI lookup is a list query on /v1/vessels; the stream and the tiles do not follow by ENI. The stream refuses the
+// parameter, since a key with no area limit would otherwise get the whole feed.
 func TestENIIsNotAStreamFilter(t *testing.T) {
 	p := eniScene(t)
 	cl := &Claims{Sub: "fleet", Role: "partner"}
-	r := httptest.NewRequest("GET", "/v1/stream?eni=02103547", nil)
-	got, status, msg := p.parseSSESub(r, cl)
-	if msg != "" || status != 0 || got == nil || !got.everything || got.mmsi != nil {
-		t.Errorf("sse with eni: %+v %d %q", got, status, msg)
-	}
-	// even a malformed one, which a stream ignores as it ignores any parameter it does not read
-	r = httptest.NewRequest("GET", "/v1/stream?eni=x", nil)
-	if _, _, msg := p.parseSSESub(r, cl); msg != "" {
-		t.Errorf("sse with a bad eni: %q", msg)
+	for _, u := range []string{"/v1/stream?eni=02103547", "/v1/stream?eni=x", "/v1/stream?mmsi=244650946&eni=02103547"} {
+		r := httptest.NewRequest("GET", u, nil)
+		got, status, msg := p.parseSSESub(r, cl)
+		if got != nil || status != 400 || msg != "eni is not a stream filter; look vessels up on /v1/vessels" {
+			t.Errorf("sse %s: %+v %d %q", u, got, status, msg)
+		}
 	}
 	// the tiles follow mmsi and imo alone, and refuse any other parameter
 	if w := get(t, p, "/v1/vessels/tiles/0/0/0?eni=02103547"); w.Code != 400 || !strings.Contains(w.Body.String(), "unknown parameter eni") {
@@ -259,6 +287,20 @@ func TestMCPGetVesselsByENI(t *testing.T) {
 	}
 	if !slices.Equal(got, []uint32{244650948, 244650947, 244650946}) {
 		t.Errorf("order: %v", got)
+	}
+
+	// with a feeder's claims, MMSIs, then IMOs, then ENIs
+	heardIMO(p, 244650949, 9241061, "FOURTH", time.Minute)
+	fcs := mcpClientCtx(t, p, context.WithValue(context.Background(), mcpClaimsKey{}, &Claims{Sub: "f", Role: "feeder"}))
+	if msg := mcpCall(t, fcs, "get_vessels", map[string]any{"eni": []string{"02103547"}, "imo": []uint32{9241061}, "mmsi": []uint32{244650948}}, &out); msg != "" {
+		t.Fatalf("mmsi, imo, and eni: %q", msg)
+	}
+	got = nil
+	for _, v := range out.Vessels {
+		got = append(got, v.MMSI)
+	}
+	if !slices.Equal(got, []uint32{244650948, 244650949, 244650946}) {
+		t.Errorf("order with imo: %v", got)
 	}
 
 	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"eni": []string{"2103547"}}, &out); msg != eniRule {

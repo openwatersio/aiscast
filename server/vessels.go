@@ -817,7 +817,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 			}
 		}
 	}
-	byName := len(recs) // the IMO's or ENI's vessels come first, then the MMSI prefix matches
+	byID := len(recs) // the IMO's or ENI's vessels come first, then the MMSI prefix matches
 	if err == nil && !explicit {
 		var rs []record
 		if around != nil {
@@ -839,7 +839,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	type hit struct {
 		feature vesselFeature
 		source  string
-		byName  bool
+		byID    bool
 		seen    time.Time
 		dist    float64
 	}
@@ -855,7 +855,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		if !vf.match(v, now) { // the cache can be a report ahead of the row the filter passed
 			continue
 		}
-		h := hit{feature: v.feature(rec.mmsi), source: v.Source, byName: i < byName, seen: v.Seen}
+		h := hit{feature: v.feature(rec.mmsi), source: v.Source, byID: i < byID, seen: v.Seen}
 		if around != nil {
 			h.dist = nm(around[0], around[1], v.Lat, v.Lon)
 		}
@@ -864,8 +864,8 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	p.vmu.RUnlock()
 	// Ordered again here because the cache's position and seen can be a report ahead of the record's.
 	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].byName != hits[j].byName {
-			return hits[i].byName
+		if hits[i].byID != hits[j].byID {
+			return hits[i].byID
 		}
 		if hits[i].dist != hits[j].dist {
 			return hits[i].dist < hits[j].dist

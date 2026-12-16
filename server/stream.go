@@ -826,14 +826,16 @@ func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 	return v1Welcome{Type: "welcome", Sub: cl.Sub, Role: cl.Role, Feeder: cl.Feeder, Terms: termsURL, Limits: lim}
 }
 
-// parseSSESub builds the fixed subscription from the query string, for /v1/stream over SSE and for
-// /v1/vessels. Malformed input is refused rather than dropped: on a connection held open for hours a typo'd
-// mmsi is indistinguishable from a subscription that legitimately never matches.
+// parseSSESub builds the fixed subscription from the query string of /v1/stream over SSE. Malformed input is
+// refused rather than dropped: on a connection held open for hours a typo'd mmsi is indistinguishable from a
+// subscription that legitimately never matches. An eni is refused for the same reason, since dropping it would give
+// a key with no area limit the whole feed: ENI lookup is a list query on /v1/vessels, and the stream does not
+// follow by ENI.
 func (p *Pipeline) parseSSESub(r *http.Request, cl *Claims) (*v1Sub, int, string) {
-	// A stream follows a vessel that first reports an identifier after the subscription is made, which an ENI does
-	// not do, so it takes no ENI filter.
 	vals := r.URL.Query()
-	vals.Del("eni")
+	if _, ok := vals["eni"]; ok {
+		return nil, http.StatusBadRequest, "eni is not a stream filter; look vessels up on /v1/vessels"
+	}
 	return p.parseSub(vals, cl, true)
 }
 
