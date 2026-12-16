@@ -26,6 +26,7 @@ Signal K App Store → `signalk-aiscast`, or `npm install signalk-aiscast` in `~
 | Receive → Send aiscast traffic to NMEA 0183 output | on | re-emit injected targets as `!AIVDM` on the `nmea0183out` event, so chartplotters and tablet apps see them too |
 | Advanced → Server | `https://ais.openwaters.io` | aiscast base URL |
 | Advanced → Access token | empty | optional operator-issued token. Empty = self-minted personal token, which works from any network address |
+| Open Waters account | | a link that claims the boat's station for your Open Waters account. See [Your Open Waters account](#your-open-waters-account) |
 
 ## Other AIS networks
 
@@ -46,6 +47,19 @@ Add each one under Share → Also send to other AIS networks. Anything that list
 - The status line shows `UDP ×2` for two destinations. A host name that does not resolve is named in the plugin's debug log. UDP gives no sign that a destination is not listening, so check the network's own page for your station.
 
 With destinations set here, the plugin does the work of `@signalk/aisreporter` and `ais-forwarder`. Disable those, or point them elsewhere, so each network gets every report once.
+
+## Your Open Waters account
+
+Sharing needs no account. Adding the boat's station to one lets you see it beside your other stations.
+
+1. In Plugin Config, open `signalk-aiscast` and click **Claim this AIS station on Open Waters…** at the bottom.
+2. Sign in to Open Waters, or create an account, then confirm the station.
+
+- The plugin signs a proof with the boat's key when you click, and the account page checks it. The key and the token stay on the boat. The proof works for 30 minutes, so do not share the address the link opens.
+- The browser you click in needs an internet connection.
+- With Signal K security on, only an administrator can use the link. With it off, anyone who can reach the server can.
+- The link shows on Signal K server 2.19 or later. On an older server, open `/plugins/signalk-aiscast/claim` on your Signal K server's address.
+- A station that uses Advanced → Access token, or another aiscast server, cannot be added this way. The settings say so in place of the link.
 
 ## Buddy boats
 

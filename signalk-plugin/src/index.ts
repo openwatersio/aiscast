@@ -3,9 +3,11 @@ import { join } from "node:path";
 import type { Plugin, ServerAPI } from "@signalk/server-api";
 import { USER_AGENT } from "./agent.js";
 import { Buddies, BUDDYLIST_OPTIONS } from "./buddies.js";
+import { claimURL } from "./claim.js";
 import { Downlink, type ReceiveMode } from "./downlink.js";
 import {
   forgetToken,
+  type Identity,
   loadIdentity,
   loadToken,
   normalizeVesselName,
@@ -22,6 +24,8 @@ import { Uplink } from "./uplink.js";
 export const PLUGIN_ID = "signalk-aiscast";
 const DEFAULT_SERVER = "https://ais.openwaters.io";
 const STATION_PAGE = "https://openwaters.io/ais/stations/"; // the web client for DEFAULT_SERVER
+const AGREEMENT = "https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md";
+const CLAIM_PATH = "/claim";
 const STATUS_EVERY = 5_000;
 const TOKEN_CHECK_EVERY = 6 * 3600_000; // with a token: renew a few days before expiry
 const TOKEN_RETRY_MIN = 60_000; // without one (network not up yet at boot, server down): retry soon, backing off
@@ -43,6 +47,20 @@ export default function (app: ServerAPI): Plugin {
   let generation = 0; // bumped by stop(); a start() still in its awaits checks it and gives up
   let teardown: (() => Promise<void>) | null = null;
   let stationHelp: string | null = null; // the boat's station page, once a token names the station
+  let identity: Promise<Identity> | null = null;
+
+  // Shared by start() and the claim route: two loads at once on a new install would each generate a key.
+  const boatIdentity = (): Promise<Identity> =>
+    (identity ??= loadIdentity(app.getDataDirPath()).catch((err) => {
+      identity = null;
+      throw err;
+    }));
+
+  // Read from the saved options, because the settings page is also shown while the plugin is disabled.
+  const claimProblem = () => {
+    const saved = app.readPluginOptions() as { configuration?: Config } | undefined;
+    return claimRefusal(saved?.configuration ?? {});
+  };
 
   const plugin: Plugin = {
     id: PLUGIN_ID,
@@ -51,9 +69,9 @@ export default function (app: ServerAPI): Plugin {
       "Show nearby traffic without an AIS receiver and share what yours hears with Open Waters AIS, MarineTraffic, AISHub, and other AIS networks",
     schema: {
       type: "object",
-      description:
-        "By enabling this plugin, you agree to the Open Waters AIS Contributor Agreement (https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md): the AIS data you share is dedicated to the public domain.",
       properties: {
+        // No input: agreement and account only show the description in uiSchema. Signal K before 2.19 drops it without a title.
+        agreement: { type: "null", title: "Contributor agreement" },
         share: {
           type: "object",
           title: "Share",
@@ -133,11 +151,22 @@ export default function (app: ServerAPI): Plugin {
             },
           },
         },
+        account: { type: "null", title: "Open Waters account" },
       },
     },
     // A function so the MMSI check runs fresh on every config-page load.
     uiSchema: () => ({
-      "ui:order": ["share", "receive", "advanced"],
+      "ui:order": ["agreement", "share", "receive", "advanced", "account"],
+      // Signal K shows Markdown only in the description of a plain field, not in ui:help or on a section.
+      agreement: {
+        "ui:enableMarkdownInDescription": true,
+        "ui:description": `By enabling this plugin, you agree to the [Open Waters AIS Contributor Agreement](${AGREEMENT}): the AIS data you share is dedicated to the public domain.`,
+      },
+      account: {
+        "ui:enableMarkdownInDescription": true,
+        "ui:description":
+          claimProblem() ?? `[Claim this AIS station on Open Waters…](/plugins/${PLUGIN_ID}${CLAIM_PATH})`,
+      },
       share: {
         // the checkbox widget puts schema descriptions above the label; ui:help renders below
         targets: {
@@ -178,6 +207,21 @@ export default function (app: ServerAPI): Plugin {
       },
     }),
 
+    // Signed at the click, not put in uiSchema: other websites can read the settings of a server without security.
+    registerWithRouter(router) {
+      router.get(CLAIM_PATH, async (_req, res) => {
+        res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+        try {
+          const problem = claimProblem();
+          if (problem) res.status(409).type("text").send(problem);
+          else res.redirect(302, claimURL(await boatIdentity()));
+        } catch (err) {
+          app.error(`claim link: ${(err as Error).message}`);
+          res.status(500).type("text").send("Could not read this boat's key. See the Signal K server log.");
+        }
+      });
+    },
+
     start(config: object) {
       const gen = ++generation;
       startAsync(config as Config, gen).catch((err) => {
@@ -194,7 +238,7 @@ export default function (app: ServerAPI): Plugin {
   };
 
   async function startAsync(config: Config, gen: number): Promise<void> {
-    const server = (config.advanced?.server || DEFAULT_SERVER).replace(/\/+$/, "");
+    const server = serverOf(config);
     const configuredToken = config.advanced?.token;
     const wsBase = server.replace(/^http/, "ws");
     const shareTargets = config.share?.targets ?? true;
@@ -211,7 +255,7 @@ export default function (app: ServerAPI): Plugin {
     const log = (msg: string) => app.debug(msg);
     const live = () => gen === generation;
 
-    const identity = await loadIdentity(dir);
+    const identity = await boatIdentity();
     if (!live()) return;
     let token: Token | null = null;
     let publishRefused = false;
@@ -465,6 +509,19 @@ export default function (app: ServerAPI): Plugin {
   }
 
   return plugin;
+}
+
+function serverOf(config: Config): string {
+  return (config.advanced?.server || DEFAULT_SERVER).replace(/\/+$/, "");
+}
+
+// Why the boat's station cannot join an Open Waters account with the plugin's own key, or null when it can.
+export function claimRefusal(config: Config): string | null {
+  if (serverOf(config) !== DEFAULT_SERVER) return "Accounts are only for stations that share with Open Waters AIS.";
+  if (config.advanced?.token) {
+    return "This station uses the token in Advanced → Access token, so it cannot be added to an account from here.";
+  }
+  return null;
 }
 
 // The station page exists only on the web client for DEFAULT_SERVER, so another server gets no help text.

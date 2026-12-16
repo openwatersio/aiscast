@@ -4,8 +4,9 @@ import { createPublicKey, verify } from "node:crypto";
 import { join } from "node:path";
 import { FullSignalK, type Delta, type Plugin } from "@signalk/server-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mintMessage } from "../src/identity.js";
-import createPlugin, { type Config, stationPageHelp } from "../src/index.js";
+import { claimMessage } from "../src/claim.js";
+import { loadIdentity, mintMessage } from "../src/identity.js";
+import createPlugin, { claimRefusal, type Config, stationPageHelp } from "../src/index.js";
 import { endpoints, UdpOut } from "../src/udp.js";
 import { fakeApp, type FakeApp } from "./fake-app.js";
 import { startFakeServer, type FakeServer } from "./fake-server.js";
@@ -1012,5 +1013,88 @@ describe("downlink", () => {
     await until(() => app.deltas.length === 1);
     await sleep(50);
     expect(out).toEqual([]);
+  });
+});
+
+describe("account claim", () => {
+  type Reply = { status: number; location?: string; body?: string; headers: Record<string, string> };
+
+  // The route as Signal K mounts it, called with the parts of an Express response it uses.
+  async function claim(p: Plugin): Promise<Reply> {
+    let handler: ((req: unknown, res: unknown) => Promise<void>) | undefined;
+    const router = { get: (path: string, h: typeof handler) => { if (path === "/claim") handler = h; } };
+    p.registerWithRouter!(router as unknown as Parameters<NonNullable<Plugin["registerWithRouter"]>>[0]);
+    const reply: Reply = { status: 200, headers: {} };
+    const res = {
+      set: (h: Record<string, string>) => (Object.assign(reply.headers, h), res),
+      status: (code: number) => ((reply.status = code), res),
+      type: () => res,
+      send: (body: string) => ((reply.body = body), res),
+      redirect: (code: number, location: string) => Object.assign(reply, { status: code, location }),
+    };
+    await handler!({}, res);
+    return reply;
+  }
+  const description = (p: Plugin) =>
+    (p.uiSchema as () => { account: Record<string, string> })().account["ui:description"];
+
+  it("redirects to the account page with a fresh proof signed by the boat's key", async () => {
+    plugin = createPlugin(app);
+    const { status, location, headers } = await claim(plugin);
+    expect(status).toBe(302);
+    expect(headers).toMatchObject({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+    const url = new URL(location!);
+    expect(url.origin + url.pathname + url.search).toBe("https://openwaters.io/account");
+    const [, pubkey, ts, sig] = /^#claim=([\w-]{43})\.(\d+)\.([\w-]{86})$/.exec(url.hash)!;
+    expect(Math.abs(Number(ts) - Date.now() / 1000)).toBeLessThan(10);
+    const pub = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: pubkey! }, format: "jwk" });
+    expect(verify(null, claimMessage(pubkey!, Number(ts)), pub, Buffer.from(sig!, "base64url"))).toBe(true);
+    expect(JSON.parse(await readFile(join(app.dataDir, "identity.json"), "utf8")).x).toBe(pubkey);
+  });
+
+  it("claims the key the plugin publishes with when both load it for the first time", async () => {
+    plugin = createPlugin(app);
+    plugin.start({ advanced: { server: server.url } }, () => {});
+    const { location } = await claim(plugin);
+    await until(() => server.keyRequests.length === 1);
+    expect(location).toContain(`#claim=${(server.keyRequests[0] as { pubkey: string }).pubkey}.`);
+  });
+
+  it("gives each description-only field a title, which older Signal K servers need to show it", () => {
+    plugin = createPlugin(app);
+    const { properties } = plugin.schema as { properties: Record<string, { type: string; title?: string }> };
+    const fields = Object.values(properties).filter((p) => p.type === "null");
+    expect(fields.map((p) => p.title)).toEqual(["Contributor agreement", "Open Waters account"]);
+  });
+
+  it("links to the route from the settings without putting a proof there", () => {
+    plugin = createPlugin(app);
+    expect(description(plugin)).toBe("[Claim this AIS station on Open Waters…](/plugins/signalk-aiscast/claim)");
+  });
+
+  it("gives the reason instead of a link when the station does not use the plugin's own key on Open Waters AIS", async () => {
+    plugin = createPlugin(app);
+    for (const advanced of [{ token: "ak1.x.y" }, { server: "https://ais.example" }]) {
+      app.options = { enabled: true, configuration: { advanced } };
+      const reason = claimRefusal({ advanced });
+      expect(reason).toBeTruthy();
+      expect(description(plugin)).toBe(reason);
+      expect(await claim(plugin)).toMatchObject({ status: 409, body: reason });
+    }
+    expect(claimRefusal({ advanced: { server: "https://ais.openwaters.io/", token: "" } })).toBeNull();
+  });
+
+  it("keeps a key file it cannot read instead of replacing it", async () => {
+    await mkdir(join(app.dataDir, "identity.json")); // reading it fails with EISDIR
+    await expect(loadIdentity(app.dataDir)).rejects.toThrow("EISDIR: illegal operation on a directory, read");
+  });
+
+  it("reports a key it cannot load and tries again on the next click", async () => {
+    const dir = app.dataDir;
+    app.dataDir = join(dir, "missing");
+    plugin = createPlugin(app);
+    expect((await claim(plugin)).status).toBe(500);
+    app.dataDir = dir;
+    expect((await claim(plugin)).status).toBe(302);
   });
 });
