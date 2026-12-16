@@ -200,7 +200,7 @@ var storeAddedCols = []string{
 
 // vesselPageTriggers keep page_at, the sitemap's lastmod for a vessel's page. seen moves with nearly every
 // report, so a lastmod read from it would change on every fetch and say nothing. page_at moves when the
-// vessel's identity or size changes: name, kind, type, flag, IMO, call sign, length or beam. Position does
+// vessel's identity or size changes: name, kind, type, flag, IMO, ENI, call sign, length or beam. Position does
 // not move it, since a live position page is always changing, nor do destination, draught, ETA or
 // navigational status, which change with each voyage, or the registers' particulars, kept in their own
 // tables. The page's description names the destination, but a lastmod that moved with it would move on
@@ -222,9 +222,9 @@ CREATE TRIGGER vessels_page_insert AFTER INSERT ON vessels BEGIN
 	UPDATE vessels SET page_at = CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) WHERE mmsi = NEW.mmsi;
 END;
 CREATE TRIGGER vessels_page_update
-AFTER UPDATE OF name, kind, ship_type, flag, imo, callsign, length, beam ON vessels
+AFTER UPDATE OF name, kind, ship_type, flag, imo, eni, callsign, length, beam ON vessels
 WHEN (NEW.name IS NOT OLD.name OR NEW.kind IS NOT OLD.kind OR NEW.ship_type IS NOT OLD.ship_type
-	OR NEW.flag IS NOT OLD.flag OR NEW.imo IS NOT OLD.imo OR NEW.callsign IS NOT OLD.callsign
+	OR NEW.flag IS NOT OLD.flag OR NEW.imo IS NOT OLD.imo OR NEW.eni IS NOT OLD.eni OR NEW.callsign IS NOT OLD.callsign
 	OR NEW.length IS NOT OLD.length OR NEW.beam IS NOT OLD.beam)
 	AND (OLD.name = '' OR OLD.page_at <= CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) - 86400000)
 BEGIN

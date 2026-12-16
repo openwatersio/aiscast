@@ -296,3 +296,52 @@ func TestOpenStoreAddsPageAt(t *testing.T) {
 		t.Errorf("page_at after a rename = %d (%v), want the time of the write, from %d", pageAt, err, before)
 	}
 }
+
+// A vessel's ENI is part of what its page shows, so its first appearance and each change move lastmod under the
+// same once-a-day rule as the rest of its identity.
+func TestVesselPageAtFollowsENI(t *testing.T) {
+	p := storePipeline(t)
+	const mmsi = 257000001
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	p.ingestPacket("kystverket", "kystverket", at, at, shipStatic(mmsi, "FIRST"))
+	mustFlush(t, p)
+	pageAt := func() int64 {
+		t.Helper()
+		var n int64
+		if err := p.store.db.QueryRow("SELECT page_at FROM vessels WHERE mmsi = ?", mmsi).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// set writes the ENI after a day has passed, as far as the debounce can tell, when later is true.
+	set := func(eni string, later bool) (before int64, w writeWindow) {
+		t.Helper()
+		if later {
+			if _, err := p.store.db.Exec("UPDATE vessels SET page_at = page_at - 2 * 86400000 WHERE mmsi = ?", mmsi); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before = pageAt()
+		time.Sleep(2 * time.Millisecond)
+		w.from = time.Now().UnixMilli()
+		if _, err := p.store.db.Exec("UPDATE vessels SET eni = ? WHERE mmsi = ?", eni, mmsi); err != nil {
+			t.Fatal(err)
+		}
+		w.to = time.Now().UnixMilli()
+		return before, w
+	}
+	if _, w := set("02103547", true); !w.has(pageAt()) {
+		t.Errorf("after its first ENI: %d, want %v", pageAt(), w)
+	}
+	bound := pageAt()
+	set("04812030", false)
+	if got := pageAt(); got != bound {
+		t.Errorf("after a second ENI inside the day: %d, want %d still", got, bound)
+	}
+	if _, w := set("02103547", true); !w.has(pageAt()) {
+		t.Errorf("after a changed ENI: %d, want %v", pageAt(), w)
+	}
+	if before, _ := set("02103547", true); pageAt() != before {
+		t.Errorf("after the same ENI again: %d, want %d still", pageAt(), before)
+	}
+}
