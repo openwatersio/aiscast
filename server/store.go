@@ -662,6 +662,7 @@ func (s *store) refreshMirror(n int, mmsi func(int) uint32) {
 type recordQuery struct {
 	mmsis    []uint32
 	imos     []uint32
+	enis     []string
 	boxes    []bbox
 	prefix   string // name prefix, or MMSI prefix when all digits
 	contains string // name substring
@@ -685,7 +686,7 @@ const maxCellRows = 60
 const maxCells = 1080
 
 // where is the WHERE clause for q and its arguments. none reports a filter that matches nothing, an
-// empty MMSI or IMO list. byCell reports an area query past the cache whose every box the cell index narrows, so
+// empty MMSI, IMO, or ENI list. byCell reports an area query past the cache whose every box the cell index narrows, so
 // find orders on +seen: ordering on seen lets SQLite walk the seen index until the limit fills, which in
 // empty water is every row in the range.
 func (q recordQuery) where() (clause string, args []any, none, byCell bool) {
@@ -708,6 +709,16 @@ func (q recordQuery) where() (clause string, args []any, none, byCell bool) {
 			return "", nil, true, false
 		}
 		in("imo", q.imos)
+	}
+	if q.enis != nil {
+		if len(q.enis) == 0 {
+			return "", nil, true, false
+		}
+		ph := make([]string, len(q.enis))
+		for i, e := range q.enis {
+			ph[i], args = "?", append(args, e)
+		}
+		where = append(where, "eni IN ("+strings.Join(ph, ",")+")")
 	}
 	seen := "seen"
 	if len(q.boxes) > 0 {
@@ -1177,4 +1188,4 @@ const maxBoxes = 256
 // caller's to narrow, not failed as the record's.
 const maxParams = 32766
 
-var errTooManyTerms = errors.New("too many bbox, mmsi, or imo for one request")
+var errTooManyTerms = errors.New("too many bbox, mmsi, imo, or eni for one request")

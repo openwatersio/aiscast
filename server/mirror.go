@@ -141,11 +141,12 @@ func (m *recordMirror) answers(q recordQuery) bool {
 type mirrorQuery struct {
 	recordQuery
 	mmsis, imos   map[uint32]bool
+	enis          map[string]bool
 	since, before int64 // unix ms, as the record compares them; 0 when unset
 }
 
 func newMirrorQuery(q recordQuery) (*mirrorQuery, error) {
-	if len(q.boxes) > maxBoxes || len(q.mmsis)+len(q.imos) > maxParams { // the bounds SQLite enforces, kept
+	if len(q.boxes) > maxBoxes || len(q.mmsis)+len(q.imos)+len(q.enis) > maxParams { // the bounds SQLite enforces, kept
 		return nil, errTooManyTerms
 	}
 	mq := &mirrorQuery{recordQuery: q, since: unixMs(q.since), before: unixMs(q.before)}
@@ -160,6 +161,12 @@ func newMirrorQuery(q recordQuery) (*mirrorQuery, error) {
 		return s
 	}
 	mq.mmsis, mq.imos = set(q.mmsis), set(q.imos)
+	if q.enis != nil {
+		mq.enis = make(map[string]bool, len(q.enis))
+		for _, e := range q.enis {
+			mq.enis[e] = true
+		}
+	}
 	return mq, nil
 }
 
@@ -168,6 +175,7 @@ func (q *mirrorQuery) match(mmsi uint32, v *vessel) bool {
 	switch {
 	case q.mmsis != nil && !q.mmsis[mmsi],
 		q.imos != nil && !q.imos[v.IMO],
+		q.enis != nil && !q.enis[v.ENI],
 		q.hasPos && !v.HasPos,
 		q.since != 0 && unixMs(v.Seen) < q.since,
 		q.before != 0 && unixMs(v.Seen) >= q.before,
@@ -197,6 +205,12 @@ func (m *recordMirror) each(q *mirrorQuery, fn func(mmsi uint32, e *mirrorEntry)
 	case q.imos != nil:
 		for imo := range q.imos {
 			for mmsi := range m.imos[imo] {
+				visit(mmsi, m.entries[mmsi])
+			}
+		}
+	case q.enis != nil:
+		for eni := range q.enis {
+			for mmsi := range m.enis[eni] {
 				visit(mmsi, m.entries[mmsi])
 			}
 		}

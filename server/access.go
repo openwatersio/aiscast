@@ -128,7 +128,7 @@ func clientNet(ip string) (network, hash string) {
 // accessParams are the query parameters the access log keeps: those the server reads, less key.
 var accessParams = map[string]bool{"around": true, "bbox": true, "class": true, "format": true, "from": true,
 	"interval": true, "kind": true, "limit": true, "max_age": true, "max_age_moving": true, "min_sog": true,
-	"imo": true, "mmsi": true, "q": true, "snapshot": true, "to": true, "type": true}
+	"eni": true, "imo": true, "mmsi": true, "q": true, "snapshot": true, "to": true, "type": true}
 
 // tokenPattern is an access token wherever it turns up: a path segment, a pasted URL, a user agent.
 var tokenPattern = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(tokenPrefix) + `[^\s/?&#"]*`)

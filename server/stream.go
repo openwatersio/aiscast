@@ -582,7 +582,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if !cl.allowsMMSIs(len(f.MMSI) + len(f.IMO)) {
-					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": tooManyVessels(len(f.IMO))})
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": tooManyVessels(len(f.IMO), 0)})
 					continue
 				}
 				s := &v1Sub{boxes: b, everything: everything}
@@ -830,19 +830,26 @@ func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 // /v1/vessels. Malformed input is refused rather than dropped: on a connection held open for hours a typo'd
 // mmsi is indistinguishable from a subscription that legitimately never matches.
 func (p *Pipeline) parseSSESub(r *http.Request, cl *Claims) (*v1Sub, int, string) {
-	return p.parseSub(r.URL.Query(), cl, true)
+	// A stream follows a vessel that first reports an identifier after the subscription is made, which an ENI does
+	// not do, so it takes no ENI filter.
+	vals := r.URL.Query()
+	vals.Del("eni")
+	return p.parseSub(vals, cl, true)
 }
 
-// tooManyVessels is the refusal for a list of MMSIs and IMOs past the key's cap, which counts both.
-func tooManyVessels(imos int) string {
+// tooManyVessels is the refusal for a list of MMSIs, IMOs, and ENIs past the key's cap, which counts them all.
+func tooManyVessels(imos, enis int) string {
+	if enis > 0 {
+		return "too many mmsi, imo, and eni for this key"
+	}
 	if imos > 0 {
 		return "too many mmsi and imo for this key"
 	}
 	return "too many mmsi for this key"
 }
 
-// parseSub reads bbox, mmsi, and imo from a query string, checks them against the claims, and resolves the IMOs
-// into the MMSIs followed. needFilter refuses a request with none from a key with an area limit; a search,
+// parseSub reads bbox, mmsi, imo, and eni from a query string, checks them against the claims, and resolves the
+// IMOs and ENIs into the MMSIs followed. needFilter refuses a request with none from a key with an area limit; a search,
 // capped by its own row limit, passes false. A refusal comes with its HTTP status.
 func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Sub, int, string) {
 	bad := func(msg string) (*v1Sub, int, string) { return nil, http.StatusBadRequest, msg }
@@ -888,17 +895,31 @@ func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Su
 		slices.Sort(imos)
 		imos = slices.Compact(imos) // a repeated IMO counts once, as a repeated MMSI does
 	}
-	s.everything = len(s.boxes) == 0 && len(s.mmsi) == 0 && len(imos) == 0
+	var enis []string
+	for _, q := range vals["eni"] { // as imo is read: every value, and an empty one refused
+		ids, msg := parseENIs(q)
+		if msg != "" {
+			return bad(msg)
+		}
+		enis = append(enis, ids...)
+	}
+	slices.Sort(enis)
+	enis = slices.Compact(enis)
+	s.everything = len(s.boxes) == 0 && len(s.mmsi) == 0 && len(imos) == 0 && len(enis) == 0
 	if s.everything && cl.Area != 0 && needFilter {
 		return bad("bbox or mmsi required for this key")
 	}
 	if !cl.allowsArea(s.boxes) {
 		return bad("bbox not allowed for this key")
 	}
-	if !cl.allowsMMSIs(len(s.mmsi) + len(imos)) {
-		return bad(tooManyVessels(len(imos)))
+	if !cl.allowsMMSIs(len(s.mmsi) + len(imos) + len(enis)) {
+		return bad(tooManyVessels(len(imos), len(enis)))
 	}
-	if err := p.followIMOs(s, imos); err != nil {
+	err := p.followIMOs(s, imos)
+	if err == nil {
+		err = p.followENIs(s, enis)
+	}
+	if err != nil {
 		if errors.Is(err, errTooManyTerms) {
 			return bad(err.Error())
 		}

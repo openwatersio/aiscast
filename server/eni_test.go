@@ -1,0 +1,237 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BertoldVdb/go-ais"
+)
+
+// inlandFor is the inland static message for mmsi reporting eni.
+func inlandFor(t *testing.T, mmsi uint32, eni string) ais.BinaryBroadcastMessage {
+	t.Helper()
+	m := inlandFixture(t)
+	m.UserID = mmsi
+	m.BinaryData = append([]byte(nil), m.BinaryData...)
+	for i := range 8 {
+		for b := range 6 {
+			m.BinaryData[i*6+b] = (eni[i] >> (5 - b)) & 1
+		}
+	}
+	return m
+}
+
+// heardENI folds a position and an inland static message naming eni for mmsi as received age ago, and flushes them.
+func heardENI(t *testing.T, p *Pipeline, mmsi uint32, eni string, age time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-age).Truncate(time.Second)
+	p.ingestPacket("kystverket", "kystverket", at, at, posReport(mmsi, 51.9, 4.4))
+	p.ingestPacket("kystverket", "kystverket", at.Add(time.Second), at.Add(time.Second), inlandFor(t, mmsi, eni))
+	if p.store != nil {
+		p.flushStore()
+	}
+}
+
+// eniScene is a record holding MMSI 244650946 with ENI 02103547 and MMSI 244650947 with ENI 04812030.
+func eniScene(t *testing.T) *Pipeline {
+	t.Helper()
+	p, _ := trackPipeline(t)
+	httpLimit = newLimiter("http", httpLimit.max) // package-level, so requests otherwise accumulate across tests
+	heardENI(t, p, 244650946, "02103547", time.Minute)
+	heardENI(t, p, 244650947, "04812030", time.Minute)
+	return p
+}
+
+func TestENILookup(t *testing.T) {
+	p := eniScene(t)
+	noAuth = false
+	defer func() { noAuth = true }()
+	heardIMO(p, 244650948, 0, "THIRD", time.Minute)
+
+	fc := getFC(t, p, "/v1/vessels?eni=02103547")
+	if got := ids(fc); !slices.Equal(got, []uint32{244650946}) || fc.Features[0].Properties["eni"] != "02103547" || fc.Truncated {
+		t.Errorf("one eni: %v %v", got, fc.Features)
+	}
+	if got := ids(getFC(t, p, "/v1/vessels?eni=02103547,04812030")); !sameIDs(got, 244650946, 244650947) {
+		t.Errorf("two enis: %v", got)
+	}
+	if got := ids(getFC(t, p, "/v1/vessels?eni=02103547&eni=04812030")); !sameIDs(got, 244650946, 244650947) {
+		t.Errorf("repeated eni parameter: %v", got)
+	}
+	if fc := getFC(t, p, "/v1/vessels?eni=99999999"); len(fc.Features) != 0 {
+		t.Errorf("unknown eni: %v", ids(fc))
+	}
+	if got := ids(getFC(t, p, "/v1/vessels?eni=02103547&mmsi=244650948")); !sameIDs(got, 244650946, 244650948) {
+		t.Errorf("eni with mmsi: %v", got)
+	}
+}
+
+func TestENILookupRefusesABadNumber(t *testing.T) {
+	p := eniScene(t)
+	for _, q := range []string{"eni=2103547", "eni=0210354A", "eni=", "eni=00000000", "eni=02103547,x", "eni=&eni=02103547", "eni=021035471"} {
+		w := get(t, p, "/v1/vessels?"+q)
+		if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != eniRule {
+			t.Errorf("%s: %d %q", q, w.Code, w.Body)
+		}
+	}
+}
+
+func TestENICountsAgainstTheVesselCap(t *testing.T) {
+	p := eniScene(t)
+	noAuth = false
+	defer func() { noAuth = true }()
+	list := func(n int) string {
+		enis := make([]string, n)
+		for i := range enis {
+			enis[i] = fmt.Sprintf("%08d", i+1)
+		}
+		return strings.Join(enis, ",")
+	}
+	if w := get(t, p, "/v1/vessels?eni="+list(anonMMSIs)); w.Code != 200 {
+		t.Errorf("at the cap: %d %s", w.Code, w.Body)
+	}
+	if w := get(t, p, "/v1/vessels?eni="+list(anonMMSIs+1)); w.Code != 400 || !strings.Contains(w.Body.String(), "too many mmsi, imo, and eni") {
+		t.Errorf("past the cap: %d %s", w.Code, w.Body)
+	}
+	// a repeated ENI counts once
+	if w := get(t, p, "/v1/vessels?eni="+list(anonMMSIs)+",00000001&eni=00000002"); w.Code != 200 {
+		t.Errorf("repeated: %d %s", w.Code, w.Body)
+	}
+	// and it shares the cap with MMSIs and IMOs
+	if w := get(t, p, "/v1/vessels?mmsi=1&eni="+list(anonMMSIs)); w.Code != 400 {
+		t.Errorf("mmsi and eni past the cap: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestENIPlaceholderIsCapped(t *testing.T) {
+	p, _ := trackPipeline(t)
+	for i := range uint32(maxMMSIsPerENI + 2) {
+		heardENI(t, p, 244000100+i, "12345678", time.Duration(maxMMSIsPerENI+2-i)*time.Hour)
+	}
+	fc := getFC(t, p, "/v1/vessels?eni=12345678")
+	got := ids(fc)
+	if len(got) != maxMMSIsPerENI || !fc.Truncated || !slices.Contains(got, 244000100+maxMMSIsPerENI+1) || slices.Contains(got, 244000100) || slices.Contains(got, 244000101) {
+		t.Errorf("placeholder: %v %v", got, fc.Truncated)
+	}
+}
+
+func TestENIFollowsAChange(t *testing.T) {
+	p := eniScene(t)
+	at := time.Now()
+	p.ingestPacket("kystverket", "kystverket", at, at, inlandFor(t, 244650946, "04812031"))
+	check := func(when string) {
+		t.Helper()
+		if fc := getFC(t, p, "/v1/vessels?eni=02103547"); len(fc.Features) != 0 {
+			t.Errorf("%s: the old eni still finds %v", when, ids(fc))
+		}
+		if got := ids(getFC(t, p, "/v1/vessels?eni=04812031")); !slices.Equal(got, []uint32{244650946}) {
+			t.Errorf("%s: the new eni finds %v", when, got)
+		}
+	}
+	check("before a flush")
+	mustFlush(t, p)
+	check("after a flush")
+}
+
+func TestENISearch(t *testing.T) {
+	p := eniScene(t)
+	noAuth = false
+	defer func() { noAuth = true }()
+	heardIMO(p, 21035471, 0, "PREFIX MATCH", 0) // MMSI 021035471, a coast station, starts with the ENI's digits
+	for _, q := range []string{"ENI%2002103547", "eni02103547", "Eni%2002103547"} {
+		if got := ids(getFC(t, p, "/v1/vessels?q="+q)); !slices.Equal(got, []uint32{244650946}) {
+			t.Errorf("%s: %v", q, got)
+		}
+	}
+	// a bare eight digits lists the ENI's vessels, then the MMSI prefix matches
+	if got := ids(getFC(t, p, "/v1/vessels?q=02103547")); !slices.Equal(got, []uint32{244650946, 21035471}) {
+		t.Errorf("bare eight digits: %v", got)
+	}
+	// seven digits are no ENI, so nothing is added
+	if got := ids(getFC(t, p, "/v1/vessels?q=2103547")); slices.Contains(got, 244650946) {
+		t.Errorf("seven digits found the ENI: %v", got)
+	}
+	// text that is no ENI stays a name search
+	if got := ids(getFC(t, p, "/v1/vessels?q=ENI%20123")); len(got) != 0 {
+		t.Errorf("ENI 123: %v", got)
+	}
+	// narrowed by the search's own filters, and the eni parameter narrows too
+	if got := ids(getFC(t, p, "/v1/vessels?q=ENI02103547&max_age=1s")); len(got) != 0 {
+		t.Errorf("max_age: %v", got)
+	}
+	if got := ids(getFC(t, p, "/v1/vessels?q=ENI02103547&eni=04812030")); len(got) != 0 {
+		t.Errorf("eni parameter: %v", got)
+	}
+	if got := ids(getFC(t, p, "/v1/vessels?q=ENI02103547&eni=02103547")); !slices.Equal(got, []uint32{244650946}) {
+		t.Errorf("same eni parameter: %v", got)
+	}
+}
+
+func TestENIQuery(t *testing.T) {
+	for text, want := range map[string][2]any{
+		"ENI 02103547":  {"02103547", true},
+		"eni02103547":   {"02103547", true},
+		"ENI  02103547": {"02103547", true},
+		"02103547":      {"02103547", false},
+		"2103547":       {"", false},
+		"021035471":     {"", false},
+		"00000000":      {"", false},
+		"ENI 123":       {"", false},
+		"ENI 00000000":  {"", false},
+		"ENI 0210354A":  {"", false},
+		"ENI":           {"", false},
+	} {
+		eni, explicit := eniQuery(text)
+		if eni != want[0] || explicit != want[1] {
+			t.Errorf("%q: %q %v, want %v", text, eni, explicit, want)
+		}
+	}
+}
+
+// The stream follows a vessel that first reports an identifier after the subscription is made, which an ENI does
+// not do, so it takes no ENI filter.
+func TestENIIsNotAStreamFilter(t *testing.T) {
+	p := eniScene(t)
+	cl := &Claims{Sub: "fleet", Role: "partner"}
+	r := httptest.NewRequest("GET", "/v1/stream?eni=02103547", nil)
+	got, status, msg := p.parseSSESub(r, cl)
+	if msg != "" || status != 0 || got == nil || !got.everything || got.mmsi != nil {
+		t.Errorf("sse with eni: %+v %d %q", got, status, msg)
+	}
+	// even a malformed one, which a stream ignores as it ignores any parameter it does not read
+	r = httptest.NewRequest("GET", "/v1/stream?eni=x", nil)
+	if _, _, msg := p.parseSSESub(r, cl); msg != "" {
+		t.Errorf("sse with a bad eni: %q", msg)
+	}
+	// the tiles follow mmsi and imo alone, and refuse any other parameter
+	if w := get(t, p, "/v1/vessels/tiles/0/0/0?eni=02103547"); w.Code != 400 || !strings.Contains(w.Body.String(), "unknown parameter eni") {
+		t.Errorf("tile with eni: %d %s", w.Code, w.Body)
+	}
+}
+
+// Every way the resolver reads gives one answer: the mirror, SQLite when the mirror is not loaded, and the cache
+// without a store.
+func TestENIResolverPaths(t *testing.T) {
+	check := func(what string, p *Pipeline) {
+		t.Helper()
+		byENI, cut, err := p.resolveENIs([]string{"02103547", "04812030", "99999999"})
+		if err != nil || cut || len(byENI["02103547"]) != 1 || byENI["02103547"][0].mmsi != 244650946 ||
+			len(byENI["04812030"]) != 1 || byENI["99999999"] != nil {
+			t.Errorf("%s: %v %v %v", what, byENI, cut, err)
+		}
+	}
+	p := eniScene(t)
+	check("mirror", p)
+	p.store.mirror = nil
+	check("sqlite", p)
+
+	p = testPipeline(t)
+	heardENI(t, p, 244650946, "02103547", time.Minute)
+	heardENI(t, p, 244650947, "04812030", time.Minute)
+	check("cache", p)
+}
