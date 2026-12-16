@@ -793,17 +793,17 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	}
 	var recs []record
 	var err error
-	var nameCut bool
+	var idCut bool
 	if imo != 0 || eni != "" { // resolved as every IMO or ENI lookup is, then narrowed by the search's own filters
 		var found []record
 		var mq *mirrorQuery
 		if imo != 0 {
 			var byIMO map[uint32][]record
-			byIMO, nameCut, err = p.resolveIMOs([]uint32{imo})
+			byIMO, idCut, err = p.resolveIMOs([]uint32{imo})
 			found = byIMO[imo]
 		} else {
 			var byENI map[string][]record
-			byENI, nameCut, err = p.resolveENIs([]string{eni})
+			byENI, idCut, err = p.resolveENIs([]string{eni})
 			found = byENI[eni]
 		}
 		if err == nil {
@@ -872,7 +872,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		}
 		return hits[i].seen.After(hits[j].seen)
 	})
-	truncated := nameCut || s.cut || len(hits) > searchLimit
+	truncated := idCut || s.cut || len(hits) > searchLimit
 	if len(hits) > searchLimit {
 		hits = hits[:searchLimit]
 	}

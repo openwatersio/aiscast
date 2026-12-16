@@ -848,7 +848,7 @@ it("accepts canonical public station keys from the token page", () => {
 });
 
 describe("submitTarget", () => {
-  it("opens an IMO or MMSI and leaves everything else on the results", () => {
+  it("opens seven or nine digits as /vessels/{digits} and leaves everything else on the results", () => {
     expect(submitTarget("9241061")).toBe("/vessels/9241061");
     expect(submitTarget("244650946")).toBe("/vessels/244650946");
     expect(submitTarget("02103547")).toBeUndefined();
@@ -859,11 +859,14 @@ describe("submitTarget", () => {
 });
 
 describe("queriedEni", () => {
-  it("reads eight digits, with or without the ENI prefix and spaces", () => {
+  it("reads eight digits as the server does, with or without the ENI prefix", () => {
     expect(queriedEni("02103547")).toBe("02103547");
     expect(queriedEni("ENI 02103547")).toBe("02103547");
     expect(queriedEni("eni02103547")).toBe("02103547");
-    expect(queriedEni("0210 3547")).toBe("02103547");
+    expect(queriedEni("ENI   02103547")).toBe("02103547");
+    expect(queriedEni(" 02103547 ")).toBe("02103547");
+    expect(queriedEni("0210 3547")).toBeUndefined();
+    expect(queriedEni("ENI 0210 3547")).toBeUndefined();
     expect(queriedEni("9241061")).toBeUndefined();
     expect(queriedEni("rhein")).toBeUndefined();
   });

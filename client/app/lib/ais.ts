@@ -208,16 +208,16 @@ export function parseVesselParam(param: string): { mmsi: number; slug: string } 
 }
 
 /**
- * Where Enter in the search box goes: an IMO (seven digits) or an MMSI (nine) opens that vessel.
- * Eight digits is an ENI, which has no page of its own, so Enter stays on the results.
+ * Where Enter in the search box goes: seven or nine digits go to /vessels/{digits}. Eight digits is an ENI,
+ * which has no page of its own, so Enter stays on the results.
  */
 export function submitTarget(q: string): string | undefined {
   return /^(?:\d{7}|\d{9})$/.test(q) ? `/vessels/${q}` : undefined;
 }
 
-/** The ENI a search query asks for: eight digits, optionally after "ENI" and with spaces between. */
+/** The ENI a search query asks for, read as the server reads it: eight digits, optionally after "ENI" in any case and spaces, with nothing else but spaces at the ends. */
 export function queriedEni(q: string): string | undefined {
-  return /^(?:eni)?(\d{8})$/i.exec(q.replace(/\s+/g, ""))?.[1];
+  return /^(?:eni\s*)?(\d{8})$/i.exec(q.trim())?.[1];
 }
 
 export function formatAge(seconds: number): string {

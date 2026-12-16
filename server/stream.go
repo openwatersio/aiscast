@@ -356,18 +356,19 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 // ponytail: minimal envelope of our own; revisit against NIP-01 before any second implementation exists.
 
 type v1Frame struct {
-	Type     string   `json:"type"`               // "subscribe" | "unsubscribe" | "publish" | "register"
-	BBox     []bbox   `json:"bbox,omitempty"`     // subscribe: [minLat,minLon,maxLat,maxLon]...; empty = everything
-	MMSI     []uint32 `json:"mmsi,omitempty"`     // subscribe: vessels to follow wherever they are (ORed with bbox)
-	IMO      []uint32 `json:"imo,omitempty"`      // subscribe: vessels to follow by IMO number, for the tiers mayRaw admits
-	NMEA     []string `json:"nmea,omitempty"`     // publish: tagged or bare sentences
-	Replay   bool     `json:"replay,omitempty"`   // publish: an offline backlog; stale TAG times are archived, not emitted
-	Snapshot bool     `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
-	Own      *bool    `json:"own,omitempty"`      // subscribe: false leaves out what this token's own stations published; absent or true sends it
-	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url public key
-	Alg      string   `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
-	TTL      *int64   `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
-	BindIP   bool     `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
+	Type     string          `json:"type"`               // "subscribe" | "unsubscribe" | "publish" | "register"
+	BBox     []bbox          `json:"bbox,omitempty"`     // subscribe: [minLat,minLon,maxLat,maxLon]...; empty = everything
+	MMSI     []uint32        `json:"mmsi,omitempty"`     // subscribe: vessels to follow wherever they are (ORed with bbox)
+	IMO      []uint32        `json:"imo,omitempty"`      // subscribe: vessels to follow by IMO number, for the tiers mayRaw admits
+	ENI      json.RawMessage `json:"eni,omitempty"`      // subscribe: refused whatever it holds, since a stream does not follow by ENI
+	NMEA     []string        `json:"nmea,omitempty"`     // publish: tagged or bare sentences
+	Replay   bool            `json:"replay,omitempty"`   // publish: an offline backlog; stale TAG times are archived, not emitted
+	Snapshot bool            `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
+	Own      *bool           `json:"own,omitempty"`      // subscribe: false leaves out what this token's own stations published; absent or true sends it
+	Pubkey   string          `json:"pubkey,omitempty"`   // register: base64url public key
+	Alg      string          `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
+	TTL      *int64          `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
+	BindIP   bool            `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
 
 	// register, as on /v1/keys: names for the station, and the signature proving the key
 	Name       *string `json:"name,omitempty"`
@@ -554,6 +555,10 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 			}
 			switch f.Type {
 			case "subscribe":
+				if f.ENI != nil { // present at all, even [] or null: ignoring it would give a key with no area limit the whole feed
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": errENINotStreamFilter})
+					continue
+				}
 				b := f.BBox
 				everything := len(b) == 0 && len(f.MMSI) == 0 && len(f.IMO) == 0
 				denied := (everything && cl.Area != 0) || (len(b) > 0 && !cl.allowsArea(b))
@@ -826,6 +831,9 @@ func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 	return v1Welcome{Type: "welcome", Sub: cl.Sub, Role: cl.Role, Feeder: cl.Feeder, Terms: termsURL, Limits: lim}
 }
 
+// errENINotStreamFilter is the refusal of an eni on a stream, over SSE or a WebSocket subscribe frame.
+const errENINotStreamFilter = "eni is not a stream filter; look vessels up on /v1/vessels"
+
 // parseSSESub builds the fixed subscription from the query string of /v1/stream over SSE. Malformed input is
 // refused rather than dropped: on a connection held open for hours a typo'd mmsi is indistinguishable from a
 // subscription that legitimately never matches. An eni is refused for the same reason, since dropping it would give
@@ -834,7 +842,7 @@ func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 func (p *Pipeline) parseSSESub(r *http.Request, cl *Claims) (*v1Sub, int, string) {
 	vals := r.URL.Query()
 	if _, ok := vals["eni"]; ok {
-		return nil, http.StatusBadRequest, "eni is not a stream filter; look vessels up on /v1/vessels"
+		return nil, http.StatusBadRequest, errENINotStreamFilter
 	}
 	return p.parseSub(vals, cl, true)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/BertoldVdb/go-ais"
+	"github.com/coder/websocket"
 )
 
 // inlandFor is the inland static message for mmsi reporting eni.
@@ -232,9 +234,46 @@ func TestENIIsNotAStreamFilter(t *testing.T) {
 	for _, u := range []string{"/v1/stream?eni=02103547", "/v1/stream?eni=x", "/v1/stream?mmsi=244650946&eni=02103547"} {
 		r := httptest.NewRequest("GET", u, nil)
 		got, status, msg := p.parseSSESub(r, cl)
-		if got != nil || status != 400 || msg != "eni is not a stream filter; look vessels up on /v1/vessels" {
+		if got != nil || status != 400 || msg != errENINotStreamFilter {
 			t.Errorf("sse %s: %+v %d %q", u, got, status, msg)
 		}
+	}
+	// a WebSocket refuses it too, and leaves the subscription as it was
+	srv := httptest.NewServer(httpHandler(p))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	read := func() map[string]any {
+		t.Helper()
+		_, msg, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		json.Unmarshal(msg, &m)
+		return m
+	}
+	read() // welcome
+	for _, f := range []map[string]any{
+		{"type": "subscribe", "eni": []string{"02103547"}},
+		{"type": "subscribe", "eni": []string{}},
+		{"type": "subscribe", "eni": nil},
+		{"type": "subscribe", "mmsi": []uint32{244650946}, "eni": []string{"02103547"}},
+	} {
+		wsWriteJSON(ctx, c, f)
+		if m := read(); m["type"] != "error" || m["error"] != errENINotStreamFilter {
+			t.Errorf("ws %v: %v", f, m)
+		}
+	}
+	// the refused frames subscribed to nothing: a later mmsi-only subscribe is the first in place
+	wsWriteJSON(ctx, c, map[string]any{"type": "subscribe", "mmsi": []uint32{244650946}, "snapshot": true})
+	if m := read(); m["mmsi"] != float64(244650946) {
+		t.Errorf("subscribe after refusals: %v", m)
 	}
 	// the tiles follow mmsi and imo alone, and refuse any other parameter
 	if w := get(t, p, "/v1/vessels/tiles/0/0/0?eni=02103547"); w.Code != 400 || !strings.Contains(w.Body.String(), "unknown parameter eni") {

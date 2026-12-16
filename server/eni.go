@@ -14,7 +14,7 @@ import (
 // maxMMSIsPerENI caps the vessels one ENI answers with, as maxMMSIsPerIMO does for an IMO.
 const maxMMSIsPerENI = maxMMSIsPerIMO
 
-const eniRule = "eni must be eight digits"
+const eniRule = "eni must be eight digits, not all zeros"
 
 // parseENIs reads eni=<eni>,<eni>,...
 func parseENIs(q string) ([]string, string) {
