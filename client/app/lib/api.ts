@@ -53,6 +53,7 @@ export interface VesselProps {
   nav_status?: number;
   flag?: string;
   imo?: number;
+  eni?: string;
   callsign?: string;
   destination?: string;
   eta?: string;

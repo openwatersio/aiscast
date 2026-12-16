@@ -28,6 +28,8 @@ import {
   parseEta,
   parsePlace,
   parseVesselParam,
+  submitTarget,
+  queriedEni,
   adoptedKind,
   derivedKind,
   mmsiSegment,
@@ -843,4 +845,26 @@ it("accepts canonical public station keys from the token page", () => {
   expect(isTokenStation(prefix + "A")).toBe(true);
   expect(isTokenStation(prefix + "B")).toBe(false);
   expect(isTokenStation(prefix)).toBe(false);
+});
+
+describe("submitTarget", () => {
+  it("opens an IMO or MMSI and leaves everything else on the results", () => {
+    expect(submitTarget("9241061")).toBe("/vessels/9241061");
+    expect(submitTarget("244650946")).toBe("/vessels/244650946");
+    expect(submitTarget("02103547")).toBeUndefined();
+    expect(submitTarget("ENI 02103547")).toBeUndefined();
+    expect(submitTarget("rhein")).toBeUndefined();
+    expect(submitTarget("2446509461")).toBeUndefined();
+  });
+});
+
+describe("queriedEni", () => {
+  it("reads eight digits, with or without the ENI prefix and spaces", () => {
+    expect(queriedEni("02103547")).toBe("02103547");
+    expect(queriedEni("ENI 02103547")).toBe("02103547");
+    expect(queriedEni("eni02103547")).toBe("02103547");
+    expect(queriedEni("0210 3547")).toBe("02103547");
+    expect(queriedEni("9241061")).toBeUndefined();
+    expect(queriedEni("rhein")).toBeUndefined();
+  });
 });

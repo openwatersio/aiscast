@@ -146,6 +146,19 @@ describe("ferry vessel pages", () => {
     if (confirmed) expect(html).toContain('href="https://www.bcferries.com/on-the-ferry/our-fleet/coastal-celebration/CEL_"');
   });
 
+  it("shows the ENI between the IMO and the call sign, and nothing without one", () => {
+    const render = (extra: object) => {
+      const feature: VesselFeature = {
+        ...ferry,
+        id: 244650946,
+        properties: { ...ferry.properties, mmsi: 244650946, name: "RHEINSTERN", type: 79, imo: 9241061, callsign: "PE1234", ...extra },
+      };
+      return renderToStaticMarkup(createElement(MemoryRouter, null, createElement(VesselDetail, { mmsi: 244650946, feature })));
+    };
+    expect(render({ eni: "02103547" })).toContain("MMSI 244650946 · IMO 9241061 · ENI 02103547 · Call sign PE1234");
+    expect(render({})).not.toContain("ENI");
+  });
+
   it("shows a registry's credit even when the source has no public URL", () => {
     const feature: VesselFeature = {
       ...ferry,
