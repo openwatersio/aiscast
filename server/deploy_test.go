@@ -49,6 +49,20 @@ func TestOpsSourceOverlapPrivilege(t *testing.T) {
 	}
 }
 
+func TestCaddyLogGroupMembershipConverges(t *testing.T) {
+	apply, err := os.ReadFile("deploy/apply.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(apply)
+	if !strings.Contains(script, "gpasswd -M ops caddy-log") {
+		t.Fatal("deploy must replace the caddy-log member list with ops")
+	}
+	if strings.Contains(script, "usermod -aG caddy-log") {
+		t.Fatal("appending caddy-log membership leaves removed users with access")
+	}
+}
+
 func TestDeployBundleIncludesOpsPrivilege(t *testing.T) {
 	// Read the script in Go as well as through sh so the test cache follows shell-only changes.
 	if _, err := os.ReadFile("deploy/deploy.sh"); err != nil {
