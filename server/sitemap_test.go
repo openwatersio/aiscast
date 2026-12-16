@@ -128,8 +128,8 @@ func TestVesselSitemapMemo(t *testing.T) {
 	}
 }
 
-// A vessel's lastmod moves when the facts its title and description are made of change, from any writer,
-// and not with each report.
+// A vessel's lastmod moves when its identity or size changes, from any writer, and not with each report
+// or each voyage.
 func TestVesselPageAt(t *testing.T) {
 	p := storePipeline(t)
 	const mmsi = 257000001
@@ -195,16 +195,22 @@ func TestVesselPageAt(t *testing.T) {
 	if got := pageAt(); got != old {
 		t.Errorf("after moves, the same static report, and a new draught and ETA: %d, want %d still", got, old)
 	}
+	// Destination is the crew's free text for the voyage, typed anew each trip.
 	static.Destination = "SEBMA"
-	if w, got := hear(33*time.Minute, static), pageAt(); !w.has(got) {
-		t.Errorf("after a new destination: %d, want %v", got, w)
+	hear(33*time.Minute, static)
+	if got := pageAt(); got != old {
+		t.Errorf("after a new destination: %d, want %d still", got, old)
+	}
+	static.CallSign = "LAJB9"
+	if w, got := hear(34*time.Minute, static), pageAt(); !w.has(got) {
+		t.Errorf("after a new call sign: %d, want %v", got, w)
 	}
 	// Inside the day, another version of the static data does not move it again.
 	bound := pageAt()
-	static.Destination = "NOOSL"
-	hear(34*time.Minute, static)
+	static.CallSign = "LAJB7"
+	hear(35*time.Minute, static)
 	if got := pageAt(); got != bound {
-		t.Errorf("after a second destination inside the day: %d, want %d still", got, bound)
+		t.Errorf("after a second call sign inside the day: %d, want %d still", got, bound)
 	}
 	// Writers that leave seen alone: the import filling a blank, the kind migration.
 	dayLater()
@@ -214,6 +220,40 @@ func TestVesselPageAt(t *testing.T) {
 	dayLater()
 	if w, got := exec("UPDATE vessels SET kind = 'gear', flag = '' WHERE mmsi = ?"), pageAt(); !w.has(got) {
 		t.Errorf("after a new kind: %d, want %v", got, w)
+	}
+}
+
+// A record the previous rule's trigger is still in takes this build's rule when it is opened: destination
+// no longer moves page_at.
+func TestOpenStoreReplacesPageTrigger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aiscast.db")
+	st, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"INSERT INTO vessels (mmsi, name, destination, seen, first_seen) VALUES (257000001, 'OLD', 'NOOSL', 5000, 1000)",
+		"DROP TRIGGER vessels_page_update",
+		`CREATE TRIGGER vessels_page_update AFTER UPDATE OF destination ON vessels
+			WHEN NEW.destination IS NOT OLD.destination
+			BEGIN UPDATE vessels SET page_at = 9000 WHERE mmsi = NEW.mmsi; END`,
+		"UPDATE vessels SET page_at = 5000 WHERE mmsi = 257000001",
+	} {
+		if _, err := st.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	st.close()
+	if st, err = openStore(path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	if _, err := st.db.Exec("UPDATE vessels SET destination = 'SEBMA' WHERE mmsi = 257000001"); err != nil {
+		t.Fatal(err)
+	}
+	var pageAt int64
+	if err := st.db.QueryRow("SELECT page_at FROM vessels WHERE mmsi = 257000001").Scan(&pageAt); err != nil || pageAt != 5000 {
+		t.Errorf("page_at after a new destination = %d (%v), want 5000 still", pageAt, err)
 	}
 }
 
