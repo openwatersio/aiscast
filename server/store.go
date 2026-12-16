@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS vessels (
 	flag        TEXT    NOT NULL DEFAULT '',
 	imo         INTEGER NOT NULL DEFAULT 0,
 	callsign    TEXT    NOT NULL DEFAULT '',
+	eni         TEXT    NOT NULL DEFAULT '',   -- an inland vessel's European number, as broadcast
 	destination TEXT    NOT NULL DEFAULT '',
 	eta         INTEGER NOT NULL DEFAULT 0,    -- month<<24 | day<<16 | hour<<8 | minute; 0 when not sent
 	draught     REAL    NOT NULL DEFAULT 0,
@@ -194,6 +195,7 @@ var storeAddedCols = []string{
 	"to_stern INTEGER NOT NULL DEFAULT 0",
 	"to_port INTEGER NOT NULL DEFAULT 0",
 	"to_starboard INTEGER NOT NULL DEFAULT 0",
+	"eni TEXT NOT NULL DEFAULT ''",
 }
 
 // vesselPageTriggers keep page_at, the sitemap's lastmod for a vessel's page. seen moves with nearly every
@@ -247,10 +249,10 @@ const upsertKind = `CASE
 // the stored value, a position replaces the stored one only when it is newer, and seen never moves back.
 // Right-hand sides read the row as it was before the update.
 const upsertSQL = `
-INSERT INTO vessels (mmsi, name, search, kind, class, ship_type, flag, imo, callsign, destination, eta, draught,
+INSERT INTO vessels (mmsi, name, search, kind, class, ship_type, flag, imo, callsign, eni, destination, eta, draught,
 	length, beam, to_bow, to_stern, to_port, to_starboard, has_pos, lat, lon, cell, cog, sog, heading, nav_status, pos_at,
 	trusted_at, static_at, seen, first_seen, source, station, msg_type)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (mmsi) DO UPDATE SET
 	name        = iif(excluded.name != '', excluded.name, vessels.name),
 	search      = iif(excluded.name != '', excluded.search, vessels.search),
@@ -260,6 +262,7 @@ ON CONFLICT (mmsi) DO UPDATE SET
 	flag        = iif(` + upsertKind + ` = 'gear', '', iif(excluded.kind = 'gear', vessels.flag, excluded.flag)),
 	imo         = iif(excluded.imo != 0, excluded.imo, vessels.imo),
 	callsign    = iif(excluded.callsign != '', excluded.callsign, vessels.callsign),
+	eni         = iif(excluded.eni != '', excluded.eni, vessels.eni),
 	destination = iif(excluded.destination != '', excluded.destination, vessels.destination),
 	eta         = iif(excluded.eta != 0, excluded.eta, vessels.eta),
 	draught     = iif(excluded.draught > 0, excluded.draught, vessels.draught),
@@ -287,7 +290,7 @@ ON CONFLICT (mmsi) DO UPDATE SET
 	first_seen  = min(excluded.first_seen, vessels.first_seen)
 `
 
-const recordCols = `mmsi, name, kind, class, ship_type, imo, callsign, destination, eta, draught, length, beam,
+const recordCols = `mmsi, name, kind, class, ship_type, imo, callsign, eni, destination, eta, draught, length, beam,
 	to_bow, to_stern, to_port, to_starboard,
 	has_pos, lat, lon, cog, sog, heading, nav_status, pos_at, trusted_at, static_at, seen, first_seen, source, station, msg_type`
 
@@ -360,6 +363,12 @@ func openStore(path string) (*store, error) {
 			db.Close()
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+	}
+	// After the loop above, which adds the column an older file lacks; storeSchema runs before it, when the
+	// column may not exist yet.
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS vessels_eni ON vessels (eni)"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// A file from before page_at gains the column, set to each vessel's seen: every lastmod in the sitemap
 	// moves once, then only with its page. One transaction, so a stop between the two cannot leave the column
@@ -623,7 +632,7 @@ func (s *store) upsert(rows []record) error {
 		}
 		seen := unixMs(v.Seen)
 		if _, err := st.Exec(r.mmsi, v.Name, searchKey(v.Name), v.Kind, v.Class, v.ShipType,
-			servedFlag(r.mmsi, v.Kind), v.IMO, v.CallSign, v.Destination, packETA(v.ETA), v.Draught, v.Length, v.Beam,
+			servedFlag(r.mmsi, v.Kind), v.IMO, v.CallSign, v.ENI, v.Destination, packETA(v.ETA), v.Draught, v.Length, v.Beam,
 			v.Dim.A, v.Dim.B, v.Dim.C, v.Dim.D,
 			v.HasPos, v.Lat, v.Lon, cell, v.Cog, v.Sog, v.Heading, v.NavStatus, unixMs(v.PosAt),
 			0, unixMs(v.StaticAt), seen, seen, v.Source, v.Station, v.MsgType); err != nil {
@@ -934,7 +943,7 @@ func (s *store) scan(sqlText string, args ...any) ([]record, error) {
 		var r record
 		var eta, posAt, trustedAt, staticAt, seen, first int64
 		v := newVessel()
-		if err := rows.Scan(&r.mmsi, &v.Name, &v.Kind, &v.Class, &v.ShipType, &v.IMO, &v.CallSign, &v.Destination, &eta,
+		if err := rows.Scan(&r.mmsi, &v.Name, &v.Kind, &v.Class, &v.ShipType, &v.IMO, &v.CallSign, &v.ENI, &v.Destination, &eta,
 			&v.Draught, &v.Length, &v.Beam, &v.Dim.A, &v.Dim.B, &v.Dim.C, &v.Dim.D, &v.HasPos, &v.Lat, &v.Lon, &v.Cog, &v.Sog, &v.Heading, &v.NavStatus,
 			&posAt, &trustedAt, &staticAt, &seen, &first, &v.Source, &v.Station, &v.MsgType); err != nil {
 			return nil, err
@@ -1120,7 +1129,7 @@ func (p *Pipeline) runStore() {
 func (v *vessel) state() *vessel {
 	return &vessel{
 		Name: v.Name, Lat: v.Lat, Lon: v.Lon, HasPos: v.HasPos, Cog: v.Cog, Sog: v.Sog, Heading: v.Heading,
-		NavStatus: v.NavStatus, ShipType: v.ShipType, Kind: v.Kind, Class: v.Class, IMO: v.IMO, CallSign: v.CallSign,
+		NavStatus: v.NavStatus, ShipType: v.ShipType, Kind: v.Kind, Class: v.Class, IMO: v.IMO, CallSign: v.CallSign, ENI: v.ENI,
 		Destination: v.Destination, ETA: v.ETA, Draught: v.Draught, Length: v.Length, Beam: v.Beam, Dim: v.Dim, Seen: v.Seen,
 		Source: v.Source, Station: v.Station, MsgType: v.MsgType, PosAt: v.PosAt, StaticAt: v.StaticAt, long: v.long,
 	}
@@ -1143,6 +1152,7 @@ func (v *vessel) merge(o *vessel) (changed bool) {
 	fill(v.ShipType == 0, o.ShipType != 0, func() { v.ShipType = o.ShipType })
 	fill(v.IMO == 0, o.IMO != 0, func() { v.IMO = o.IMO })
 	fill(v.CallSign == "", o.CallSign != "", func() { v.CallSign = o.CallSign })
+	fill(v.ENI == "", o.ENI != "", func() { v.ENI = o.ENI })
 	fill(v.Destination == "", o.Destination != "", func() { v.Destination = o.Destination })
 	fill(v.ETA.Month == 0, o.ETA.Month != 0, func() { v.ETA = o.ETA })
 	fill(v.Draught == 0, o.Draught != 0, func() { v.Draught = o.Draught })

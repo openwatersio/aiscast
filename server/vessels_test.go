@@ -882,3 +882,50 @@ func TestCoarsePos(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldTakesTheENI(t *testing.T) {
+	m := inlandFixture(t)
+	u, hasPos, isStatic := foldOf(m)
+	if u.ENI != "02103547" || hasPos || isStatic {
+		t.Errorf("ENI %q, hasPos %v, isStatic %v", u.ENI, hasPos, isStatic)
+	}
+	bad := m
+	bad.BinaryData = append([]byte(nil), m.BinaryData...)
+	bad.BinaryData[0] ^= 0xff // the first character of the ENI
+	if u, _, _ := foldOf(bad); u.ENI != "" {
+		t.Errorf("an invalid ENI folded %q", u.ENI)
+	}
+	if u, hasPos, isStatic := foldOf(oversizedInlandFixture(t)); u.ENI != "" || hasPos || isStatic {
+		t.Errorf("the 368-bit corpus message folded %+v", u)
+	}
+	addressed := ais.AddressedBinaryMessage{Header: ais.Header{MessageID: 6, UserID: 244650946}, Valid: true,
+		ApplicationID: m.ApplicationID, BinaryData: m.BinaryData}
+	if u, hasPos, isStatic := foldOf(addressed); u.ENI != "" || hasPos || isStatic {
+		t.Errorf("a message 6 folded %+v", u)
+	}
+}
+
+func TestENISurvivesAMessageWithoutOne(t *testing.T) {
+	p := testPipeline(t)
+	now := time.Now().Truncate(time.Second)
+	p.ingestPacket("kystverket", "kystverket", now, now, inlandFixture(t))
+	p.ingestPacket("kystverket", "kystverket", now.Add(time.Second), now.Add(time.Second), posReport(244650946, 51.9, 4.4))
+	p.vmu.RLock()
+	v := p.vessels[244650946]
+	p.vmu.RUnlock()
+	if v == nil || v.ENI != "02103547" {
+		t.Fatalf("cached vessel %+v", v)
+	}
+	feat := v.feature(244650946)
+	if feat.Properties.ENI != "02103547" {
+		t.Errorf("feature ENI %q", feat.Properties.ENI)
+	}
+	if b, _ := json.Marshal(feat.Properties); !strings.Contains(string(b), `"eni":"02103547"`) {
+		t.Errorf("served %s", b)
+	}
+	none := newVessel()
+	none.Seen = now
+	if b, _ := json.Marshal(none.feature(244650947).Properties); strings.Contains(string(b), `"eni"`) {
+		t.Errorf("a vessel without an ENI served %s", b)
+	}
+}
