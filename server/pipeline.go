@@ -328,7 +328,9 @@ func (p *Pipeline) ingestLine(rx Reception) {
 		p.codecs[station] = nc
 	}
 	var sentences []string
-	pk := fmt.Sprintf("%s\x00%d\x00%s", station, vdm.MessageID, vdm.Channel)
+	// By type too, as the assembler keeps them: a station may send one message with its token as VDO and to its port,
+	// where it becomes VDM.
+	pk := fmt.Sprintf("%s\x00%s\x00%d\x00%s", station, vdm.Type, vdm.MessageID, vdm.Channel)
 	if vdm.NumFragments > 1 {
 		p.pending[pk] = addFragment(p.pending[pk], fragment{vdm.FragmentNumber, line})
 	}

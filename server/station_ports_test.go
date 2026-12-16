@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -162,8 +163,8 @@ func TestStationPortFilesDataUnderItsStation(t *testing.T) {
 	own := len(s.stations.m["station:ed25519:boat"].own)
 	nets := len(s.stations.byNet)
 	s.stations.mu.Unlock()
-	if own != 1 {
-		t.Errorf("own-ship candidates = %d, want the vessel the !AIVDO names", own)
+	if own != 0 {
+		t.Errorf("own-ship candidates = %d from a station port, want none", own)
 	}
 	if nets != 0 {
 		t.Error("the sender's network was noted: only an anonymous UDP station lifts its neighbors")
@@ -183,6 +184,107 @@ func TestStationPortFilesDataUnderItsStation(t *testing.T) {
 	s.serveMetrics(w, httptest.NewRequest("GET", "/metrics", nil))
 	if m := w.Body.String(); !strings.Contains(m, "aiscast_station_port_datagrams_total 1\n") || !strings.Contains(m, `aiscast_station_ports{state="open"} 2`) || strings.Contains(m, fmt.Sprint(port)) {
 		t.Error("metrics lack the totals, or name the port")
+	}
+}
+
+// nmeaSentence is body, the part between ! and *, with its checksum.
+func nmeaSentence(body string) string {
+	var cs byte
+	for i := range len(body) {
+		cs ^= body[i]
+	}
+	return fmt.Sprintf("!%s*%02X", body, cs)
+}
+
+// One sender that tries every port changes no station's own vessel, neither one decided from what the station sent
+// with its token nor one never decided, live or in a replay.
+func TestStationPortNeverDecidesOwnVessel(t *testing.T) {
+	s := newPortServer(t, filepath.Join(t.TempDir(), "a.db"), 20000, 29999)
+	dir := t.TempDir()
+	s.arch = newArchive(dir, nil)
+	const boat, bare = "station:ed25519:boat", "station:ed25519:bare"
+	s.Ingest(Reception{Source: boat, Station: boat, RecvTime: time.Now(), Body: testOwnSentence, Published: true})
+	s.refreshOwn(time.Now())
+	own := rowOf(t, s.stationRows(time.Now()), boat).MMSI
+	if own == 0 {
+		t.Fatal("an !AIVDO sent with the token names no vessel")
+	}
+
+	claim := nmeaSentence("AIVDO,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0")
+	ports := []int{s.port("ed25519:boat", "192.0.2.1", ""), s.port("ed25519:bare", "192.0.2.2", "")}
+	for _, port := range ports {
+		sendUDP(t, "127.0.0.1", port, claim+"\n"+`\s:self*55\`+claim+"\n"+tagBlock(map[byte]string{'s': "udp:x"})+claim+"\n")
+	}
+	waitFor(t, "both stations are heard", func() bool { return s.heardStation(bare) && s.ports.datagrams.Load() == 2 })
+	waitFor(t, "both are noted", func() bool {
+		rows := s.stationRows(time.Now())
+		return rowOf(t, rows, boat).Via == "udp" && rowOf(t, rows, bare).Via == "udp"
+	})
+	s.refreshOwn(time.Now())
+	rows := s.stationRows(time.Now())
+	if got := rowOf(t, rows, boat).MMSI; got != own {
+		t.Errorf("own vessel %d after a stranger's claim, want %d", got, own)
+	}
+	if got := rowOf(t, rows, bare).MMSI; got != 0 {
+		t.Errorf("own vessel %d from a stranger's claim, want none", got)
+	}
+
+	s.arch.shutdown()
+	n := 0
+	for _, r := range allReaders(t, dir) {
+		for r.next() {
+			if n++; r.source == bare && strings.Contains(r.cur.Body, "VDO") {
+				t.Errorf("the archive would replay an own-ship claim: %q", r.cur.Body)
+			}
+		}
+	}
+	if n != 3 { // the token's, and the plain claim on each port
+		t.Errorf("%d receptions archived, want 3", n)
+	}
+}
+
+// A station that sends its type 5 with its token and to its port has each message served with its own sentences.
+func TestStationPortKeepsFragmentsApart(t *testing.T) {
+	p := testPipeline(t)
+	sub := p.tap()
+	defer p.untap(sub)
+	const boat = "station:ed25519:boat"
+	// Different vessels, so that neither is a copy of the other.
+	port := []string{"!AIVDM,2,1,9,B,55RGLH82G=qO<DuSB20d4d58TdV2222222222216?hP7B6LB0C3VUk1p,0*17", "!AIVDM,2,2,9,B,888888888888880,2*2E"}
+	token := []string{nmeaSentence("AIVDO,2,1,9,B,53GQrVH2HFaLD4Hv221@4h5HE86222222222220l1P;4840Ht0000000,0"), nmeaSentence("AIVDO,2,2,9,B,000000000000000,2")}
+	for i := range port {
+		for _, line := range []string{port[i], token[i]} {
+			p.Ingest(Reception{Source: boat, Station: boat, RecvTime: time.Now(), Body: line, Published: true})
+		}
+	}
+	for _, want := range [][]string{port, token} {
+		if ev := <-sub.ch; !slices.Equal(ev.Sentences, want) {
+			t.Errorf("sentences %q, want %q", ev.Sentences, want)
+		}
+	}
+}
+
+func TestPortLine(t *testing.T) {
+	vdm := nmeaSentence("AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0")
+	vdo := nmeaSentence("AIVDO,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0")
+	corrupt := vdo[:len(vdo)-2] + "00"
+	for in, want := range map[string]string{
+		vdm:                   vdm,
+		vdo + "\r":            vdm,
+		vdo + ",s36310,T59.0": vdm + ",s36310,T59.0",
+		tagBlock(map[byte]string{'s': "rx"}) + vdo:             tagBlock(map[byte]string{'s': "rx"}) + vdm,
+		`\s:self*55\` + vdo:                                    "",
+		tagBlock(map[byte]string{'s': "udp:x"}) + vdm:          "",
+		tagBlock(map[byte]string{'s': "mmsi:227006760"}) + vdm: "",
+		corrupt: corrupt, // still a parse error
+		nmeaSentence("AIVDO,2,1,3,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"):       nmeaSentence("AIVDM,2,1,3,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"),
+		nmeaSentence("AIVDO,1,1,,$,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"):        "", // hides the start from ownShipToVDM
+		nmeaSentence("AIVDM,2,1,8388611,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"): "", // would join a VDO's fragments
+		"$GPGGA,1": "",
+	} {
+		if got, ok := portLine(in); got != want || ok != (want != "") {
+			t.Errorf("portLine(%q) = %q, %v, want %q", in, got, ok, want)
+		}
 	}
 }
 
@@ -489,6 +591,16 @@ func TestStationPortKeptWhenNoneOpens(t *testing.T) {
 	}
 	if code, _ := s.ask("ed25519:new", "192.0.2.2", ""); code != 503 {
 		t.Errorf("asking with no socket to spare: %d", code)
+	}
+	// Nor does it take one while unused ports are left to try.
+	s.ports.listen = func(port int) (net.PacketConn, error) {
+		if port != held {
+			return nil, syscall.EADDRINUSE
+		}
+		return real(port)
+	}
+	if code, _ := s.ask("ed25519:new", "192.0.2.2", ""); code != 503 {
+		t.Errorf("asking with the ports tried in use: %d", code)
 	}
 	if !s.listening(held) || s.ports.bySub["ed25519:held"] == nil {
 		t.Error("a station lost its port while others were unused")

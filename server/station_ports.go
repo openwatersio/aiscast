@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/adrianmo/go-nmea"
 )
 
 // Station ports: a UDP port of its own for a station whose receiver can only send plain NMEA over UDP and so
@@ -29,6 +31,8 @@ import (
 //
 // Anyone who knows a port can send as its station, so a port appears only in the answer to its own token, never
 // in a log, a metric or a public response. Asking with rotate moves the station off a port others have learned.
+// One sender can reach every port by trying them all, so nothing sent to one decides a station's own vessel, and with
+// it the station's name (portLine).
 //
 // A port stays its station's, heard or not, until the range has no unused port left. Then pickLocked reclaims
 // the ones least likely to be missed. A port a station left rests for as long as there are others to give, since
@@ -370,6 +374,10 @@ func (sp *stationPorts) pickLocked(sub string, now time.Time) (*stationPort, err
 			return nil, &portRefusal{status: http.StatusServiceUnavailable, retry: time.Minute, msg: "no port can be opened right now; try again"}
 		}
 	}
+	if len(unused) > portBindTries {
+		log.Printf("station ports: %d unused ports in a row are in use by something else", portBindTries)
+		return nil, &portRefusal{status: http.StatusServiceUnavailable, retry: time.Minute, msg: "no port can be opened right now; try again"}
+	}
 	type reclaim struct {
 		s     *stationPort
 		kind  int
@@ -429,9 +437,51 @@ func aisSentence(line string) bool {
 	return len(line) > 7 && line[0] == '!' && (line[3:7] == "VDM," || line[3:7] == "VDO,")
 }
 
-// serveStationPort ingests what arrives on s's port until pc closes. The source is station:<sub>, never udp:, so an
-// !AIVDO names the station's own vessel and does not relabel it, and the sender's address decides nothing but
-// its own limit.
+// portLine is a line sent to a station port as it is to be ingested, and whether it is to be. An own-ship !--VDO
+// becomes the same report as !--VDM here, before the archive, so that live, in a replay, on a hub or on a node it is
+// a vessel the station heard and never the station's own.
+func portLine(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if !aisSentence(line) {
+		return "", false
+	}
+	parse := func(line string) (vdm nmea.VDMVDO, ok bool) {
+		s, err := nmea.Parse(stripTrailingFields(line)) // as ingestLine does
+		if err != nil {
+			return vdm, false
+		}
+		vdm, ok = s.(nmea.VDMVDO)
+		return vdm, ok
+	}
+	vdm, ok := parse(line)
+	if !ok {
+		return line, true // makes no event. Left as it came: ownShipToVDM would give a corrupt line a good checksum.
+	}
+	// The assembler tells a VDO's fragments from a VDM's by one bit of a key that a longer sequence id spills into, and
+	// would join this fragment to an own-ship message the station sent with its token.
+	if vdm.MessageID < 0 || vdm.MessageID > 9 {
+		return "", false
+	}
+	// Whoever sends a line chooses its TAG block. A udp: or mmsi: source would file it as a node's relayed sender, apart
+	// from the station and from BLOCKED_STATIONS.
+	tag := vdm.TagBlock.Source
+	if strings.HasPrefix(tag, "udp:") || strings.HasPrefix(tag, "mmsi:") {
+		return "", false
+	}
+	if vdm.Type == nmea.TypeVDO {
+		if tag == "self" {
+			return "", false // built from GPS, which only a VDO can say: as a VDM it would pass for a reception
+		}
+		line = ownShipToVDM(line)
+		if vdm, ok = parse(line); !ok || vdm.Type == nmea.TypeVDO {
+			return "", false // a $ or ! in a field hides the sentence's start from ownShipToVDM
+		}
+	}
+	return line, true
+}
+
+// serveStationPort ingests what arrives on s's port until pc closes. The source is station:<sub>, never udp:, and the
+// sender's address decides nothing but its own limit.
 func (p *Pipeline) serveStationPort(s *stationPort, pc net.PacketConn) {
 	src := stationSource(s.sub)
 	who := banWho{class: banToken, sub: s.sub}
@@ -469,7 +519,8 @@ func (p *Pipeline) serveStationPort(s *stationPort, pc net.PacketConn) {
 				p.refuse("udp", "")
 				break
 			}
-			if !aisSentence(line) {
+			line, ok := portLine(line)
+			if !ok {
 				continue // what scanners send is not the station's: it would open an archive file for one never heard
 			}
 			p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Published: true})
@@ -485,6 +536,7 @@ func (p *Pipeline) serveStationPort(s *stationPort, pc net.PacketConn) {
 // serveUDPPort answers POST /v1/udp-port with the port of the token's station.
 func (p *Pipeline) serveUDPPort(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Link", "<"+termsURL+`>; rel="terms-of-service"`)
 	p.api(corsHeaders, p.assignUDPPort)(w, r)
 }
 

@@ -115,7 +115,7 @@ A frame may carry up to `publish_frame` sentences, from the welcome's limits. Th
 
 ### What a node publishes
 
-A node publishes its own volunteer receptions: sentences heard by receivers whose operators contribute them under the contributor agreement, including their own-ship reports (`!AIVDO`) as sent. The peer uses an own-ship report as it would from a station feeding it directly, to name the station by its vessel. It MUST NOT publish:
+A node publishes its own volunteer receptions: sentences heard by receivers whose operators contribute them under the contributor agreement, including their own-ship reports (`!AIVDO`) as sent. aiscast passes on one sent to a station's own UDP port as `!AIVDM`, unless it was built from GPS, which it drops, since anyone can send to the port. The peer uses an own-ship report as it would from a station feeding it directly, to name the station by its vessel. It MUST NOT publish:
 
 - Government feeds and partner aggregates, such as Kystverket, Digitraffic or AISHub. A peer pulls the ones it wants itself, and some may not be re-served.
 - Messages it re-encoded or made up, such as reports built from a boat's GPS.
