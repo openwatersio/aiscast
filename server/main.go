@@ -65,6 +65,11 @@ func main() {
 	if err := archiveOffConflict(); err != nil {
 		log.Fatal(err)
 	}
+	portHost := os.Getenv("STATION_UDP_HOST")
+	portLo, portHi, err := stationPortRange(portHost, env("STATION_UDP_PORTS", defaultStationPorts))
+	if err != nil {
+		log.Fatal(err)
+	}
 	if s := os.Getenv("STATION_SALT"); s != "" {
 		stationSalt = []byte(s)
 	} else {
@@ -104,6 +109,12 @@ func main() {
 			log.Printf("restored %d vessels from %s", p.vesselCount(), path)
 			if err := p.names.attach(st); err != nil {
 				log.Printf("stations: %v; station names will not survive a restart", err)
+			}
+			go runForgetPortCallers(st.db)
+			if portHost != "" {
+				if p.ports, err = newStationPorts(portHost, portLo, portHi, st.db); err != nil {
+					log.Printf("station ports: %v", err)
+				}
 			}
 			if os.Getenv("CLICKHOUSE_URL") != "" {
 				p.vesselHistory = p.vesselHistoryFromClickHouse
@@ -239,9 +250,21 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if portHost != "" {
+		if err := stationPortsClear(udp, portLo, portHi); err != nil {
+			log.Fatal(err)
+		}
+	}
 	p.udp = udp
 	for _, l := range p.udp {
 		go runUDP(p, l)
+	}
+	if p.ports != nil {
+		open, failed := p.openStationPorts()
+		log.Printf("station ports: %d open, %d not", open, failed)
+		go p.runStationPorts()
+	} else if portHost != "" {
+		log.Printf("station ports: off, and any assigned are closed: their assignments could not be read from the vessel record (STORE)")
 	}
 	if url := os.Getenv("CLICKHOUSE_URL"); url != "" {
 		// Until runStationSeries reads the candidates back, or ownPendingMax passes without ClickHouse answering.
@@ -303,6 +326,11 @@ func main() {
 		if err := p.names.flush(); err != nil {
 			log.Printf("station names: %v", err)
 		}
+		if p.ports != nil {
+			if err := p.ports.save(true); err != nil {
+				log.Printf("station ports: %v", err)
+			}
+		}
 		if err := p.closeStore(); err != nil {
 			log.Printf("store: %v", err)
 		}
@@ -332,6 +360,7 @@ func routes(p *Pipeline) map[string]http.HandlerFunc {
 		"/v1/stream":                     p.serveV1,
 		"/v1/receive":                    p.serveReceive,
 		"/v1/keys":                       p.serveKeys,
+		"/v1/udp-port":                   p.serveUDPPort,
 		"/v1/nmea":                       p.serveNMEA,
 		"/v1/stations":                   p.api(corsHeaders, p.serveStations),
 		"/v1/stations/":                  p.api(corsHeaders, p.serveStations),

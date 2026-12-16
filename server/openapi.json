@@ -3,7 +3,7 @@
   "info": {
     "title": "aiscast API",
     "version": "1.0.0",
-    "description": "Live AIS data from openwaters.io: current vessel positions, receiving stations, usage stats, self-serve tokens, and HTTP ingest for feeders. Successful responses are JSON; errors and `/health` are plain text. CORS is open, times are UTC, and JSON is compressed (zstd or gzip) when the request sends `Accept-Encoding`.\n\nThe streams are documented separately: `/v0/stream` (WebSocket, aisstream.io-compatible), `/v1/stream` (WebSocket JSON frames, MQTT over WebSocket for feeders, or Server-Sent Events), `/v1/nmea` (WebSocket, raw NMEA), and raw NMEA ingest on UDP port 10110. `/mcp` is the MCP (Model Context Protocol) endpoint for AI assistants: Streamable HTTP, no sign-in, the same tiers as `/v1/vessels`. See [openwaters.io/api/ais](https://openwaters.io/api/ais/).\n\nAll requests require a valid `User-Agent` header that names your app, version, and a URL or email address, such as `my-app/1.2 (you@example.org)`. See the [User-Agent policy](https://openwaters.io/api/user-agent/).",
+    "description": "Live AIS data from openwaters.io: current vessel positions, receiving stations, usage stats, self-serve tokens, and HTTP ingest for feeders. Successful responses are JSON; errors and `/health` are plain text. CORS is open, times are UTC, and JSON is compressed (zstd or gzip) when the request sends `Accept-Encoding`.\n\nThe streams are documented separately: `/v0/stream` (WebSocket, aisstream.io-compatible), `/v1/stream` (WebSocket JSON frames, MQTT over WebSocket for feeders, or Server-Sent Events), `/v1/nmea` (WebSocket, raw NMEA), and raw NMEA ingest on UDP port 10110, or on a port of the station's own from `/v1/udp-port`. `/mcp` is the MCP (Model Context Protocol) endpoint for AI assistants: Streamable HTTP, no sign-in, the same tiers as `/v1/vessels`. See [openwaters.io/api/ais](https://openwaters.io/api/ais/).\n\nAll requests require a valid `User-Agent` header that names your app, version, and a URL or email address, such as `my-app/1.2 (you@example.org)`. See the [User-Agent policy](https://openwaters.io/api/user-agent/).",
     "contact": {
       "name": "aiscast",
       "url": "https://github.com/openwatersio/aiscast"
@@ -743,6 +743,51 @@
         }
       }
     },
+    "/v1/udp-port": {
+      "post": {
+        "operationId": "udpPort",
+        "tags": ["Contributing"],
+        "summary": "UDP port for a station",
+        "description": "Get a UDP port of your station's own, for a receiver that can only send plain NMEA over UDP and so cannot send a token:\n\n```\ncurl -X POST -H \"Authorization: Bearer <token>\" https://ais.openwaters.io/v1/udp-port\n```\n\nPoint the receiver at the `host` and `port` in the answer. Everything that arrives there is filed under `station:<sub>`, the same station as the token's HTTP, WebSocket and MQTT data, whatever address it came from. `GET /v1/stations/station:<sub>` shows it once data arrives.\n\nThe port belongs to the token's `sub`, so every request for a station gets the same one, and another token for the same key does too. Anyone who knows the port, or finds it by scanning, can send as the station, so do not publish it. Send `{\"rotate\": true}` to move to a new port. The old one closes at once.\n\nNeeds a personal token. 3 rotations a day per station, 10 new ports a day and 50 in 30 days per address (an IPv6 /48 counts as one), and 6,000 sentences a minute on each port. When every port is taken, the server takes back ports that have been silent for a year and ports assigned over a day ago that never received an AIS sentence. Feeding data is acceptance of the [contributor agreement](https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md).",
+        "security": [{ "token": [] }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rotate": { "type": "boolean", "default": false, "description": "Assign a new port and stop listening on the old one." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Where the station's receiver sends. `Cache-Control: no-store`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["host", "port"],
+                  "properties": {
+                    "host": { "type": "string", "description": "Reachable over IPv4 and IPv6. Not the API's host." },
+                    "port": { "type": "integer" }
+                  }
+                },
+                "example": { "host": "udp.ais.openwaters.io", "port": 23417 }
+              }
+            }
+          },
+          "400": { "description": "The body is not JSON.", "content": { "application/json": { "schema": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } } } } },
+          "401": { "description": "No token, one that did not verify, or one that is not a personal token. The body is JSON with an `error` for a missing token or the wrong kind, and plain text for one that did not verify. On a server that refuses anonymous access, a missing token also gets plain text." },
+          "429": { "description": "Too many rotations or new ports, as JSON with an `error`; or over the request limit or held by a penalty, as plain text. `Retry-After` gives the seconds to wait.", "headers": { "Retry-After": { "schema": { "type": "integer" } } } },
+          "500": { "description": "The port could not be saved. Try again.", "content": { "application/json": { "schema": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } } } } },
+          "503": { "description": "No ports left, the station's port cannot be opened right now, or this server does not assign ports. The last has no `Retry-After`.", "content": { "application/json": { "schema": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } } } } }
+        }
+      }
+    },
     "/v1/nmea": {
       "get": {
         "operationId": "nmeaStream",
@@ -1035,7 +1080,7 @@
           "name_from": { "type": "string", "enum": ["staff", "operator", "vessel"], "description": "Where `name` came from." },
           "mmsi": { "type": "integer", "description": "The station's own vessel, from the `!AIVDO` sentences it sends." },
           "near": { "type": "string", "description": "The town or region nearest the traffic the station hears, such as `Santa Monica, CA` or `Munster, Ireland`. Volunteer stations only. Place names from GeoNames, CC BY 4.0." },
-          "via": { "type": "string", "enum": ["mqtt", "http", "ws", "udp"], "description": "How a volunteer's station last fed: `mqtt` and `ws` over `/v1/stream`, `http` over `/v1/receive`, or `udp`. A node's stations show how the node feeds. Absent for a feed's station and for a token's station that has not fed since the server began recording it." },
+          "via": { "type": "string", "enum": ["mqtt", "http", "ws", "udp"], "description": "How a volunteer's station last fed: `mqtt` and `ws` over `/v1/stream`, `http` over `/v1/receive`, or `udp`, on the shared port or the station's own. A node's stations show how the node feeds. Absent for a feed's station and for a token's station that has not fed since the server began recording it." },
           "client": { "type": "string", "description": "The software the station last fed with, such as `AIS-catcher/0.61` or `signalk-aiscast/1.4.0`: the product and version that open the `User-Agent` of its last accepted feed request, and nothing else of that header. A `/v1/receive` post whose `User-Agent` names nothing is named by the software and version in its AIS-catcher envelope's `receiver.description`, and an MQTT connection by a client id of the form `name/version`; both count only for feeder software this server knows by name. Reported by the client and not verified. Absent when the client named itself in none of these, as AIS-catcher's MQTT feed does not by default, when moderation has locked the station's name, and always for `udp`." },
           "positions": { "type": "integer", "description": "Position messages the station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },
           "first_seen": { "type": "string", "format": "date-time", "description": "The station's first hour in its history, or when this server first heard it if earlier, or while `uptime_7d` is null; for a station not heard since the server started, its first hour in the last 30 days until its history is read. During the first backfill the history is partial, so the first hour can read later than it was." },

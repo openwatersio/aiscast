@@ -1005,7 +1005,7 @@ var sourceDescriptions = map[string]string{
 	"aishub":       "AISHub: worldwide aggregate snapshot and the network's largest source; about a minute behind, see delay",
 	"udp":          "volunteer receivers sending raw NMEA over UDP, unauthenticated",
 	"mmsi":         "volunteer receivers identified by their own vessel's MMSI, unauthenticated",
-	"station":      "volunteer receivers and peers feeding with a token, over MQTT, HTTP, or /v1/stream",
+	"station":      "volunteer receivers and peers feeding with a token, over MQTT, HTTP, /v1/stream, or a UDP port of their own",
 	"peer":         "volunteer receivers served by this node's hub, Open Waters",
 }
 

@@ -121,7 +121,8 @@ var (
 	anonTrackLimit    = newLimiter("track", anonTracksPerMinute)                                    // per address, /v1/vessels/{mmsi}/track without a token
 	tileLimit         = newLimiter("tiles", tilesPerMinute)                                         // per address, /v1/vessels/tiles
 	udpLimit          = newLimiter("udp", udpLinesPerMinute)                                        // per source address
-	publishLimit      = newLimiter("publish", 6000)                                                 // /v1/stream publish sentences per key per minute (a single receiver hears <75/s)
+	stationPortLimit  = newLimiter("station_port", publishPerMinute)                                // per station, lines on its own UDP port
+	publishLimit      = newLimiter("publish", publishPerMinute)                                     // /v1/stream publish sentences per key per minute (a single receiver hears <75/s)
 	receiveLimit      = newLimiter("receive", 600)                                                  // /v1/receive posts per feeder per minute (AIS-catcher posts ~4/min)
 	mqttAdmitLimit    = newLimiter("connect", 200)                                                  // MQTT upgrades per address per minute before CONNECT names the token: a flood ceiling, loose enough that one egress can carry many feeders
 )

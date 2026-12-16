@@ -299,6 +299,19 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "aiscast_udp_datagrams_total{listener=%q} %d\n", l.label, l.datagrams.Load())
 	}
 
+	if p.ports != nil {
+		held, open, left := p.ports.counts()
+		metricHead(w, "aiscast_station_port_datagrams_total", "counter", "datagrams received on station ports, all together")
+		fmt.Fprintf(w, "aiscast_station_port_datagrams_total %d\n", p.ports.datagrams.Load())
+		metricHead(w, "aiscast_station_ports", "gauge", "station ports: held by a station, open among those, left by one and resting, and the size of the range")
+		for _, s := range []struct {
+			state string
+			n     int
+		}{{"held", held}, {"open", open}, {"left", left}, {"range", p.ports.hi - p.ports.lo + 1}} {
+			fmt.Fprintf(w, "aiscast_station_ports{state=%q} %d\n", s.state, s.n)
+		}
+	}
+
 	metricHead(w, "aiscast_archive_upload_failures_total", "counter", "archive hour uploads to the bucket that failed; the hourly sweep retries them")
 	for _, a := range archives {
 		fmt.Fprintf(w, "aiscast_archive_upload_failures_total{archive=%q} %d\n", a.name, a.a.uploadFailures.Load())
@@ -713,7 +726,7 @@ func (p *Pipeline) writeBanMetrics(w io.Writer) {
 	for _, k := range sorted(strikes) {
 		fmt.Fprintf(w, "aiscast_ban_strikes_total{subject=%q,reason=%q} %d\n", k[0], k[1], strikes[k])
 	}
-	metricHead(w, "aiscast_ban_held_total", "counter", "requests a penalty held, by the subject holding them and the mode: log counts what on would have held")
+	metricHead(w, "aiscast_ban_held_total", "counter", "requests, and datagrams on a station port, a penalty held, by the subject holding them and the mode: log counts what on would have held")
 	for _, k := range sorted(held) {
 		fmt.Fprintf(w, "aiscast_ban_held_total{subject=%q,mode=%q} %d\n", k[0], k[1], held[k])
 	}
