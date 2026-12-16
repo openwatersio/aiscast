@@ -156,7 +156,7 @@ describe("ferry vessel pages", () => {
       return renderToStaticMarkup(createElement(MemoryRouter, null, createElement(VesselDetail, { mmsi: 244650946, feature })));
     };
     expect(render({ eni: "02103547" })).toContain("MMSI 244650946 · IMO 9241061 · ENI 02103547 · Call sign PE1234");
-    expect(render({})).not.toContain("ENI");
+    expect(render({})).not.toContain("ENI ");
   });
 
   it("shows a registry's credit even when the source has no public URL", () => {

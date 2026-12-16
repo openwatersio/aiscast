@@ -286,7 +286,7 @@ function Results({ q }: { q: string }) {
     if (hasFilters(filters)) return <NoMatches />;
     return (
       <>
-        <p className="px-2 py-3 text-body text-fg-muted">No vessel matches that name or MMSI.</p>
+        <p className="px-2 py-3 text-body text-fg-muted">No vessel matches that name, MMSI or ENI.</p>
         {hits && <ReceiverLink className="mx-2" />}
       </>
     );

@@ -19,7 +19,7 @@ export default function NotFound() {
     <Panel back="/vessels" title="Not found">
       <PageTitle>Not found</PageTitle>
       <p className="mt-2 text-body text-fg-secondary">
-        There is nothing at this address. Try the <Link to="/vessels">map</Link>, or search for a vessel by name or MMSI.
+        There is nothing at this address. Try the <Link to="/vessels">map</Link>, or search for a vessel by name, MMSI or ENI.
       </p>
     </Panel>
   );
