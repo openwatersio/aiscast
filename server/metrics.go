@@ -464,7 +464,7 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 		metricHead(w, "aiscast_ised_checked_total", "counter", "Canadian vessels asked about in ISED's MMSI registry")
 		fmt.Fprintf(w, "aiscast_ised_checked_total %d\n", p.ised.checked.Load())
-		metricHead(w, "aiscast_ised_check_failures_total", "counter", "registry asks that failed; the vessel waits for the next round")
+		metricHead(w, "aiscast_ised_check_failures_total", "counter", "registry asks that failed; service errors wait for the next round and malformed records retry the next day")
 		fmt.Fprintf(w, "aiscast_ised_check_failures_total %d\n", p.ised.failures.Load())
 		metricHead(w, "aiscast_ised_ships", "gauge", "Canadian vessels with a registry record stored")
 		fmt.Fprintf(w, "aiscast_ised_ships %d\n", p.ised.ships.Load())
