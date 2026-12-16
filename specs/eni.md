@@ -14,7 +14,7 @@ A receiving-station operator on the Rhine asked whether the API supports ENI bef
 ## Non-goals
 
 - The other fields of FI 10: length and beam to 0.1 m, the ERI ship type, the blue-cone hazard count, draught to 0.01 m, and loaded or unloaded. The decoder reads them, since they sit in the same message, and nothing serves or stores them. Each needs its own decision about how it sits beside the message 5 values.
-- `eni=` on the vector tiles and on `/v1/stream`, where `imo=` follows vessels.
+- `eni=` on the vector tiles and on `/v1/stream`, where `imo=` follows vessels. Both refuse the parameter rather than ignore it, since a dropped filter would widen the request.
 - ENI in the path, as `/v1/vessels/{imo}` takes an IMO.
 - ENI in ClickHouse: the `statics` history, `vessel_statics`, and the daily import from history into the record. The record learns an ENI from live traffic only.
 - Filling ENIs from days already in the raw archive.
@@ -29,7 +29,7 @@ A receiving-station operator on the Rhine asked whether the API supports ENI bef
 
 ## Constraints
 
-- **Supply.** Only a source that delivers the binary payload carries the message: volunteer stations, Kystverket where a vessel sends it, and aisstream.io, which passes message 8 through with its payload. AISHub, Digitraffic, and BarentsWatch arrive as fields with no binary payload, so a vessel heard only through them has no ENI. The fold takes the message from whichever source delivers it, and the docs name the sources that can.
+- **Supply.** Only a source that delivers the binary payload carries the message: volunteer stations, and Kystverket where a vessel sends it. AISHub, Digitraffic, and BarentsWatch arrive as fields with no binary payload, so a vessel heard only through them has no ENI. aisstream.io passes message 8 through, but whether its payload decodes to an ENI is not confirmed: no captured message or test shows it. The fold takes the message from whichever source delivers it, and the docs name only the sources known to.
 - **The library stops at the header.** go-ais decodes message 8 to `BinaryBroadcastMessage`: the DAC and FI in `ApplicationID`, and the payload unread in `BinaryData`. The payload's layout is the Inland AIS standard's (CCNR, and the EU's ES-RIS), so the decoder belongs here.
 - **One number, several vessels.** An ENI is typed into the transponder by hand. A copied configuration or a placeholder is reported by several MMSIs at once, as IMO numbers are.
 - **`/v1` grows only by addition** ([CONTRIBUTING.md](../CONTRIBUTING.md#changes)). A change to an MCP tool or its schema moves `mcpVersion` and `server.json` together.
@@ -64,7 +64,7 @@ A decoder for FI 10 in the server reads the payload of a `BinaryBroadcastMessage
 | Speed, course, and heading quality | 1 each | |
 | Spare | 8 | |
 
-That is 112 bits, which with the 56 before it makes the message's one slot. A payload shorter than the ENI decodes to nothing. One longer or shorter than 112 bits still yields its ENI: transponders pad and truncate.
+That is 112 bits, which with the 56 before it makes the message's one slot. A payload of any other length decodes to nothing: it is some other content under the same identifier. GPSD, the reference the tests are pinned against, declines such a message, and its sample corpus in `server/testdata/gpsd_sample.aivdm` holds one from the same vessel as the valid sentence.
 
 An ENI is kept only when it is eight digits and not all zeros, which is the "not available" value. Anything else, such as `@` padding, letters, or a seven-digit IMO typed into the field, folds nothing.
 
@@ -76,7 +76,7 @@ An ENI is kept only when it is eight digits and not all zeros, which is the "not
 - The upsert keeps the stored ENI when a message brings none, as it does for `imo` and `callsign`.
 - A vessel that changes its ENI answers for the new one, as with IMO.
 
-The message is not a static report for `static_at`, which times the vessel's name, type, and voyage data.
+The message is not a static report for `static_at`, which times the vessel's name, type, and voyage data. An ENI is part of the vessel's identity, so a first or changed ENI moves `page_at`, the vessel page's sitemap date, as an IMO number does (`vesselPageTriggers`).
 
 ### What the API returns
 
@@ -87,7 +87,7 @@ The message is not a static report for `static_at`, which times the vessel's nam
 `/v1/vessels?eni=02325717,04812030` answers with the vessels reporting each number, resolved the way `imo=` is ([imo.go](../server/imo.go)): the cache for vessels folded since the last flush, the record mirror for the rest, most recently heard first.
 
 - Each ENI is one entry against the same per-call cap as an MMSI or an IMO, and answers with at most the vessels-per-IMO cap, with the answer marked as cut when the cap left some out.
-- An entry that is not eight digits is a 400 naming the rule.
+- An entry that is not eight digits, or is all zeros, is a 400 naming the rule.
 - `eni`, `imo`, `mmsi`, and `bbox` combine as `imo`, `mmsi`, and `bbox` do.
 - No tier check.
 
@@ -103,7 +103,7 @@ MCP: `get_vessels` takes an `eni` list beside `mmsi` and `imo`, counted against 
 
 - The vessel detail shows the ENI with the vessel's other identifiers.
 - Search needs no new control. The box sends `q` as typed, so `ENI 02325717` and a bare eight digits work, and a row found by ENI shows the ENI it matched.
-- Enter on seven or nine digits opens that vessel's page by IMO or MMSI. Enter on eight digits stays on the results: an eight-digit number is no MMSI, and ENI in the path is out of scope.
+- Enter on seven or nine digits opens `/vessels/{digits}`. Enter on eight digits stays on the results: an eight-digit number is no MMSI, and ENI in the path is out of scope.
 - The search field's placeholder names ENI with name and MMSI.
 
 ### Docs
@@ -128,5 +128,4 @@ MCP: `get_vessels` takes an `eni` list beside `mmsi` and `imo`, counted against 
 - How `BinaryData` holds the payload in go-ais, and so how the decoder reads bits from it.
 - Whether the IMO resolver is generalized to both identifiers or ENI gets a sibling. The behavior above is what matters.
 - The names of the constants for the ENI rule and the shared caps.
-- Whether a vessel's page changes when its ENI does (`vesselPageTriggers`), following what `imo` does.
 - How many pull requests. The decoder with the vessel field and the lookup with its docs split cleanly if two read better than one.
