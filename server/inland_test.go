@@ -56,21 +56,47 @@ func TestInlandStaticIgnoresOtherMessages(t *testing.T) {
 	}
 }
 
-func TestInlandStaticKeepsAnENIFromAnOddLength(t *testing.T) {
+// oversizedInlandSentences is the two-sentence message 8 of DAC 200, FI 10, 368 payload bits long, that follows the valid one in the
+// GPSD corpus, which GPSD declines to decode as Inland AIS.
+var oversizedInlandSentences = []string{
+	"!AIVDM,2,1,4,A,83aDChPj2d<dL<uM=hhhI?a@6HP0e9QvUEEEOPPrE4t880>p2JqA6wimt:Ow,0*22",
+	"!AIVDM,2,2,4,A,UPP8k;JvOeD,2*7F",
+}
+
+func oversizedInlandFixture(t *testing.T) ais.BinaryBroadcastMessage {
+	t.Helper()
+	nc := aisnmea.NMEACodecNew(ais.CodecNewFast(false, false, true))
+	var vdm *aisnmea.VdmPacket
+	for _, s := range oversizedInlandSentences {
+		var err error
+		if vdm, err = nc.ParseSentence(s); err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+	}
+	if vdm == nil {
+		t.Fatal("the second sentence completed no message")
+	}
+	m, ok := vdm.Packet.(ais.BinaryBroadcastMessage)
+	if !ok {
+		t.Fatalf("decoded %T, want BinaryBroadcastMessage", vdm.Packet)
+	}
+	return m
+}
+
+func TestInlandStaticRequiresTheStandardLength(t *testing.T) {
 	base := inlandFixture(t)
 	cut := base
 	cut.BinaryData = base.BinaryData[:100]
 	padded := base
 	padded.BinaryData = append(append([]byte{}, base.BinaryData...), make([]byte, 16)...)
-	for name, m := range map[string]ais.BinaryBroadcastMessage{"cut": cut, "padded": padded} {
-		got, ok := inlandStaticOf(m)
-		if !ok || got.ENI != "02103547" {
-			t.Errorf("%s: got %+v %v, want ENI 02103547 true", name, got, ok)
-		}
+	oversized := oversizedInlandFixture(t)
+	if len(oversized.BinaryData) != 368 {
+		t.Fatalf("corpus message holds %d payload bits", len(oversized.BinaryData))
 	}
-	got, _ := inlandStaticOf(cut)
-	if got.Length10 != 390 || got.Beam10 != 50 || got.ERIType != 8010 || got.Hazard != 0 || got.Draught100 != 204 || got.Loaded != 0 {
-		t.Errorf("cut payload: fields it reaches decode, the loaded bits it half-reaches and beyond read zero: %+v", got)
+	for name, m := range map[string]ais.BinaryBroadcastMessage{"cut": cut, "padded": padded, "corpus 368 bits": oversized} {
+		if got, ok := inlandStaticOf(m); ok {
+			t.Errorf("%s: got %+v true, want false", name, got)
+		}
 	}
 }
 

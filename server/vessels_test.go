@@ -895,6 +895,9 @@ func TestFoldTakesTheENI(t *testing.T) {
 	if u, _, _ := foldOf(bad); u.ENI != "" {
 		t.Errorf("an invalid ENI folded %q", u.ENI)
 	}
+	if u, hasPos, isStatic := foldOf(oversizedInlandFixture(t)); u.ENI != "" || hasPos || isStatic {
+		t.Errorf("the 368-bit corpus message folded %+v", u)
+	}
 	addressed := ais.AddressedBinaryMessage{Header: ais.Header{MessageID: 6, UserID: 244650946}, Valid: true,
 		ApplicationID: m.ApplicationID, BinaryData: m.BinaryData}
 	if u, hasPos, isStatic := foldOf(addressed); u.ENI != "" || hasPos || isStatic {

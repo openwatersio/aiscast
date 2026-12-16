@@ -2,8 +2,7 @@ package main
 
 // The Inland AIS static message: an application-specific message 8 that inland vessels broadcast with their ENI,
 // the European hull number, and their dimensions and cargo state. go-ais leaves it as an undecoded
-// BinaryBroadcastMessage, so this file reads the bits. Transponders pad and truncate the payload, so a message
-// that holds the ENI is decoded as far as it reaches rather than rejected for its length.
+// BinaryBroadcastMessage, so this file reads the bits.
 
 import "github.com/BertoldVdb/go-ais"
 
@@ -25,16 +24,16 @@ type inlandStatic struct {
 	Loaded     uint8
 }
 
-// eniBits is the width of the ENI, eight six-bit characters, which is the least a payload must hold to decode.
-const eniBits = 48
+// inlandStaticBits is the payload width: the message is one slot, 168 bits, and 56 of them are the header and
+// the application identifier. Any other length is some other payload under the same identifier, such as the
+// oversized message in the GPSD corpus, which GPSD declines to decode as Inland AIS.
+const inlandStaticBits = 112
 
-// inlandStaticOf decodes m when it is a valid Inland AIS static message whose payload holds the ENI. go-ais
-// hands BinaryData over as one bit per byte, so a field is read bit by bit. A field wholly past the end of a
-// short payload reads as zero; a field the payload cuts off part-way holds only the bits that arrived, so its
-// value is not reliable.
+// inlandStaticOf decodes m when it is a valid Inland AIS static message of the standard length. go-ais hands
+// BinaryData over as one bit per byte, so a field is read bit by bit.
 func inlandStaticOf(m ais.BinaryBroadcastMessage) (inlandStatic, bool) {
 	if !m.Valid || m.ApplicationID.DesignatedAreaCode != inlandDAC || m.ApplicationID.FunctionIdentifier != inlandFI ||
-		len(m.BinaryData) < eniBits {
+		len(m.BinaryData) != inlandStaticBits {
 		return inlandStatic{}, false
 	}
 	bits := m.BinaryData
@@ -42,10 +41,7 @@ func inlandStaticOf(m ais.BinaryBroadcastMessage) (inlandStatic, bool) {
 	num := func(width int) uint16 {
 		var v uint16
 		for i := 0; i < width; i++ {
-			v <<= 1
-			if off+i < len(bits) {
-				v |= uint16(bits[off+i] & 1)
-			}
+			v = v<<1 | uint16(bits[off+i]&1)
 		}
 		off += width
 		return v
