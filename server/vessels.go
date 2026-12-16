@@ -65,6 +65,7 @@ type vessel struct {
 	// those four distances, where the reference point is the AIS antenna.
 	IMO         uint32
 	CallSign    string
+	ENI         string             // from an inland vessel's Inland AIS static message (message 8, DAC 200, FI 10), as broadcast
 	Destination string             // as typed by the crew: a port name, a UN/LOCODE, or nothing useful
 	ETA         ais.FieldETA       // month, day, hour, minute UTC as sent; AIS carries no year
 	Draught     float64            // metres
@@ -138,6 +139,12 @@ func foldOf(pkt ais.Packet) (u *vessel, hasPos, isStatic bool) {
 		u.Length, u.Beam, u.Dim = dimensions(m.Dimension)
 		if m.Eta.Month >= 1 && m.Eta.Month <= 12 && m.Eta.Day >= 1 && m.Eta.Day <= 31 { // 0 is "not available"
 			u.ETA = m.Eta
+		}
+	case ais.BinaryBroadcastMessage:
+		// Not a static in the cache's sense: static_at times the name, type and voyage data, and an inland
+		// vessel sends this message on its own schedule.
+		if s, ok := inlandStaticOf(m); ok {
+			u.ENI = s.ENI
 		}
 	case ais.StaticDataReport:
 		if m.ReportA.Valid {
@@ -335,6 +342,9 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	if u.CallSign != "" {
 		v.CallSign = u.CallSign
 	}
+	if u.ENI != "" {
+		v.ENI = u.ENI
+	}
 	if u.Destination != "" {
 		v.Destination = u.Destination
 	}
@@ -477,6 +487,7 @@ type vesselProps struct {
 	Cog         *float64 `json:"cog,omitempty"`
 	Destination string   `json:"destination,omitempty"`
 	Draught     float64  `json:"draught,omitempty"`
+	ENI         string   `json:"eni,omitempty"`
 	ETA         string   `json:"eta,omitempty"`
 	FirstSeen   string   `json:"first_seen,omitempty"` // from the record, on /v1/vessels/{mmsi} only
 	Flag        string   `json:"flag,omitempty"`
@@ -509,7 +520,7 @@ func (v *vessel) feature(mmsi uint32) vesselFeature {
 	props := vesselProps{
 		MMSI: mmsi, Kind: v.Kind, Seen: v.Seen.UTC().Format(time.RFC3339),
 		Source: v.Source, Station: v.Station, MsgType: v.MsgType,
-		Name: v.Name, Type: v.ShipType, Flag: servedFlag(mmsi, v.Kind), IMO: v.IMO, CallSign: v.CallSign,
+		Name: v.Name, Type: v.ShipType, Flag: servedFlag(mmsi, v.Kind), IMO: v.IMO, CallSign: v.CallSign, ENI: v.ENI,
 		Destination: v.Destination, ETA: etaString(v.ETA),
 	}
 	if hasHull(v.Kind) {

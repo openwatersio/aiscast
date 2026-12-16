@@ -23,7 +23,7 @@ import (
 
 // mcpVersion is the tool-set version clients see; server.json at the repo root carries the same number
 // and the two are checked against each other in mcp_test.go. Bump on any change to a tool or its schema.
-const mcpVersion = "0.18.4"
+const mcpVersion = "0.19.0"
 
 const (
 	mcpDefaultLimit    = 50  // rows per call unless asked; ~120 B of JSON each keeps a page under 10k tokens
@@ -190,6 +190,7 @@ type mcpVessel struct {
 	Flag          string               `json:"flag,omitempty" jsonschema:"ISO 3166-1 alpha-2 code of the flag state, from the MMSI's maritime identification digits; never set for gear"`
 	IMO           uint32               `json:"imo,omitempty" jsonschema:"IMO number, once the vessel's static data has been heard"`
 	CallSign      string               `json:"callsign,omitempty"`
+	ENI           string               `json:"eni,omitempty" jsonschema:"ENI, the European number of an inland vessel, once its Inland AIS static message has been heard; as broadcast and unverified"`
 	Destination   string               `json:"destination,omitempty" jsonschema:"destination as typed by the crew: a port name, a UN/LOCODE, or nothing useful"`
 	ETA           string               `json:"eta,omitempty" jsonschema:"estimated arrival as sent, MM-DD HH:MM UTC or MM-DD, for the next expected arrival. AIS omits the year"`
 	Draught       *float64             `json:"draught,omitempty" jsonschema:"maximum static draught, metres; never for gear"`
@@ -240,7 +241,7 @@ func mcpRow(mmsi uint32, v *vessel, now time.Time) mcpVessel {
 	if v.NavStatus != 15 {
 		r.NavStatus, r.NavStatusName = mcpPtr(v.NavStatus), navStatusName(v.NavStatus)
 	}
-	r.Flag, r.IMO, r.CallSign, r.Destination, r.ETA = servedFlag(mmsi, v.Kind), v.IMO, v.CallSign, v.Destination, etaString(v.ETA)
+	r.Flag, r.IMO, r.CallSign, r.ENI, r.Destination, r.ETA = servedFlag(mmsi, v.Kind), v.IMO, v.CallSign, v.ENI, v.Destination, etaString(v.ETA)
 	if hasHull(v.Kind) {
 		if v.Draught > 0 {
 			r.Draught = mcpPtr(v.Draught)
