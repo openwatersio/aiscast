@@ -33,7 +33,7 @@ type sitemapPage struct {
 type sitemapVessel struct {
 	MMSI    uint32 `json:"mmsi"`
 	Name    string `json:"name"`
-	LastMod string `json:"lastmod"` // page_at: when what the vessel's page says last changed
+	LastMod string `json:"lastmod"` // page_at: when the vessel's identity or size last changed
 }
 
 // serveVesselSitemap: GET /sitemap/vessels → the pages of vessels a sitemap lists, each with its count and

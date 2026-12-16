@@ -207,6 +207,20 @@ export function parseVesselParam(param: string): { mmsi: number; slug: string } 
   return { mmsi, slug: m[2] ?? "" };
 }
 
+/**
+ * Where Enter in the search box goes: seven or nine digits go to /vessels/{digits}. Eight digits is an ENI,
+ * which has no page of its own, so Enter stays on the results.
+ */
+export function submitTarget(q: string): string | undefined {
+  return /^(?:\d{7}|\d{9})$/.test(q) ? `/vessels/${q}` : undefined;
+}
+
+/** The ENI a search query asks for, read as the server reads it: eight digits, not all zeros, optionally after "ENI" in any case and ASCII spaces, with nothing else but spaces at the ends. */
+export function queriedEni(q: string): string | undefined {
+  const eni = /^(?:eni[ \t\n\f\r]*)?(\d{8})$/i.exec(q.trim())?.[1];
+  return eni === "00000000" ? undefined : eni;
+}
+
 export function formatAge(seconds: number): string {
   if (seconds < 60) return `${Math.max(0, Math.round(seconds))}s ago`;
   if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;

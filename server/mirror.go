@@ -20,6 +20,7 @@ type recordMirror struct {
 	entries map[uint32]*mirrorEntry
 	cells   map[cellKey]map[uint32]*mirrorEntry // the vessels with a position, by the cell of it
 	imos    map[uint32]map[uint32]bool          // the MMSIs reporting each IMO number
+	enis    map[string]map[uint32]bool          // the MMSIs reporting each ENI
 	strs    map[string]string                   // one copy of each source, station, and message type
 
 	refreshMu sync.Mutex          // one refresh at a time, read and filed together
@@ -29,7 +30,7 @@ type recordMirror struct {
 // loadMirror reads every vessel the record holds.
 func loadMirror(s *store) (*recordMirror, error) {
 	m := &recordMirror{entries: map[uint32]*mirrorEntry{}, cells: map[cellKey]map[uint32]*mirrorEntry{},
-		imos: map[uint32]map[uint32]bool{}, strs: map[string]string{}, pending: map[uint32]struct{}{}}
+		imos: map[uint32]map[uint32]bool{}, enis: map[string]map[uint32]bool{}, strs: map[string]string{}, pending: map[uint32]struct{}{}}
 	recs, err := s.scan("SELECT " + recordCols + " FROM vessels") // in table order: no index to walk, no sort
 	if err != nil {
 		return nil, err
@@ -81,6 +82,12 @@ func (m *recordMirror) file(recs []record) {
 					delete(m.imos, old.v.IMO)
 				}
 			}
+			if set := m.enis[old.v.ENI]; set != nil {
+				delete(set, r.mmsi)
+				if len(set) == 0 {
+					delete(m.enis, old.v.ENI)
+				}
+			}
 		}
 		e := &mirrorEntry{v: v, firstSeen: r.firstSeen}
 		m.entries[r.mmsi] = e
@@ -89,6 +96,12 @@ func (m *recordMirror) file(recs []record) {
 				m.imos[v.IMO] = map[uint32]bool{}
 			}
 			m.imos[v.IMO][r.mmsi] = true
+		}
+		if v.ENI != "" {
+			if m.enis[v.ENI] == nil {
+				m.enis[v.ENI] = map[uint32]bool{}
+			}
+			m.enis[v.ENI][r.mmsi] = true
 		}
 		if v.HasPos {
 			v.cell = cellOf(v.Lat, v.Lon)
@@ -128,11 +141,12 @@ func (m *recordMirror) answers(q recordQuery) bool {
 type mirrorQuery struct {
 	recordQuery
 	mmsis, imos   map[uint32]bool
+	enis          map[string]bool
 	since, before int64 // unix ms, as the record compares them; 0 when unset
 }
 
 func newMirrorQuery(q recordQuery) (*mirrorQuery, error) {
-	if len(q.boxes) > maxBoxes || len(q.mmsis)+len(q.imos) > maxParams { // the bounds SQLite enforces, kept
+	if len(q.boxes) > maxBoxes || len(q.mmsis)+len(q.imos)+len(q.enis) > maxParams { // the bounds SQLite enforces, kept
 		return nil, errTooManyTerms
 	}
 	mq := &mirrorQuery{recordQuery: q, since: unixMs(q.since), before: unixMs(q.before)}
@@ -147,6 +161,12 @@ func newMirrorQuery(q recordQuery) (*mirrorQuery, error) {
 		return s
 	}
 	mq.mmsis, mq.imos = set(q.mmsis), set(q.imos)
+	if q.enis != nil {
+		mq.enis = make(map[string]bool, len(q.enis))
+		for _, e := range q.enis {
+			mq.enis[e] = true
+		}
+	}
 	return mq, nil
 }
 
@@ -155,6 +175,7 @@ func (q *mirrorQuery) match(mmsi uint32, v *vessel) bool {
 	switch {
 	case q.mmsis != nil && !q.mmsis[mmsi],
 		q.imos != nil && !q.imos[v.IMO],
+		q.enis != nil && !q.enis[v.ENI],
 		q.hasPos && !v.HasPos,
 		q.since != 0 && unixMs(v.Seen) < q.since,
 		q.before != 0 && unixMs(v.Seen) >= q.before,
@@ -184,6 +205,12 @@ func (m *recordMirror) each(q *mirrorQuery, fn func(mmsi uint32, e *mirrorEntry)
 	case q.imos != nil:
 		for imo := range q.imos {
 			for mmsi := range m.imos[imo] {
+				visit(mmsi, m.entries[mmsi])
+			}
+		}
+	case q.enis != nil:
+		for eni := range q.enis {
+			for mmsi := range m.enis[eni] {
 				visit(mmsi, m.entries[mmsi])
 			}
 		}

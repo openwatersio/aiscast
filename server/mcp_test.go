@@ -169,7 +169,7 @@ func TestMCPGetVessels(t *testing.T) {
 	if msg := mcpCall(t, cs, "get_vessels", map[string]any{"imo": []uint32{9319466}}, &out); msg != "" || len(out.Vessels) != 1 {
 		t.Errorf("imo only: %q %+v", msg, out)
 	}
-	if msg := mcpCall(t, cs, "get_vessels", map[string]any{}, &out); !strings.Contains(msg, "mmsi or imo") {
+	if msg := mcpCall(t, cs, "get_vessels", map[string]any{}, &out); !strings.Contains(msg, "mmsi, imo, or eni") {
 		t.Errorf("nothing asked: %q", msg)
 	}
 	// an IMO of 0 is "not available" on the wire, so asking for it is a mistake

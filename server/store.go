@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS vessels (
 	flag        TEXT    NOT NULL DEFAULT '',
 	imo         INTEGER NOT NULL DEFAULT 0,
 	callsign    TEXT    NOT NULL DEFAULT '',
+	eni         TEXT    NOT NULL DEFAULT '',   -- an inland vessel's European number, as broadcast
 	destination TEXT    NOT NULL DEFAULT '',
 	eta         INTEGER NOT NULL DEFAULT 0,    -- month<<24 | day<<16 | hour<<8 | minute; 0 when not sent
 	draught     REAL    NOT NULL DEFAULT 0,
@@ -59,7 +60,7 @@ CREATE TABLE IF NOT EXISTS vessels (
 	static_at   INTEGER NOT NULL DEFAULT 0,    -- unix ms of the last static report
 	seen        INTEGER NOT NULL,              -- unix ms of the last message that updated the vessel
 	first_seen  INTEGER NOT NULL,              -- unix ms of the earliest report written to this row
-	page_at     INTEGER NOT NULL DEFAULT 0,    -- unix ms of the last change to what the vessel's page says (vesselPageTriggers)
+	page_at     INTEGER NOT NULL DEFAULT 0,    -- unix ms of the last change to the vessel's identity or size (vesselPageTriggers)
 	source      TEXT    NOT NULL DEFAULT '',
 	station     TEXT    NOT NULL DEFAULT '',
 	msg_type    TEXT    NOT NULL DEFAULT ''
@@ -194,16 +195,19 @@ var storeAddedCols = []string{
 	"to_stern INTEGER NOT NULL DEFAULT 0",
 	"to_port INTEGER NOT NULL DEFAULT 0",
 	"to_starboard INTEGER NOT NULL DEFAULT 0",
+	"eni TEXT NOT NULL DEFAULT ''",
 }
 
 // vesselPageTriggers keep page_at, the sitemap's lastmod for a vessel's page. seen moves with nearly every
 // report, so a lastmod read from it would change on every fetch and say nothing. page_at moves when the
-// vessel's identity, voyage or size changes: name, kind, type, flag, IMO, call sign, destination, length or
-// beam. Position does not move it, since a live position page is always changing, nor do draught, ETA,
-// navigational status, which change within a voyage, or the registers' particulars, kept in their own
-// tables. It moves at most once a day, because aggregates can deliver two versions of a vessel's static
-// data in turn, and an MMSI two ships share flips between their names; a change inside the day waits for
-// the next change after it. The vessel's first name is the exception: it brings the page into the sitemap.
+// vessel's identity or size changes: name, kind, type, flag, IMO, ENI, call sign, length or beam. Position does
+// not move it, since a live position page is always changing, nor do destination, draught, ETA or
+// navigational status, which change with each voyage, or the registers' particulars, kept in their own
+// tables. The page's description names the destination, but a lastmod that moved with it would move on
+// every voyage and send crawlers back to pages whose identity hasn't changed. page_at moves at most once
+// a day, because aggregates can deliver two versions of a vessel's static data in turn, and an MMSI two
+// ships share flips between their names; a change inside the day waits for the next change after it. The
+// vessel's first name is the exception: it brings the page into the sitemap.
 //
 // The triggers run after every writer, the fold's upsert, the import and the kind migration alike, and a
 // blank the upsert keeps the stored value for is no change. They stamp the time of the write, not seen:
@@ -218,10 +222,10 @@ CREATE TRIGGER vessels_page_insert AFTER INSERT ON vessels BEGIN
 	UPDATE vessels SET page_at = CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) WHERE mmsi = NEW.mmsi;
 END;
 CREATE TRIGGER vessels_page_update
-AFTER UPDATE OF name, kind, ship_type, flag, imo, callsign, destination, length, beam ON vessels
+AFTER UPDATE OF name, kind, ship_type, flag, imo, eni, callsign, length, beam ON vessels
 WHEN (NEW.name IS NOT OLD.name OR NEW.kind IS NOT OLD.kind OR NEW.ship_type IS NOT OLD.ship_type
-	OR NEW.flag IS NOT OLD.flag OR NEW.imo IS NOT OLD.imo OR NEW.callsign IS NOT OLD.callsign
-	OR NEW.destination IS NOT OLD.destination OR NEW.length IS NOT OLD.length OR NEW.beam IS NOT OLD.beam)
+	OR NEW.flag IS NOT OLD.flag OR NEW.imo IS NOT OLD.imo OR NEW.eni IS NOT OLD.eni OR NEW.callsign IS NOT OLD.callsign
+	OR NEW.length IS NOT OLD.length OR NEW.beam IS NOT OLD.beam)
 	AND (OLD.name = '' OR OLD.page_at <= CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) - 86400000)
 BEGIN
 	UPDATE vessels SET page_at = CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) WHERE mmsi = NEW.mmsi;
@@ -245,10 +249,10 @@ const upsertKind = `CASE
 // the stored value, a position replaces the stored one only when it is newer, and seen never moves back.
 // Right-hand sides read the row as it was before the update.
 const upsertSQL = `
-INSERT INTO vessels (mmsi, name, search, kind, class, ship_type, flag, imo, callsign, destination, eta, draught,
+INSERT INTO vessels (mmsi, name, search, kind, class, ship_type, flag, imo, callsign, eni, destination, eta, draught,
 	length, beam, to_bow, to_stern, to_port, to_starboard, has_pos, lat, lon, cell, cog, sog, heading, nav_status, pos_at,
 	trusted_at, static_at, seen, first_seen, source, station, msg_type)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (mmsi) DO UPDATE SET
 	name        = iif(excluded.name != '', excluded.name, vessels.name),
 	search      = iif(excluded.name != '', excluded.search, vessels.search),
@@ -258,6 +262,7 @@ ON CONFLICT (mmsi) DO UPDATE SET
 	flag        = iif(` + upsertKind + ` = 'gear', '', iif(excluded.kind = 'gear', vessels.flag, excluded.flag)),
 	imo         = iif(excluded.imo != 0, excluded.imo, vessels.imo),
 	callsign    = iif(excluded.callsign != '', excluded.callsign, vessels.callsign),
+	eni         = iif(excluded.eni != '', excluded.eni, vessels.eni),
 	destination = iif(excluded.destination != '', excluded.destination, vessels.destination),
 	eta         = iif(excluded.eta != 0, excluded.eta, vessels.eta),
 	draught     = iif(excluded.draught > 0, excluded.draught, vessels.draught),
@@ -285,7 +290,7 @@ ON CONFLICT (mmsi) DO UPDATE SET
 	first_seen  = min(excluded.first_seen, vessels.first_seen)
 `
 
-const recordCols = `mmsi, name, kind, class, ship_type, imo, callsign, destination, eta, draught, length, beam,
+const recordCols = `mmsi, name, kind, class, ship_type, imo, callsign, eni, destination, eta, draught, length, beam,
 	to_bow, to_stern, to_port, to_starboard,
 	has_pos, lat, lon, cog, sog, heading, nav_status, pos_at, trusted_at, static_at, seen, first_seen, source, station, msg_type`
 
@@ -358,6 +363,12 @@ func openStore(path string) (*store, error) {
 			db.Close()
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+	}
+	// After the loop above, which adds the column an older file lacks; storeSchema runs before it, when the
+	// column may not exist yet.
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS vessels_eni ON vessels (eni)"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// A file from before page_at gains the column, set to each vessel's seen: every lastmod in the sitemap
 	// moves once, then only with its page. One transaction, so a stop between the two cannot leave the column
@@ -621,7 +632,7 @@ func (s *store) upsert(rows []record) error {
 		}
 		seen := unixMs(v.Seen)
 		if _, err := st.Exec(r.mmsi, v.Name, searchKey(v.Name), v.Kind, v.Class, v.ShipType,
-			servedFlag(r.mmsi, v.Kind), v.IMO, v.CallSign, v.Destination, packETA(v.ETA), v.Draught, v.Length, v.Beam,
+			servedFlag(r.mmsi, v.Kind), v.IMO, v.CallSign, v.ENI, v.Destination, packETA(v.ETA), v.Draught, v.Length, v.Beam,
 			v.Dim.A, v.Dim.B, v.Dim.C, v.Dim.D,
 			v.HasPos, v.Lat, v.Lon, cell, v.Cog, v.Sog, v.Heading, v.NavStatus, unixMs(v.PosAt),
 			0, unixMs(v.StaticAt), seen, seen, v.Source, v.Station, v.MsgType); err != nil {
@@ -651,6 +662,7 @@ func (s *store) refreshMirror(n int, mmsi func(int) uint32) {
 type recordQuery struct {
 	mmsis    []uint32
 	imos     []uint32
+	enis     []string
 	boxes    []bbox
 	prefix   string // name prefix, or MMSI prefix when all digits
 	contains string // name substring
@@ -674,7 +686,7 @@ const maxCellRows = 60
 const maxCells = 1080
 
 // where is the WHERE clause for q and its arguments. none reports a filter that matches nothing, an
-// empty MMSI or IMO list. byCell reports an area query past the cache whose every box the cell index narrows, so
+// empty MMSI, IMO, or ENI list. byCell reports an area query past the cache whose every box the cell index narrows, so
 // find orders on +seen: ordering on seen lets SQLite walk the seen index until the limit fills, which in
 // empty water is every row in the range.
 func (q recordQuery) where() (clause string, args []any, none, byCell bool) {
@@ -697,6 +709,16 @@ func (q recordQuery) where() (clause string, args []any, none, byCell bool) {
 			return "", nil, true, false
 		}
 		in("imo", q.imos)
+	}
+	if q.enis != nil {
+		if len(q.enis) == 0 {
+			return "", nil, true, false
+		}
+		ph := make([]string, len(q.enis))
+		for i, e := range q.enis {
+			ph[i], args = "?", append(args, e)
+		}
+		where = append(where, "eni IN ("+strings.Join(ph, ",")+")")
 	}
 	seen := "seen"
 	if len(q.boxes) > 0 {
@@ -932,7 +954,7 @@ func (s *store) scan(sqlText string, args ...any) ([]record, error) {
 		var r record
 		var eta, posAt, trustedAt, staticAt, seen, first int64
 		v := newVessel()
-		if err := rows.Scan(&r.mmsi, &v.Name, &v.Kind, &v.Class, &v.ShipType, &v.IMO, &v.CallSign, &v.Destination, &eta,
+		if err := rows.Scan(&r.mmsi, &v.Name, &v.Kind, &v.Class, &v.ShipType, &v.IMO, &v.CallSign, &v.ENI, &v.Destination, &eta,
 			&v.Draught, &v.Length, &v.Beam, &v.Dim.A, &v.Dim.B, &v.Dim.C, &v.Dim.D, &v.HasPos, &v.Lat, &v.Lon, &v.Cog, &v.Sog, &v.Heading, &v.NavStatus,
 			&posAt, &trustedAt, &staticAt, &seen, &first, &v.Source, &v.Station, &v.MsgType); err != nil {
 			return nil, err
@@ -1118,7 +1140,7 @@ func (p *Pipeline) runStore() {
 func (v *vessel) state() *vessel {
 	return &vessel{
 		Name: v.Name, Lat: v.Lat, Lon: v.Lon, HasPos: v.HasPos, Cog: v.Cog, Sog: v.Sog, Heading: v.Heading,
-		NavStatus: v.NavStatus, ShipType: v.ShipType, Kind: v.Kind, Class: v.Class, IMO: v.IMO, CallSign: v.CallSign,
+		NavStatus: v.NavStatus, ShipType: v.ShipType, Kind: v.Kind, Class: v.Class, IMO: v.IMO, CallSign: v.CallSign, ENI: v.ENI,
 		Destination: v.Destination, ETA: v.ETA, Draught: v.Draught, Length: v.Length, Beam: v.Beam, Dim: v.Dim, Seen: v.Seen,
 		Source: v.Source, Station: v.Station, MsgType: v.MsgType, PosAt: v.PosAt, StaticAt: v.StaticAt, long: v.long,
 	}
@@ -1141,6 +1163,7 @@ func (v *vessel) merge(o *vessel) (changed bool) {
 	fill(v.ShipType == 0, o.ShipType != 0, func() { v.ShipType = o.ShipType })
 	fill(v.IMO == 0, o.IMO != 0, func() { v.IMO = o.IMO })
 	fill(v.CallSign == "", o.CallSign != "", func() { v.CallSign = o.CallSign })
+	fill(v.ENI == "", o.ENI != "", func() { v.ENI = o.ENI })
 	fill(v.Destination == "", o.Destination != "", func() { v.Destination = o.Destination })
 	fill(v.ETA.Month == 0, o.ETA.Month != 0, func() { v.ETA = o.ETA })
 	fill(v.Draught == 0, o.Draught != 0, func() { v.Draught = o.Draught })
@@ -1165,4 +1188,4 @@ const maxBoxes = 256
 // caller's to narrow, not failed as the record's.
 const maxParams = 32766
 
-var errTooManyTerms = errors.New("too many bbox, mmsi, or imo for one request")
+var errTooManyTerms = errors.New("too many bbox, mmsi, imo, or eni for one request")

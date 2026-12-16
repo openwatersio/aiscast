@@ -356,18 +356,19 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 // ponytail: minimal envelope of our own; revisit against NIP-01 before any second implementation exists.
 
 type v1Frame struct {
-	Type     string   `json:"type"`               // "subscribe" | "unsubscribe" | "publish" | "register"
-	BBox     []bbox   `json:"bbox,omitempty"`     // subscribe: [minLat,minLon,maxLat,maxLon]...; empty = everything
-	MMSI     []uint32 `json:"mmsi,omitempty"`     // subscribe: vessels to follow wherever they are (ORed with bbox)
-	IMO      []uint32 `json:"imo,omitempty"`      // subscribe: vessels to follow by IMO number, for the tiers mayRaw admits
-	NMEA     []string `json:"nmea,omitempty"`     // publish: tagged or bare sentences
-	Replay   bool     `json:"replay,omitempty"`   // publish: an offline backlog; stale TAG times are archived, not emitted
-	Snapshot bool     `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
-	Own      *bool    `json:"own,omitempty"`      // subscribe: false leaves out what this token's own stations published; absent or true sends it
-	Pubkey   string   `json:"pubkey,omitempty"`   // register: base64url public key
-	Alg      string   `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
-	TTL      *int64   `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
-	BindIP   bool     `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
+	Type     string          `json:"type"`               // "subscribe" | "unsubscribe" | "publish" | "register"
+	BBox     []bbox          `json:"bbox,omitempty"`     // subscribe: [minLat,minLon,maxLat,maxLon]...; empty = everything
+	MMSI     []uint32        `json:"mmsi,omitempty"`     // subscribe: vessels to follow wherever they are (ORed with bbox)
+	IMO      []uint32        `json:"imo,omitempty"`      // subscribe: vessels to follow by IMO number, for the tiers mayRaw admits
+	ENI      json.RawMessage `json:"eni,omitempty"`      // subscribe: refused whatever it holds, since a stream does not follow by ENI
+	NMEA     []string        `json:"nmea,omitempty"`     // publish: tagged or bare sentences
+	Replay   bool            `json:"replay,omitempty"`   // publish: an offline backlog; stale TAG times are archived, not emitted
+	Snapshot bool            `json:"snapshot,omitempty"` // subscribe: first replay the last known events for vessels already tracked
+	Own      *bool           `json:"own,omitempty"`      // subscribe: false leaves out what this token's own stations published; absent or true sends it
+	Pubkey   string          `json:"pubkey,omitempty"`   // register: base64url public key
+	Alg      string          `json:"alg,omitempty"`      // register: ed25519 (the default) or mldsa44
+	TTL      *int64          `json:"ttl,omitempty"`      // register: seconds until the token expires; absent = never
+	BindIP   bool            `json:"bind_ip,omitempty"`  // register: claim this connection's UDP station for the token (as /v1/keys bind_ip)
 
 	// register, as on /v1/keys: names for the station, and the signature proving the key
 	Name       *string `json:"name,omitempty"`
@@ -554,6 +555,10 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 			}
 			switch f.Type {
 			case "subscribe":
+				if f.ENI != nil { // present at all, even [] or null: ignoring it would give a key with no area limit the whole feed
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": errENINotStreamFilter})
+					continue
+				}
 				b := f.BBox
 				everything := len(b) == 0 && len(f.MMSI) == 0 && len(f.IMO) == 0
 				denied := (everything && cl.Area != 0) || (len(b) > 0 && !cl.allowsArea(b))
@@ -582,7 +587,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if !cl.allowsMMSIs(len(f.MMSI) + len(f.IMO)) {
-					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": tooManyVessels(len(f.IMO))})
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": tooManyVessels(len(f.IMO), 0)})
 					continue
 				}
 				s := &v1Sub{boxes: b, everything: everything}
@@ -826,23 +831,35 @@ func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 	return v1Welcome{Type: "welcome", Sub: cl.Sub, Role: cl.Role, Feeder: cl.Feeder, Terms: termsURL, Limits: lim}
 }
 
-// parseSSESub builds the fixed subscription from the query string, for /v1/stream over SSE and for
-// /v1/vessels. Malformed input is refused rather than dropped: on a connection held open for hours a typo'd
-// mmsi is indistinguishable from a subscription that legitimately never matches.
+// errENINotStreamFilter is the refusal of an eni on a stream, over SSE or a WebSocket subscribe frame.
+const errENINotStreamFilter = "eni is not a stream filter; look vessels up on /v1/vessels"
+
+// parseSSESub builds the fixed subscription from the query string of /v1/stream over SSE. Malformed input is
+// refused rather than dropped: on a connection held open for hours a typo'd mmsi is indistinguishable from a
+// subscription that legitimately never matches. An eni is refused for the same reason, since dropping it would give
+// a key with no area limit the whole feed: ENI lookup is a list query on /v1/vessels, and the stream does not
+// follow by ENI.
 func (p *Pipeline) parseSSESub(r *http.Request, cl *Claims) (*v1Sub, int, string) {
-	return p.parseSub(r.URL.Query(), cl, true)
+	vals := r.URL.Query()
+	if _, ok := vals["eni"]; ok {
+		return nil, http.StatusBadRequest, errENINotStreamFilter
+	}
+	return p.parseSub(vals, cl, true)
 }
 
-// tooManyVessels is the refusal for a list of MMSIs and IMOs past the key's cap, which counts both.
-func tooManyVessels(imos int) string {
+// tooManyVessels is the refusal for a list of MMSIs, IMOs, and ENIs past the key's cap, which counts them all.
+func tooManyVessels(imos, enis int) string {
+	if enis > 0 {
+		return "too many mmsi, imo, and eni for this key"
+	}
 	if imos > 0 {
 		return "too many mmsi and imo for this key"
 	}
 	return "too many mmsi for this key"
 }
 
-// parseSub reads bbox, mmsi, and imo from a query string, checks them against the claims, and resolves the IMOs
-// into the MMSIs followed. needFilter refuses a request with none from a key with an area limit; a search,
+// parseSub reads bbox, mmsi, imo, and eni from a query string, checks them against the claims, and resolves the
+// IMOs and ENIs into the MMSIs followed. needFilter refuses a request with none from a key with an area limit; a search,
 // capped by its own row limit, passes false. A refusal comes with its HTTP status.
 func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Sub, int, string) {
 	bad := func(msg string) (*v1Sub, int, string) { return nil, http.StatusBadRequest, msg }
@@ -888,17 +905,31 @@ func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Su
 		slices.Sort(imos)
 		imos = slices.Compact(imos) // a repeated IMO counts once, as a repeated MMSI does
 	}
-	s.everything = len(s.boxes) == 0 && len(s.mmsi) == 0 && len(imos) == 0
+	var enis []string
+	for _, q := range vals["eni"] { // as imo is read: every value, and an empty one refused
+		ids, msg := parseENIs(q)
+		if msg != "" {
+			return bad(msg)
+		}
+		enis = append(enis, ids...)
+	}
+	slices.Sort(enis)
+	enis = slices.Compact(enis)
+	s.everything = len(s.boxes) == 0 && len(s.mmsi) == 0 && len(imos) == 0 && len(enis) == 0
 	if s.everything && cl.Area != 0 && needFilter {
 		return bad("bbox or mmsi required for this key")
 	}
 	if !cl.allowsArea(s.boxes) {
 		return bad("bbox not allowed for this key")
 	}
-	if !cl.allowsMMSIs(len(s.mmsi) + len(imos)) {
-		return bad(tooManyVessels(len(imos)))
+	if !cl.allowsMMSIs(len(s.mmsi) + len(imos) + len(enis)) {
+		return bad(tooManyVessels(len(imos), len(enis)))
 	}
-	if err := p.followIMOs(s, imos); err != nil {
+	err := p.followIMOs(s, imos)
+	if err == nil {
+		err = p.followENIs(s, enis)
+	}
+	if err != nil {
 		if errors.Is(err, errTooManyTerms) {
 			return bad(err.Error())
 		}

@@ -233,3 +233,24 @@ func TestMirrorRetriesAFailedRefresh(t *testing.T) {
 		t.Fatalf("the failed vessel was not retried: %+v", got)
 	}
 }
+
+func TestMirrorIndexesENI(t *testing.T) {
+	p := storePipeline(t)
+	now := time.Now().Truncate(time.Millisecond)
+	put := func(eni string) {
+		v := newVessel()
+		v.Seen, v.ENI = now, eni
+		if err := p.store.upsert([]record{{mmsi: 244650946, v: v, firstSeen: now}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("02103547")
+	if m := p.store.mirror; !m.enis["02103547"][244650946] {
+		t.Fatalf("enis %v", m.enis)
+	}
+	put("04812030")
+	m := p.store.mirror
+	if _, ok := m.enis["02103547"]; ok || !m.enis["04812030"][244650946] {
+		t.Errorf("after the change: %v", m.enis)
+	}
+}
