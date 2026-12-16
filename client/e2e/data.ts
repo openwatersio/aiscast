@@ -62,6 +62,28 @@ export async function heardFerry(): Promise<VesselRef> {
 }
 
 /**
+ * An inland vessel under a Dutch MMSI, as a volunteer receiver hears one: the ship's
+ * position report and its inland static report, which carries its ENI. Search lists only vessels with a
+ * position. Sends them over UDP and waits until the e2e server serves the ENI.
+ */
+export async function heardInlandVessel(): Promise<{ mmsi: number; eni: string }> {
+  const mmsi = 244650946;
+  const eni = "02103547";
+  const sentences = ["!AIVDM,1,1,,A,13aDChPP000FKS0Md``00?wp0000,0*65", "!AIVDM,1,1,,B,83aDChPj2d<dL<uM=hhhI?a@6HP0,0*40"];
+  const socket = createSocket("udp4");
+  await new Promise<void>((resolve, reject) =>
+    socket.send(`${sentences.join("\n")}\n`, UDP_PORT, "127.0.0.1", (err) => (err ? reject(err) : resolve())),
+  );
+  socket.close();
+  for (let i = 0; i < 50; i++) {
+    const vessel = await api<{ properties: { eni?: string } }>(`/v1/vessels/${mmsi}`).catch(() => undefined);
+    if (vessel?.properties.eni === eni) return { mmsi, eni };
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error("the e2e server never served the inland vessel's ENI");
+}
+
+/**
  * A fishing-net buoy under an aid's 99 MMSI, as a volunteer receiver hears one: a vessel's
  * position report with the course of its drift and the out-of-range heading HSD-NET units send
  * (456), its name, a serial and its battery level, and the 10 m square it reports as its size. Sends it over UDP and waits until the e2e server holds it as gear.

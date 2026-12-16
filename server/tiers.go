@@ -17,7 +17,7 @@ const (
 	personalConns, personalRate, personalArea = 2, 50, 400.0 // self-minted, no expiry unless the mint asks for a ttl
 	feederConns, feederRate                   = 5, 200       // earned: a personal token whose station is feeding, or a connection from a feeding UDP network; area unlimited
 	feederMinEvents24h                        = 1000         // events credited to the token's stations, or the network's UDP stations, in the last 24 h
-	anonMMSIs, personalMMSIs, feederMMSIs     = 10, 50, 200  // vessels that may be followed by MMSI or IMO per subscription
+	anonMMSIs, personalMMSIs, feederMMSIs     = 10, 50, 200  // vessels that may be named per request: by MMSI or IMO in a subscription, and by MMSI, IMO, or ENI in a list query
 	addrMaxStreams                            = 32           // concurrent streams per address across all tokens; roomy for a shared egress (CGNAT, marina wifi)
 	httpPerMinute                             = 120          // per address: the JSON endpoints share it
 	anonAreaPerMinute, personalAreaPerMinute  = 20, 60       // per address, and the personal one per token as well: area and list queries on /v1/vessels, which the map's in-view list sends while panning

@@ -9,6 +9,8 @@ import {
   formatDistance,
   shipClass,
   shortAge,
+  queriedEni,
+  submitTarget,
   vesselPath,
 } from "../lib/ais";
 import { browserAuth, searchVessels, vesselsInArea, type VesselFeature } from "../lib/api";
@@ -48,6 +50,7 @@ interface Row {
   seen: number;
   flag?: string;
   imo?: number;
+  eni?: string;
   lat?: number;
   lon?: number;
   length?: number;
@@ -66,6 +69,7 @@ function fromFeature(f: VesselFeature): Row {
     seen: Date.parse(p.seen),
     flag: p.flag,
     imo: p.imo,
+    eni: p.eni,
     lon: f.geometry?.coordinates[0],
     lat: f.geometry?.coordinates[1],
     length: p.length,
@@ -74,12 +78,14 @@ function fromFeature(f: VesselFeature): Row {
 }
 
 /** What tells one result from another of the same name: where it is, what it is, and whether it is moving. */
-function rowSubtitle(v: Row, byMMSI: boolean): string | undefined {
+function rowSubtitle(v: Row, byMMSI: boolean, eni?: string): string | undefined {
   const cls = shipClass(v.kind, v.shipType);
   const what = [cls !== "other" ? CLASS_LABELS[cls] : undefined, v.length && v.kind !== "gear" ? `${v.length} m` : undefined].filter(Boolean).join(", ");
   const parts = [
     // A vessel without a name is already titled by its MMSI.
     byMMSI && v.name ? `MMSI ${v.mmsi}` : undefined,
+    // Shown only when it is what matched, so rows found by name stay as they were.
+    eni && v.eni === eni ? `ENI ${v.eni}` : undefined,
     v.near,
     what || undefined,
     // A moored boat reads 0.0 kn, which says nothing a still dot does not.
@@ -123,11 +129,12 @@ export function SearchBox() {
       <div className="flex items-center gap-1 p-3 pb-2">
         <div className="min-w-0 flex-1">
           <SearchField
-            placeholder="Search vessels by name or MMSI"
+            placeholder="Search vessels by name, MMSI or ENI"
             value={query}
             onChange={setQuery}
             onSubmit={(q) => {
-              if (/^\d{7,9}$/.test(q)) navigate(`/vessels/${q}`);
+              const target = submitTarget(q);
+              if (target) navigate(target);
             }}
             // Searching needs room for results, as in a maps app.
             onFocus={() => {
@@ -279,13 +286,13 @@ function Results({ q }: { q: string }) {
     if (hasFilters(filters)) return <NoMatches />;
     return (
       <>
-        <p className="px-2 py-3 text-body text-fg-muted">No vessel matches that name or MMSI.</p>
+        <p className="px-2 py-3 text-body text-fg-muted">No vessel matches that name, MMSI or ENI.</p>
         {hits && <ReceiverLink className="mx-2" />}
       </>
     );
   }
 
-  return <ResultList rows={rows} center={center} byMMSI={/^\d+$/.test(q)} />;
+  return <ResultList rows={rows} center={center} byMMSI={/^\d+$/.test(q)} eni={queriedEni(q)} />;
 }
 
 // Of the vessels in view, the most the list shows. A busy harbour holds hundreds.
@@ -448,11 +455,14 @@ function ResultList({
   rows,
   center,
   byMMSI,
+  eni,
   ringAll = true,
 }: {
   rows: Row[];
   center?: [number, number];
   byMMSI: boolean;
+  /** The ENI the query asks for, so a row found by it can say so. */
+  eni?: string;
   ringAll?: boolean;
 }) {
   const live = useLive();
@@ -484,7 +494,7 @@ function ResultList({
                 )}
               </>
             }
-            subtitle={rowSubtitle(v, byMMSI)}
+            subtitle={rowSubtitle(v, byMMSI, eni)}
             trailing={
               <span className="flex flex-col items-end">
                 {nm != null && <span>{formatDistance(nm)}</span>}

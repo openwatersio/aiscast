@@ -176,7 +176,7 @@ export function VesselDetail({
   // differently under "At anchor" than under "Under way using engine".
   const navStatus = navStatusCode != null ? (NAV_STATUS[navStatusCode] ?? `Status ${navStatusCode}`) : undefined;
 
-  const ids = [`MMSI ${mmsi}`, p?.imo ? `IMO ${p.imo}` : undefined, p?.callsign ? `Call sign ${p.callsign}` : undefined]
+  const ids = [`MMSI ${mmsi}`, p?.imo ? `IMO ${p.imo}` : undefined, p?.eni ? `ENI ${p.eni}` : undefined, p?.callsign ? `Call sign ${p.callsign}` : undefined]
     .filter(Boolean)
     .join(" · ");
 

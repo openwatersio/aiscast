@@ -28,17 +28,18 @@
         "operationId": "getVessels",
         "tags": ["Vessels"],
         "summary": "Find vessels",
-        "description": "Vessel positions as a GeoJSON FeatureCollection of `Point` features. Filter to an area, a list of vessels, or both. The same token, area cap, and MMSI cap apply as to a `/v1/stream` subscription: anonymous requests must filter to at most 100 square degrees or 10 MMSIs, and only tokens without an area claim may omit `bbox`, `mmsi`, and `imo`. Feeder and partner tokens may also name vessels by IMO number in `imo`. Properties AIS marks \"not available\" are left out rather than set to a sentinel, so `cog`, `sog`, `heading`, `nav_status`, `name`, and `type` are present only when known.\n\nAn area answers with last known positions: every vessel heard in it in the last 30 minutes, and those last heard up to 7 days ago whose last report was stationary, meaning moored, at anchor, aground, under 1 knot, or an aid to navigation or base station. Gear ages out like a vessel. A vessel is usually still where it stopped when its receiver goes offline or it switches AIS off at its berth, while one last heard under way has moved on. `max_age` changes the 7 days and `max_age_moving` the 30 minutes for moving vessels. Past 30 minutes the answer takes at most 500 vessels, newest first, and sets `truncated` when there were more. A vessel named in `mmsi` or `imo` answers with its last known position however long ago it was heard, moving or not, unless `max_age` or `max_age_moving` is given. The vector tiles answer by the same rules. Every feature carries `seen`, so an old position reads as where the vessel was.\n\n`q` searches instead: vessels whose name starts with it, or whose MMSI does when it is digits, most recently heard first, at most 50. For feeder and partner tokens, `q` of `IMO 9241061` or `IMO9241061` finds the vessels reporting that IMO number, and a bare seven-digit `q` finds them ahead of its MMSI prefix matches. Each result carries `near`, the town or region nearest its position. `around` orders a search nearest first. `bbox`, `mmsi`, `imo`, and `max_age` narrow a search, and it needs none of them. `kind`, `class`, `type`, `min_sog`, and `max_age_moving` filter an area, a list, or a search, as they filter the vector tiles. A search refuses parameters it does not know, so a filter added later never changes an earlier answer.",
+        "description": "Vessel positions as a GeoJSON FeatureCollection of `Point` features. Filter to an area, a list of vessels, or both. The same token, area cap, and MMSI cap apply as to a `/v1/stream` subscription: anonymous requests must filter to at most 100 square degrees or 10 MMSIs, and only tokens without an area claim may omit `bbox`, `mmsi`, `imo`, and `eni`. Feeder and partner tokens may also name vessels by IMO number in `imo`, and inland vessels may be named by ENI in `eni` with or without a token. Properties AIS marks \"not available\" are left out rather than set to a sentinel, so `cog`, `sog`, `heading`, `nav_status`, `name`, and `type` are present only when known.\n\nAn area answers with last known positions: every vessel heard in it in the last 30 minutes, and those last heard up to 7 days ago whose last report was stationary, meaning moored, at anchor, aground, under 1 knot, or an aid to navigation or base station. Gear ages out like a vessel. A vessel is usually still where it stopped when its receiver goes offline or it switches AIS off at its berth, while one last heard under way has moved on. `max_age` changes the 7 days and `max_age_moving` the 30 minutes for moving vessels. Past 30 minutes the answer takes at most 500 vessels, newest first, and sets `truncated` when there were more. A vessel named in `mmsi`, `imo`, or `eni` answers with its last known position however long ago it was heard, moving or not, unless `max_age` or `max_age_moving` is given. The vector tiles answer by the same rules. Every feature carries `seen`, so an old position reads as where the vessel was.\n\n`q` searches instead: vessels whose name starts with it, or whose MMSI does when it is digits, most recently heard first, at most 50. For feeder and partner tokens, `q` of `IMO 9241061` or `IMO9241061` finds the vessels reporting that IMO number, and a bare seven-digit `q` finds them ahead of its MMSI prefix matches. With or without a token, `q` of `ENI 02103547` or `ENI02103547` finds the vessels reporting that ENI, and a bare eight-digit `q` finds them ahead of its MMSI prefix matches. Each result carries `near`, the town or region nearest its position. `around` orders a search nearest first. `bbox`, `mmsi`, `imo`, `eni`, and `max_age` narrow a search, and it needs none of them. `kind`, `class`, `type`, `min_sog`, and `max_age_moving` filter an area, a list, or a search, as they filter the vector tiles. A search refuses parameters it does not know, so a filter added later never changes an earlier answer.",
         "security": [{}, { "token": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/bbox" },
           { "$ref": "#/components/parameters/mmsi" },
           { "$ref": "#/components/parameters/imo" },
+          { "$ref": "#/components/parameters/eni" },
           {
             "name": "max_age",
             "in": "query",
             "required": false,
-            "description": "Oldest last report to include: whole seconds, a duration such as `90m` or `24h`, or `all`. Defaults to 7 days for an area and to `all` for vessels named in `mmsi` or `imo`.",
+            "description": "Oldest last report to include: whole seconds, a duration such as `90m` or `24h`, or `all`. Defaults to 7 days for an area and to `all` for vessels named in `mmsi`, `imo`, or `eni`.",
             "schema": { "type": "string" },
             "example": "24h"
           },
@@ -46,7 +47,7 @@
             "name": "q",
             "in": "query",
             "required": false,
-            "description": "Search: a name prefix, case-insensitive, or an MMSI prefix when all digits. At least 2 characters. For feeder and partner tokens, `IMO` followed by an IMO number finds that IMO, and a bare seven-digit number finds that IMO first; for other tokens the `IMO` form is a `403`.",
+            "description": "Search: a name prefix, case-insensitive, or an MMSI prefix when all digits. At least 2 characters. For feeder and partner tokens, `IMO` followed by an IMO number finds that IMO, and a bare seven-digit number finds that IMO first; for other tokens the `IMO` form is a `403`. With or without a token, `ENI` followed by an ENI finds that ENI, and a bare eight-digit number finds that ENI first.",
             "schema": { "type": "string", "minLength": 2 },
             "example": "CERUL"
           },
@@ -842,6 +843,14 @@
         "schema": { "type": "string" },
         "example": "9241061"
       },
+      "eni": {
+        "name": "eni",
+        "in": "query",
+        "required": false,
+        "description": "Comma-separated ENIs, the eight-digit European numbers of inland vessels, open to every caller with or without a token. Each names every vessel whose Inland AIS static message reported it, up to 10, most recently heard first. ORed with `bbox`, `mmsi`, and `imo`. An ENI counts once against the same cap as an MMSI. An ENI is eight digits, not all zeros, and leading zeros count. Every `eni` parameter counts, and an empty one is a `400`. Only sources that deliver a message's binary payload carry the message (such as volunteer stations and Kystverket, where a vessel sends it), so a vessel heard only through AISHub, Digitraffic, or BarentsWatch has no ENI.",
+        "schema": { "type": "string" },
+        "example": "02103547"
+      },
       "tileIMO": { "name": "imo", "in": "query", "required": false, "description": "Comma-separated IMO numbers, for feeder and partner tokens: only the vessels reporting them, up to 10 for each. The cap on `mmsi` counts them too.", "schema": { "type": "string" }, "example": "9241061" },
       "tileMMSI": { "name": "mmsi", "in": "query", "required": false, "description": "Comma-separated MMSIs: only these vessels. The MMSI cap applies, as on `/v1/vessels`.", "schema": { "type": "string" }, "example": "368168720,257090090" },
       "kind": { "name": "kind", "in": "query", "required": false, "description": "Comma-separated: `vessel`, `aton` (aids to navigation), `base` (base stations), `sar` (search and rescue aircraft and distress beacons), `gear` (fishing gear). `vessel` leaves out gear and beacons. A station's kind comes from its message types (aid, base station, and SAR aircraft reports), and otherwise from what it reports about itself. A `970…`, `972…`, or `974…` MMSI sending navigational status 14, AIS-SART active, is a distress beacon (`sar`). A `979…` MMSI or a name ending in a battery level is `gear`, in practice a fishing-net buoy, and so is a voltage in the name, a buoy's name, or a 10 m square hull from a station that reports no ship type.", "schema": { "type": "string" }, "example": "vessel,sar" },
@@ -849,7 +858,7 @@
       "type": { "name": "type", "in": "query", "required": false, "description": "Comma-separated ITU ship and cargo type codes or ranges, such as `70-89` for cargo and tankers or `36,37` for sailing and pleasure craft. For an aid to navigation, the AtoN type. A vessel whose type is not yet known is type 0.", "schema": { "type": "string" }, "example": "70-89" },
       "min_sog": { "name": "min_sog", "in": "query", "required": false, "description": "Only vessels at least this fast, in knots. A vessel with no known speed is left out.", "schema": { "type": "number", "minimum": 0 }, "example": 0.5 },
       "tileMaxAge": { "name": "max_age", "in": "query", "required": false, "description": "Oldest last report to include: whole seconds, a duration such as `24h`, or `all`. Defaults to 7 days, or to `all` when `mmsi` or `imo` is given.", "schema": { "type": "string" }, "example": "24h" },
-      "max_age_moving": { "name": "max_age_moving", "in": "query", "required": false, "description": "Oldest last report to include for a vessel whose last report was under way, that is, not stationary as `/v1/vessels` defines it: whole seconds, a duration such as `2h`, or `all`. Defaults to 30 minutes for an area and to `all` for vessels named in `mmsi` or `imo`.", "schema": { "type": "string" }, "example": "all" }
+      "max_age_moving": { "name": "max_age_moving", "in": "query", "required": false, "description": "Oldest last report to include for a vessel whose last report was under way, that is, not stationary as `/v1/vessels` defines it: whole seconds, a duration such as `2h`, or `all`. Defaults to 30 minutes for an area and to `all` for vessels the request names by identifier.", "schema": { "type": "string" }, "example": "all" }
     },
     "headers": {
       "ContentLocation": { "description": "Present when the vessel was asked for by IMO: the same answer's address by MMSI, with the request's parameters other than `key`.", "schema": { "type": "string" }, "example": "/v1/vessels/538001234" }
@@ -907,7 +916,7 @@
             "description": "Credit lines to display, one per source kind present in the features. The key is a feature's `source` value up to the first `:`. Every credit opens with \"Open Waters AIS (https://openwaters.io/ais/)\"; sources with their own terms add their credit after it.",
             "additionalProperties": { "type": "string" }
           },
-          "truncated": { "type": "boolean", "const": true, "description": "Present when a cap cut the list: a search past 50 matches, an area past 500 vessels older than 30 minutes, or an IMO number reported by more than 10 vessels." }
+          "truncated": { "type": "boolean", "const": true, "description": "Present when a cap cut the list: a search past 50 matches, an area past 500 vessels older than 30 minutes, an IMO number reported by more than 10 vessels, or an ENI reported by more than 10 vessels." }
         }
       },
       "VesselFeature": {
