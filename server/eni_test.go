@@ -270,7 +270,7 @@ func TestENIIsNotAStreamFilter(t *testing.T) {
 			t.Errorf("ws %v: %v", f, m)
 		}
 	}
-	// the refused frames subscribed to nothing: a later mmsi-only subscribe is the first in place
+	// the socket still takes a subscribe after the refusals
 	wsWriteJSON(ctx, c, map[string]any{"type": "subscribe", "mmsi": []uint32{244650946}, "snapshot": true})
 	if m := read(); m["mmsi"] != float64(244650946) {
 		t.Errorf("subscribe after refusals: %v", m)

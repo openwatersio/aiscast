@@ -869,5 +869,7 @@ describe("queriedEni", () => {
     expect(queriedEni("ENI 0210 3547")).toBeUndefined();
     expect(queriedEni("9241061")).toBeUndefined();
     expect(queriedEni("rhein")).toBeUndefined();
+    expect(queriedEni("00000000")).toBeUndefined();
+    expect(queriedEni("ENI\u00a002103547")).toBeUndefined();
   });
 });

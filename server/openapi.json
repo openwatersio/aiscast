@@ -847,7 +847,7 @@
         "name": "eni",
         "in": "query",
         "required": false,
-        "description": "Comma-separated ENIs, the eight-digit European numbers of inland vessels, open to every caller with or without a token. Each names every vessel whose Inland AIS static message reported it, up to 10, most recently heard first. ORed with `bbox`, `mmsi`, and `imo`. An ENI counts once against the same cap as an MMSI. An ENI is eight digits, not all zeros, and leading zeros count. Every `eni` parameter counts, and an empty one is a `400`. Only sources that deliver a message's binary payload carry the message (volunteer stations and Kystverket where a vessel sends it), so a vessel heard only through AISHub, Digitraffic, or BarentsWatch has no ENI.",
+        "description": "Comma-separated ENIs, the eight-digit European numbers of inland vessels, open to every caller with or without a token. Each names every vessel whose Inland AIS static message reported it, up to 10, most recently heard first. ORed with `bbox`, `mmsi`, and `imo`. An ENI counts once against the same cap as an MMSI. An ENI is eight digits, not all zeros, and leading zeros count. Every `eni` parameter counts, and an empty one is a `400`. Only sources that deliver a message's binary payload carry the message (such as volunteer stations and Kystverket, where a vessel sends it), so a vessel heard only through AISHub, Digitraffic, or BarentsWatch has no ENI.",
         "schema": { "type": "string" },
         "example": "02103547"
       },
