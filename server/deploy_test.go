@@ -224,3 +224,32 @@ func TestEnvDefaults(t *testing.T) {
 		})
 	}
 }
+
+// Each Hetzner server has its own included traffic allowance. Keep alerts and dashboard series split by host,
+// so two individually-under-budget servers cannot be added together into a false overage alert.
+func TestEgressMonitoringIsPerHost(t *testing.T) {
+	rules, err := os.ReadFile("deploy/grafana/rules.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, threshold := range []string{"7e6", "11.2e6"} {
+		want := `sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > ` + threshold
+		if !strings.Contains(string(rules), want) {
+			t.Errorf("rules lack per-host threshold %q", want)
+		}
+	}
+
+	dashboard, err := os.ReadFile("deploy/grafana/capacity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`sum by (host) (rate(node_network_transmit_bytes_total{device!=\"lo\"}[$__rate_interval]))`,
+		`sum by (host) (rate(node_network_receive_bytes_total{device!=\"lo\"}[$__rate_interval]))`,
+		`sum by (host) (rate(node_network_transmit_bytes_total{device!=\"lo\"}[24h]))`,
+	} {
+		if !strings.Contains(string(dashboard), want) {
+			t.Errorf("dashboard lacks per-host query %q", want)
+		}
+	}
+}

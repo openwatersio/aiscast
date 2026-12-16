@@ -422,7 +422,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Network",
-      "description": "Bytes per second on the public interface. Sent is what Hetzner bills: 20 TB a month is included. An archive backfill shows as paired sent and received spikes, since it downloads hours from R2 and uploads results. The threshold lines at 4 MB/s and 7 MB/s are the EgressHigh alert's, and they apply to the 24-hour mean.",
+      "description": "Bytes per second on non-loopback interfaces, split by host because each server has its own allowance. Sent is a conservative upper bound on billable egress: Hetzner includes 20 TB a month, then charges \u20ac1/TB, but does not bill same-zone or private-network traffic. An archive backfill shows as paired sent and received spikes. EgressHigh warns at 7 MB/s (18.75 TB in a 31-day month); EgressCritical marks a fully billable 30 TB/month, \u20ac10 overage budget at 11.2 MB/s. Both apply to each host's 24-hour mean.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -440,8 +440,8 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(rate(node_network_transmit_bytes_total{device!=\"lo\"}[$__rate_interval]))",
-          "legendFormat": "sent"
+          "expr": "sum by (host) (rate(node_network_transmit_bytes_total{device!=\"lo\"}[$__rate_interval]))",
+          "legendFormat": "{{host}} sent"
         },
         {
           "datasource": {
@@ -449,8 +449,8 @@
             "uid": "${datasource}"
           },
           "refId": "B",
-          "expr": "sum(rate(node_network_receive_bytes_total{device!=\"lo\"}[$__rate_interval]))",
-          "legendFormat": "received"
+          "expr": "sum by (host) (rate(node_network_receive_bytes_total{device!=\"lo\"}[$__rate_interval]))",
+          "legendFormat": "{{host}} received"
         },
         {
           "datasource": {
@@ -458,8 +458,8 @@
             "uid": "${datasource}"
           },
           "refId": "C",
-          "expr": "sum(rate(node_network_transmit_bytes_total{device!=\"lo\"}[24h]))",
-          "legendFormat": "sent, 24 h mean"
+          "expr": "sum by (host) (rate(node_network_transmit_bytes_total{device!=\"lo\"}[24h]))",
+          "legendFormat": "{{host}} sent, 24 h mean"
         }
       ],
       "fieldConfig": {
@@ -486,8 +486,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "sent, 24 h mean"
+              "id": "byRegexp",
+              "options": "/.* sent, 24 h mean/"
             },
             "properties": [
               {
@@ -509,11 +509,11 @@
                     },
                     {
                       "color": "orange",
-                      "value": 4000000.0
+                      "value": 7000000.0
                     },
                     {
                       "color": "red",
-                      "value": 7000000.0
+                      "value": 11200000.0
                     }
                   ]
                 }
@@ -528,8 +528,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "received"
+              "id": "byRegexp",
+              "options": "/.* received/"
             },
             "properties": [
               {
@@ -1481,6 +1481,55 @@
             ]
           }
         ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "WebSocket compression adoption",
+      "description": "Percent of open external subscribing WebSocket streams that negotiated permessage-deflate, split by host and protocol. The loopback health probe is excluded; MQTT only publishes and SSE compression happens in Caddy, so neither is included. An idle protocol is left blank. Hosts running a version without this metric are omitted rather than treated as zero adoption.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 88
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * sum by (host, protocol) (aiscast_websocket_streams{compression=\"enabled\"}) / sum by (host, protocol) (aiscast_websocket_streams)",
+          "legendFormat": "{{host}} {{protocol}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": {
+            "fillOpacity": 20,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
       },
       "options": {
         "legend": {

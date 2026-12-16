@@ -224,6 +224,10 @@ func wsWrite(ctx context.Context, c *websocket.Conn, b []byte) error {
 	return c.Write(ctx, websocket.MessageText, b)
 }
 
+func websocketCompressed(w http.ResponseWriter) bool {
+	return strings.Contains(w.Header().Get("Sec-WebSocket-Extensions"), "permessage-deflate")
+}
+
 func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 	// The token arrives after the handshake, so a penalty is checked once it does. The connect limit's
 	// refusals strike no one: every /v0 caller has a token, and striking its address would hold the
@@ -241,8 +245,9 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	go p.pingLoop(ctx, c, cancel)
 	// Accept sets the extensions header only when the client's permessage-deflate offer was taken.
+	compressed := websocketCompressed(w)
 	confirm, _ := json.Marshal(map[string]any{"MessageType": "SubscriptionConfirmation",
-		"Message": map[string]bool{"CompressionEnabled": strings.Contains(w.Header().Get("Sec-WebSocket-Extensions"), "permessage-deflate")}})
+		"Message": map[string]bool{"CompressionEnabled": compressed}})
 
 	var filter atomic.Pointer[v0Filter]
 	var pace pacer
@@ -290,8 +295,8 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 			if release, err = acquireStream(cl, ip); err != nil {
 				msg = "concurrent connections per user exceeded" // aisstream's wording
 			} else {
-				untrack, rel := p.streams.open("v0", cl), release
-				release = func() { rel(); untrack() }
+				untrack, untrackCompression, rel := p.streams.open("v0", cl), p.streams.openWebSocket("v0", compressed), release
+				release = func() { rel(); untrack(); untrackCompression() }
 				owner = cl
 				p.auth.watchEntitlement(ctx, cancel, owner)
 			}
@@ -434,6 +439,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	}
 	// Anonymous sockets may subscribe (the viewer), never publish. A supplied token must verify, and its
 	// claims (cidr, conns, bbox) bind the socket whatever its role; publishing needs a publish role.
+	probe := p.isProbe(requestToken(r))
 	cl, claimsErr := p.socketClaims(r)
 	// An MQTT socket without a request token identifies itself in CONNECT, after the upgrade, so its
 	// connect limit is applied there, keyed by token like everyone else's. Until then it is an unidentified
@@ -481,6 +487,34 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	owner := cl // the claims untrack counts under; the reader swaps both under slotMu
 	var slotMu sync.Mutex
 	closed := false
+
+	// A JSON socket can publish without subscribing, and it can unsubscribe without disconnecting. Count
+	// compression only while it has an accepted outbound subscription, like the fan-out cost this measures.
+	compressed := websocketCompressed(w)
+	var compressionMu sync.Mutex
+	var untrackCompression func()
+	compressionClosed := false
+	trackCompression := func(active bool) {
+		compressionMu.Lock()
+		defer compressionMu.Unlock()
+		if compressionClosed {
+			return
+		}
+		if active && untrackCompression == nil && !probe {
+			untrackCompression = p.streams.openWebSocket("v1", compressed)
+		} else if !active && untrackCompression != nil {
+			untrackCompression()
+			untrackCompression = nil
+		}
+	}
+	defer func() {
+		compressionMu.Lock()
+		compressionClosed = true
+		if untrackCompression != nil {
+			untrackCompression()
+		}
+		compressionMu.Unlock()
+	}()
 	var sub *subscriber
 	defer func() {
 		slotMu.Lock()
@@ -572,6 +606,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				subscription.Store(s)
+				trackCompression(true)
 				if f.Snapshot { // replay after storing the live sub: a duplicate is possible, a gap is not
 					for _, ev := range p.snapshotEvents(s) { // unpaced; bounded by the area claim like /v1/vessels
 						if s.own != "" && (ev.Source == s.own || ev.Source == s.ownRelayed) {
@@ -584,6 +619,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 			case "unsubscribe":
 				subscription.Store(nil)
+				trackCompression(false)
 			case "publish":
 				if !canPublish {
 					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": "publish requires a token"})
