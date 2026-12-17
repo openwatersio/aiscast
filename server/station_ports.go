@@ -48,6 +48,7 @@ const (
 	portReuseAfter      = 24 * time.Hour       // the least a left port rests, and a port never heard is kept
 	portSilentKeep      = 365 * 24 * time.Hour // how long a port that was heard is kept once silent; a boat can be laid up for a season
 	portHeardEvery      = time.Hour            // how stale the saved time a port was last heard may be
+	portReadBuffer      = 32 << 10             // bytes a port's socket queues, which Linux doubles: a flood of the whole range then holds megabytes by the hundred, not gigabytes
 	portBindTries       = 16                   // ports tried for one request before giving up
 )
 
@@ -99,6 +100,14 @@ type stationPort struct {
 	conn     net.PacketConn // nil while not listening
 }
 
+func listenStationPort(port int) (net.PacketConn, error) {
+	pc, err := net.ListenPacket("udp", ":"+strconv.Itoa(port))
+	if err == nil {
+		pc.(*net.UDPConn).SetReadBuffer(portReadBuffer) // best effort: the port works with the default too
+	}
+	return pc, err
+}
+
 type stationPorts struct {
 	host   string
 	lo, hi int
@@ -118,7 +127,7 @@ type stationPorts struct {
 func newStationPorts(host string, lo, hi int, db *sql.DB) (*stationPorts, error) {
 	sp := &stationPorts{host: host, lo: lo, hi: hi, db: db, now: time.Now, byPort: map[int]*stationPort{}, bySub: map[string]*stationPort{},
 		// One socket for both families, as the wildcard address gives on a host with IPv6.
-		listen: func(port int) (net.PacketConn, error) { return net.ListenPacket("udp", ":"+strconv.Itoa(port)) }}
+		listen: listenStationPort}
 	rows, err := db.Query(`SELECT port, sub, caller, assigned_at, heard_at, released_at FROM station_ports WHERE port BETWEEN ? AND ?`, lo, hi)
 	if err != nil {
 		return nil, err
@@ -432,13 +441,16 @@ func (sp *stationPorts) assignLocked(s *stationPort, now time.Time) error {
 	return tx.Commit()
 }
 
-// aisSentence is whether line is shaped as an AIS sentence, !--VDM or !--VDO, after any TAG block.
-func aisSentence(line string) bool {
+// aisSentence is the type of the AIS sentence line is shaped as, "VDM" or "VDO", after any TAG block, or "".
+func aisSentence(line string) string {
 	line = strings.TrimSpace(line)
 	if rest, ok := strings.CutPrefix(line, `\`); ok {
 		_, line, _ = strings.Cut(rest, `\`)
 	}
-	return len(line) > 7 && line[0] == '!' && (line[3:7] == "VDM," || line[3:7] == "VDO,")
+	if len(line) > 7 && line[0] == '!' && (line[3:7] == "VDM," || line[3:7] == "VDO,") {
+		return line[3:6]
+	}
+	return ""
 }
 
 // portLine is a line sent to a station port as it is to be ingested, and whether it is to be. An own-ship !--VDO
@@ -446,7 +458,8 @@ func aisSentence(line string) bool {
 // a vessel the station heard and never the station's own.
 func portLine(line string) (string, bool) {
 	line = strings.TrimSpace(line)
-	if !aisSentence(line) {
+	typ := aisSentence(line)
+	if typ == "" {
 		return "", false
 	}
 	parse := func(line string) (vdm nmea.VDMVDO, ok bool) {
@@ -459,7 +472,9 @@ func portLine(line string) (string, bool) {
 	}
 	vdm, ok := parse(line)
 	if !ok {
-		return line, true // makes no event. Left as it came: ownShipToVDM would give a corrupt line a good checksum.
+		// Makes no event. A VDM is left to be counted as a parse error. A corrupt VDO is dropped, so that the archive holds
+		// no own-ship claim from a port for a more lenient reader to believe.
+		return line, typ == "VDM"
 	}
 	// The assembler tells a VDO's fragments from a VDM's by one bit of a key that a longer sequence id spills into, and
 	// would join this fragment to an own-ship message the station sent with its token.

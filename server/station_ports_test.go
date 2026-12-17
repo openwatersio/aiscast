@@ -267,7 +267,7 @@ func TestStationPortKeepsFragmentsApart(t *testing.T) {
 func TestPortLine(t *testing.T) {
 	vdm := nmeaSentence("AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0")
 	vdo := nmeaSentence("AIVDO,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0")
-	corrupt := vdo[:len(vdo)-2] + "00"
+	corrupt := vdm[:len(vdm)-2] + "00"
 	for in, want := range map[string]string{
 		vdm:                   vdm,
 		vdo + "\r":            vdm,
@@ -277,12 +277,15 @@ func TestPortLine(t *testing.T) {
 		tagBlock(map[byte]string{'s': "udp:x"}) + vdm:          "",
 		tagBlock(map[byte]string{'s': "mmsi:227006760"}) + vdm: "",
 		corrupt: corrupt, // still a parse error
+		"!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvVDO,0*00":                    "!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvVDO,0*00",
+		vdo[:len(vdo)-2] + "00":                                            "",
+		`\s:rx*00\` + vdo:                                                  "",
 		nmeaSentence("AIVDO,2,1,3,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"):       nmeaSentence("AIVDM,2,1,3,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"),
 		nmeaSentence("AIVDO,1,1,,$,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"):        "", // hides the start from ownShipToVDM
 		nmeaSentence("AIVDM,2,1,8388611,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0"): "", // would join a VDO's fragments
 		"$GPGGA,1": "",
 	} {
-		if got, ok := portLine(in); got != want || ok != (want != "") {
+		if got, ok := portLine(in); ok != (want != "") || ok && got != want {
 			t.Errorf("portLine(%q) = %q, %v, want %q", in, got, ok, want)
 		}
 	}
@@ -550,7 +553,7 @@ func TestStationPortIgnoresScans(t *testing.T) {
 		t.Error("a scan counts as the station feeding")
 	}
 	for line, want := range map[string]bool{testSentence: true, `\s:rx,c:1*55\` + testSentence: true, " " + testSentence + "\r": true, `\s:rx`: false, "!": false, "!x": false, "!AIVDX,1": false, `\x\!junk`: false, "$GPGGA,1": false, "": false} {
-		if aisSentence(line) != want {
+		if (aisSentence(line) != "") != want {
 			t.Errorf("aisSentence(%q) = %v", line, !want)
 		}
 	}

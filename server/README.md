@@ -123,11 +123,11 @@ Anyone who knows a port can send as its station, so the server gives it only to 
 
 Ports are picked at random and kept in the `station_ports` table of the vessel record. One that cannot be bound is logged without its number and tried again every minute. Until it opens, its station's requests get a 503. Limits, in `station_ports.go`:
 
-- 6,000 lines a minute per port, besides the limit per source address that `UDP_ADDR` has. Every line counts, but the server neither archives nor ingests one that is not an AIS sentence, has a sequence id over 9, names a TAG source of `udp:` or `mmsi:`, or is an own-ship report built from GPS (`s:self`).
+- 6,000 lines a minute per port, besides the limit per source address that `UDP_ADDR` has. Every line counts, but the server neither archives nor ingests one that is not an AIS sentence, has a sequence id over 9, names a TAG source of `udp:` or `mmsi:`, or is an own-ship report that is corrupt or built from GPS (`s:self`).
 - 3 rotations a day per station.
 - 10 new ports a day and 50 in 30 days per caller, rotations included: a caller is an IPv4 address or an IPv6 /48. The table keeps a keyed hash of the caller for those 30 days. A port given to another station no longer counts, so the 30-day limit loosens when the range is full.
 
-A station keeps its port, used or not, while any port in the range is unused. Ports another program on the host holds count as unused, so keep the range clear of them. After that the server reclaims them, in this order: ports left by rotation over a day ago, ports silent for a year, and ports that never received an AIS sentence and were assigned over a day ago. With none of those, the answer is a 503. With `STATION_UDP_HOST` set, the server does not start with a `UDP_ADDR` port inside `STATION_UDP_PORTS`. A port outside `STATION_UDP_PORTS`, after the range has changed, stays closed, and its station gets a new one when it next asks.
+A station keeps its port, used or not, while any port in the range is unused. Keep the range clear of ports other programs on the host use: many of them block reclaiming, and once no others are unused, a few of them start it early. After that the server reclaims them, in this order: ports left by rotation over a day ago, ports silent for a year, and ports that never received an AIS sentence and were assigned over a day ago. With none of those, the answer is a 503. With `STATION_UDP_HOST` set, the server does not start with a `UDP_ADDR` port inside `STATION_UDP_PORTS`. A port outside `STATION_UDP_PORTS`, after the range has changed, stays closed, and its station gets a new one when it next asks.
 
 ## Network
 
