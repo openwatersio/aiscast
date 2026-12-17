@@ -308,17 +308,19 @@ test("the sitemap lists the vessel pages at their canonical addresses", async ({
   expect(index.headers()["content-type"]).toMatch(/^application\/xml/);
   const sitemaps = [...(await index.text()).matchAll(/<loc>https:\/\/openwaters\.io(\/ais\/[^<]+)<\/loc>/g)].map((m) => m[1]);
   expect(sitemaps).toContain("/ais/sitemap-pages.xml");
-  expect(sitemaps).toContain("/ais/sitemap-vessels-1.xml");
+  const vesselsSitemap = sitemaps.find((s) => /^\/ais\/sitemap-vessels-mmsi-[2-7]\d{2,8}\.xml$/.test(s ?? ""));
+  expect(vesselsSitemap).toBeTruthy();
 
   const pages = await (await request.get("/ais/sitemap-pages.xml")).text();
   expect(pages).toContain("<loc>https://openwaters.io/ais/stations/digitraffic</loc>");
 
-  const vessels = await (await request.get("/ais/sitemap-vessels-1.xml")).text();
+  const vessels = await (await request.get(vesselsSitemap!)).text();
   const first = /<loc>https:\/\/openwaters\.io(\/ais\/vessels\/[^<]+)<\/loc><lastmod>/.exec(vessels)?.[1];
   expect(first).toBeTruthy();
   // Listed at the address the page answers at, not one that redirects.
   expect((await request.get(first!, { maxRedirects: 0 })).status()).toBe(200);
-  expect((await request.get("/ais/sitemap-vessels-999.xml")).status()).toBe(404);
+  // A prefix the index does not list, though it is an MMSI's digits.
+  expect((await request.get("/ais/sitemap-vessels-mmsi-799999999.xml")).status()).toBe(404);
 });
 
 test("a page kept at the edge carries no visitor's location but the current one's", async ({ request }) => {

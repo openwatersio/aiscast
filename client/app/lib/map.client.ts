@@ -1239,13 +1239,17 @@ export function createMap(
     map.refreshTiles("tiles");
   }
 
-  /** Square degrees this client may subscribe to: 0 is unlimited, below 0 is MMSI-only. */
+  /**
+   * Square degrees this client may subscribe to: 0 is unlimited, below 0 is MMSI-only. A token
+   * with more than one allowance can subscribe within any of them, so this is the largest.
+   */
   function areaCap(): number {
     // The welcome leaves area out for a token without a cap, so only a stream yet to be welcomed
     // falls back to the anonymous default.
     if (!stream.limits) return DEFAULT_AREA_CAP;
-    const area = stream.limits.area;
-    return typeof area === "number" ? area : 0;
+    const all = Array.isArray(stream.limits.allowances) ? (stream.limits.allowances as Record<string, unknown>[]) : [stream.limits];
+    const caps = all.map((l) => (typeof l.area === "number" ? l.area : 0));
+    return caps.includes(0) ? 0 : Math.max(...caps);
   }
 
   function updateView() {

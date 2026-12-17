@@ -86,7 +86,7 @@ func main() {
 	}
 	go arch.sweepLoop() // reclaim what the bucket already has; slow, so it must not hold up ingest
 	p := newPipeline(arch)
-	go p.auth.pollEntitlements()
+	p.auth.startEntitlements()
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
 	if _, err := os.Stat("access"); p.access.dir == "" && err == nil && os.Getenv("ACCESS_DIR") == "" {
 		log.Printf("keeping no access log, and ./access holds hours nothing will delete: set ACCESS_DIR=access to keep sweeping them, or remove the directory")
@@ -233,6 +233,7 @@ func main() {
 		go runAishub(p, u, aishubInterval(os.Getenv("AISHUB_INTERVAL"))) // best effort, outside the health gate like aisstream
 	}
 	p.nodeSubs = parseNodeSubs(os.Getenv("NODE_SUBS"))
+	p.auth.spared = p.nodeSubs
 	if len(peers) == 0 {
 		log.Printf("built with -tags nonetwork: not joining the network")
 	} else if key, err := loadNodeKey(env("NODE_KEY", "node.key")); err != nil {

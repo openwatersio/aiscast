@@ -318,10 +318,10 @@ func TestNodeSubsTier(t *testing.T) {
 	if u.Role != "personal" {
 		t.Errorf("unlisted token: %+v", u)
 	}
-	if w := welcomeFor(u, true); w.Limits.PublishPerMin == 0 {
+	if w := welcomeFor(u, true, true); w.Limits.PublishPerMin == 0 {
 		t.Error("an unlisted token's welcome has no publish limit")
 	}
-	if w := welcomeFor(p.effective(&Claims{Sub: "mldsa44:a", Role: "personal"}, ""), true); w.Limits.PublishPerMin != 0 {
+	if w := welcomeFor(p.effective(&Claims{Sub: "mldsa44:a", Role: "personal"}, ""), true, true); w.Limits.PublishPerMin != 0 {
 		t.Errorf("a listed node's welcome advertises a publish limit: %d", w.Limits.PublishPerMin)
 	}
 }

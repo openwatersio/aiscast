@@ -501,6 +501,27 @@ func TestStationPortLimits(t *testing.T) {
 	waitFor(t, "the address's limit", func() bool { return refused("udp") == 1 })
 }
 
+// A token the entitlement feed revokes stops its station's port without a restart, and gets it back with the token.
+func TestStationPortStopsWhenFeedRevokes(t *testing.T) {
+	s := newPortServer(t, filepath.Join(t.TempDir(), "a.db"), 20000, 29999)
+	s.auth.entitlements = &entitlementCache{} // before a port opens and reads it
+	port := s.port("ed25519:boat", "192.0.2.1", "")
+	s.auth.entitlements.snapshot.Store(&entitlementSnapshot{revoked: map[string]bool{"ed25519:boat": true}})
+	sendUDP(t, "127.0.0.1", port, testSentence)
+	waitFor(t, "the datagram is read", func() bool { return s.ports.datagrams.Load() == 1 })
+	s.openStationPorts()
+	if s.listening(port) {
+		t.Error("a revoked station's port is still open")
+	}
+	s.auth.entitlements.snapshot.Store(&entitlementSnapshot{})
+	s.openStationPorts()
+	sendUDP(t, "127.0.0.1", port, testOwnSentence)
+	waitFor(t, "data once the token is restored", func() bool { return s.heardStation("station:ed25519:boat") })
+	if n := s.stats.dup.Load(); n != 0 { // the two sentences are copies of one transmission
+		t.Error("the datagram sent while revoked was ingested")
+	}
+}
+
 func TestStationPortStopsForPenalty(t *testing.T) {
 	s := newPortServer(t, filepath.Join(t.TempDir(), "a.db"), 20000, 29999)
 	s.bans.mode = bansOn

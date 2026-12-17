@@ -189,7 +189,7 @@ func (e *portRefusal) Error() string { return e.msg }
 
 // openLocked starts listening on a port its station holds. A revoked subject's stays closed.
 func (p *Pipeline) openLocked(s *stationPort) error {
-	if s.conn != nil || p.auth.revoked[s.sub] {
+	if s.conn != nil || p.auth.isRevoked(s.sub) {
 		return nil
 	}
 	pc, err := p.ports.listen(s.port)
@@ -208,7 +208,8 @@ func (s *stationPort) close() {
 	}
 }
 
-// openStationPorts listens on every assigned port that is not open yet. One that cannot be bound stays its
+// openStationPorts listens on every assigned port that is not open yet, and closes the ones whose token the entitlement
+// feed has revoked since. One that cannot be bound stays its
 // station's, and the next minute's pass tries it again.
 func (p *Pipeline) openStationPorts() (open, failed int) {
 	sp := p.ports
@@ -216,6 +217,9 @@ func (p *Pipeline) openStationPorts() (open, failed int) {
 	defer sp.mu.Unlock()
 	var first error
 	for _, s := range sp.bySub {
+		if p.auth.isRevoked(s.sub) {
+			s.close()
+		}
 		if err := p.openLocked(s); err != nil {
 			failed++
 			first = cmp.Or(first, err)
@@ -229,7 +233,7 @@ func (p *Pipeline) openStationPorts() (open, failed int) {
 	return open, failed
 }
 
-// runStationPorts retries ports that did not open and saves when each was last heard.
+// runStationPorts retries ports that did not open, closes revoked ones, and saves when each was last heard.
 func (p *Pipeline) runStationPorts() {
 	for range time.Tick(time.Minute) {
 		p.openStationPorts()
@@ -500,7 +504,7 @@ func (p *Pipeline) serveStationPort(s *stationPort, pc net.PacketConn) {
 			return
 		}
 		p.ports.datagrams.Add(1)
-		if wait, _ := p.bans.hold(who); wait > 0 {
+		if wait, _ := p.bans.hold(who); wait > 0 || p.auth.isRevoked(s.sub) { // a revoked one closes on the next minute's pass
 			continue
 		}
 		ip, _, _ := net.SplitHostPort(from.String())

@@ -36,22 +36,33 @@ import (
 const tokenPrefix = "ak1."
 
 type Claims struct {
-	Kid   string   `json:"kid"`
-	Sub   string   `json:"sub"`
-	Role  string   `json:"role"`
-	Exp   int64    `json:"exp"`
-	Iat   int64    `json:"iat,omitempty"`
-	BBox  []bbox   `json:"bbox,omitempty"`
-	CIDR  []string `json:"cidr,omitempty"`
-	UDP   []string `json:"udp,omitempty"` // addresses whose UDP stations this token owns (bind_ip); not a lock
-	Conns int      `json:"conns,omitempty"`
-	Rate  int      `json:"rate,omitempty"`  // messages per second per connection; excess is thinned, not disconnected
-	Area  float64  `json:"area,omitempty"`  // max total subscribed bbox area, square degrees; 0 = unlimited, <0 = MMSI-only
-	MMSIs int      `json:"mmsis,omitempty"` // max vessels named per request (0 = unlimited): MMSIs, IMOs, and on a list query ENIs, each IMO or ENI counting once however many vessels it follows
-	RPM   *int     `json:"rpm,omitempty"`   // HTTP requests per minute per sub (nil = per-address default, 0 = unlimited)
+	Kid  string   `json:"kid"`
+	Sub  string   `json:"sub"`
+	Role string   `json:"role"`
+	Exp  int64    `json:"exp"`
+	Iat  int64    `json:"iat,omitempty"`
+	BBox []bbox   `json:"bbox,omitempty"`
+	CIDR []string `json:"cidr,omitempty"`
+	UDP  []string `json:"udp,omitempty"` // addresses whose UDP stations this token owns (bind_ip); not a lock
+	// UDPIDs are the station ids of the addresses in UDP, so the accounts service can link those stations to the
+	// key's account without learning an address.
+	UDPIDs []string `json:"udp_ids,omitempty"`
+	Conns  int      `json:"conns,omitempty"`
+	Rate   int      `json:"rate,omitempty"`  // messages per second per connection; excess is thinned, not disconnected
+	Area   float64  `json:"area,omitempty"`  // max total subscribed bbox area, square degrees; 0 = unlimited, <0 = MMSI-only
+	MMSIs  int      `json:"mmsis,omitempty"` // max vessels named per request (0 = unlimited): MMSIs, IMOs, and on a list query ENIs, each IMO or ENI counting once however many vessels it follows
+	RPM    *int     `json:"rpm,omitempty"`   // HTTP requests per minute per sub (nil = per-address default, 0 = unlimited)
 
 	Feeder    bool `json:"-"` // earned for this connection: the token's station, or a UDP station on its network, is feeding (see tiers.go)
 	FeederOwn bool `json:"-"` // Feeder, earned by the token's own stations rather than its network's
+
+	// Allowance names a shared allowance from the token's account, "plan" or "feeder", counted under Owner;
+	// "" is the token's own (see tiers.go).
+	Allowance string `json:"-"`
+	Owner     string `json:"-"`
+	// options are every allowance the token has, in the order a request tries them, this one among them.
+	// nil when the token has only its own.
+	options []*Claims
 }
 
 // allowsMMSIs: a subscription may follow at most this many vessels by MMSI or IMO, and a list query name at most this many by MMSI, IMO, or ENI (0 = unlimited).
@@ -104,13 +115,14 @@ func (c *Claims) may(action string) bool {
 	return false
 }
 
-// mayRaw: the deduplicated raw feed is for feeders (minted, or earned by contribution), peers, partners, admins.
+// mayRaw: the deduplicated raw feed is for feeders (minted, or earned by contribution), peers, partners, admins,
+// and tokens using their account's plan.
 func (c *Claims) mayRaw() bool {
 	switch c.Role {
 	case "feeder", "peer", "partner", "admin":
 		return true
 	}
-	return c.Feeder
+	return c.Feeder || c.Allowance == "plan"
 }
 
 // allowsBox: the requested box must lie inside one of the claim's boxes (no claim boxes = anywhere).
@@ -177,6 +189,7 @@ type verifier struct {
 	revoked       map[string]bool
 	accountIssuer string
 	entitlements  *entitlementCache
+	spared        map[string]bool // NODE_SUBS: subjects the entitlement feed cannot revoke
 }
 
 // verifierFromEnv: ISSUER_PUBKEYS="kid:base64pub,kid:base64pub"; REVOKED_SUBS="sub,sub".
@@ -239,12 +252,12 @@ func (v *verifier) revokedStation(id string) bool {
 	if !ok || v == nil {
 		return false
 	}
-	if v.revoked[sub] {
+	if v.isRevoked(sub) {
 		return true
 	}
 	// A node's station, station:<sub>/<station>: only <sub>'s token can file one, so revoking it removes them all.
 	owner, rest, nested := strings.Cut(sub, "/")
-	return nested && nodeStation(owner, rest) && v.revoked[owner]
+	return nested && nodeStation(owner, rest) && v.isRevoked(owner)
 }
 
 // nodeStation: <owner>/<rest> is a node's station rather than one subject holding a slash. A key subject never has
@@ -276,7 +289,7 @@ func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
 		return nil, errBadToken
 	}
 	var c Claims
-	if json.Unmarshal(body, &c) != nil || !validSub(c.Sub) {
+	if json.Unmarshal(body, &c) != nil || !validSub(c.Sub) || appSubject(c.Sub) {
 		return nil, errBadToken
 	}
 	pub, ok := v.keys[c.Kid]
@@ -286,7 +299,7 @@ func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
 	if c.Exp != 0 && now.Unix() > c.Exp { // no exp = never expires; misuse is handled by revocation
 		return nil, errors.New("token expired")
 	}
-	if v.revoked[c.Sub] {
+	if v.isRevoked(c.Sub) {
 		return nil, errors.New("token revoked")
 	}
 	if c.Kid == v.accountIssuer && v.accountIssuer != "" {
@@ -307,6 +320,13 @@ func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
 	}
 	return &c, nil
 }
+
+// appSubject is a subject in the app: namespace, reserved for the users of an app's account. No token with one
+// verifies, whoever signed it.
+func appSubject(sub string) bool { return strings.HasPrefix(sub, "app:") }
+
+// errReadOnlyToken refuses a send from a token that can only read: a paid or hand-issued partner token.
+var errReadOnlyToken = forbiddenError{"this token can only read; send data with a station's token, from " + mcpTokenURL}
 
 // requestToken finds a token in Authorization: Bearer, Basic auth (either field), or ?key=.
 func requestToken(r *http.Request) string {
@@ -349,6 +369,9 @@ func (p *Pipeline) authorizeToken(tok, ip, action string) (*Claims, error) {
 	}
 	c = p.effective(c, ip)
 	if !c.may(action) {
+		if action == "publish" && c.Role == "partner" {
+			return nil, errReadOnlyToken
+		}
 		return nil, forbiddenError{fmt.Sprintf("role %s may not %s", c.Role, action)}
 	}
 	if !c.allowsIP(ip) {
@@ -588,7 +611,7 @@ func (p *Pipeline) mintPersonal(ip, by string, req mintRequest) (token string, c
 		c.Exp = now.Unix() + *req.TTL
 	}
 	if req.BindIP {
-		c.UDP = []string{ip}
+		c.UDP, c.UDPIDs = []string{ip}, []string{udpStation(ip)}
 	}
 	ids := []string{stationSource(c.Sub)}
 	if req.BindIP {

@@ -5,10 +5,12 @@ package main
 // submission to api.indexnow.org is shared with every participating engine
 // (https://www.indexnow.org/documentation).
 //
-// A vessel's page is news when it first qualifies for the sitemap, or when a rename moves it to a new
-// address. Its position is not: that changes every few seconds. The sitemap's lastmod covers a change of
-// identity or size. The indexnow table remembers the slug each vessel was submitted under, so a round sends only vessels
-// never submitted or whose page has moved, within a daily budget: moved pages first, then the rest newest
+// A vessel's page is news when it is first listed in the sitemap while the network hears it, or when a
+// rename moves it to a new address. Its position is not: that changes every few seconds. The sitemap's
+// lastmod covers a change of identity or size. The sitemap lists a page however long ago its vessel was
+// heard, but only a vessel placed within indexNowAge is submitted. The indexnow table remembers the slug
+// each vessel was submitted under, so a round sends only vessels never submitted or whose page has moved,
+// within a daily budget: moved pages first, then the rest newest
 // to the record first. A moved page waits a week from its last submission, so an MMSI two ships share,
 // flipping between their names, cannot crowd out the rest. The history import backdates first_seen to a
 // vessel's first archive report, so a vessel new to the live feeds but in an archive waits its turn by that
@@ -45,6 +47,10 @@ const (
 	indexNowPause = 24 * time.Hour
 	// indexNowResend is how long a submitted vessel waits before a rename sends its page again.
 	indexNowResend = 7 * 24 * time.Hour
+	// indexNowAge is how recently a vessel's position must have been heard for its page to be submitted.
+	// The sitemap lists every vessel's page however old; a submission is news, and a vessel the network
+	// last placed months ago is not. pos_at rather than seen, which a static report alone moves.
+	indexNowAge = 30 * 24 * time.Hour
 	// indexNowPausedKey holds, in the meta table, the unix second a 429's pause ends, so a restart keeps it.
 	indexNowPausedKey = "indexnow_paused_until"
 )
@@ -69,11 +75,12 @@ type indexNowVessel struct {
 
 // ---- the store ----
 
-// indexNowDueSQL is the vessels the sitemap lists whose page has not been submitted at its address: never
-// submitted, or moved by a rename at least indexNowResend after the last submission. Moved pages come
-// first, then newest to the record. It shares sitemapWhere, so a vessel is submitted exactly when it is
-// listed, and compares slugs, so a name that changes only in what the address drops is not a move.
-const indexNowDueSQL = `SELECT mmsi, name FROM vessels` + sitemapWhere + `
+// indexNowDueSQL is the vessels the sitemap lists, placed within indexNowAge, whose page has not been
+// submitted at its address: never submitted, or moved by a rename at least indexNowResend after the last
+// submission. Moved pages come first, then newest to the record. It shares sitemapWhere, so only a listed
+// vessel is submitted, and compares slugs, so a name that changes only in what the address drops is not a
+// move.
+const indexNowDueSQL = `SELECT mmsi, name FROM vessels` + sitemapWhere + ` AND pos_at >= ?
 	AND NOT EXISTS (SELECT 1 FROM indexnow i WHERE i.mmsi = vessels.mmsi AND (i.slug = vessel_slug(vessels.name) OR i.sent_at >= ?))
 	ORDER BY EXISTS (SELECT 1 FROM indexnow i WHERE i.mmsi = vessels.mmsi) DESC, first_seen DESC, mmsi LIMIT ?`
 
@@ -234,7 +241,7 @@ func (p *Pipeline) submitIndexNow(now time.Time, endpoint string, daily int) int
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	due, err := p.store.indexNowDue(ctx, now.Add(-sitemapAge), now.Add(-indexNowResend), room)
+	due, err := p.store.indexNowDue(ctx, now.Add(-indexNowAge), now.Add(-indexNowResend), room)
 	if err != nil {
 		log.Printf("indexnow: %v", err)
 		return 0
