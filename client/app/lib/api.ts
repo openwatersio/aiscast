@@ -287,29 +287,39 @@ export async function getStations(auth: ApiAuth): Promise<Station[] | undefined>
   return soft(get<Station[]>(auth, "/v1/stations"));
 }
 
-/** The pages of vessels the sitemap lists, each up to the 50,000 URLs a sitemap holds. */
+/**
+ * The pages of vessels the sitemap lists, each the vessels whose MMSI starts with its prefix,
+ * up to the 50,000 URLs a sitemap holds.
+ */
 export interface SitemapPages {
   page_size: number;
-  max_age_s: number;
-  pages: Array<{ vessels: number; lastmod: string }>;
+  pages: Array<{ prefix: string; vessels: number; lastmod: string }>;
 }
 
 /**
  * The list of pages has no "not found", so a 404 is unexpected and counts as an outage. Taken
- * for an empty index, it would tell crawlers there are no vessels.
+ * for an empty index, it would tell crawlers there are no vessels. So is a page without a
+ * prefix, which a server from before the prefixes would send.
  */
 export async function getSitemapPages(auth: ApiAuth): Promise<SitemapPages> {
   const pages = await get<SitemapPages>(auth, "/sitemap/vessels");
   if (!pages) throw new ApiUnavailable("/sitemap/vessels: 404");
+  if (!pages.pages.every((p) => typeof p.prefix === "string")) throw new ApiUnavailable("/sitemap/vessels: pages without a prefix");
   return pages;
 }
 
-/** One page of the sitemap's vessels, from 1. Undefined past the last page. */
+/**
+ * The sitemap's page of vessels whose MMSI starts with prefix. Undefined if no page has it. An
+ * answer without vessels is an outage: a server from before the prefixes ignores prefix and
+ * sends the list of pages, which read as no such page would be kept as a 404.
+ */
 export async function getSitemapVessels(
   auth: ApiAuth,
-  page: number,
+  prefix: string,
 ): Promise<Array<{ mmsi: number; name: string; lastmod: string }> | undefined> {
-  return (await get<{ vessels: Array<{ mmsi: number; name: string; lastmod: string }> }>(auth, `/sitemap/vessels?page=${page}`))?.vessels;
+  const page = await get<{ vessels?: Array<{ mmsi: number; name: string; lastmod: string }> }>(auth, `/sitemap/vessels?prefix=${prefix}`);
+  if (page && !Array.isArray(page.vessels)) throw new ApiUnavailable(`/sitemap/vessels?prefix=${prefix}: no vessels`);
+  return page?.vessels;
 }
 
 export async function getStation(

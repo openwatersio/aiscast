@@ -207,7 +207,9 @@ var storeAddedCols = []string{
 // every voyage and send crawlers back to pages whose identity hasn't changed. page_at moves at most once
 // a day, because aggregates can deliver two versions of a vessel's static data in turn, and an MMSI two
 // ships share flips between their names; a change inside the day waits for the next change after it. The
-// vessel's first name is the exception: it brings the page into the sitemap.
+// vessel's first name, first position, first flag and becoming a vessel rather than gear or an aid are the
+// exceptions: each can bring the page into the sitemap, and the sitemap's file holding it then needs a newer
+// lastmod than its other vessels'.
 //
 // The triggers run after every writer, the fold's upsert, the import and the kind migration alike, and a
 // blank the upsert keeps the stored value for is no change. They stamp the time of the write, not seen:
@@ -222,11 +224,12 @@ CREATE TRIGGER vessels_page_insert AFTER INSERT ON vessels BEGIN
 	UPDATE vessels SET page_at = CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) WHERE mmsi = NEW.mmsi;
 END;
 CREATE TRIGGER vessels_page_update
-AFTER UPDATE OF name, kind, ship_type, flag, imo, eni, callsign, length, beam ON vessels
+AFTER UPDATE OF name, kind, ship_type, flag, imo, eni, callsign, length, beam, has_pos ON vessels
 WHEN (NEW.name IS NOT OLD.name OR NEW.kind IS NOT OLD.kind OR NEW.ship_type IS NOT OLD.ship_type
 	OR NEW.flag IS NOT OLD.flag OR NEW.imo IS NOT OLD.imo OR NEW.eni IS NOT OLD.eni OR NEW.callsign IS NOT OLD.callsign
-	OR NEW.length IS NOT OLD.length OR NEW.beam IS NOT OLD.beam)
-	AND (OLD.name = '' OR OLD.page_at <= CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) - 86400000)
+	OR NEW.length IS NOT OLD.length OR NEW.beam IS NOT OLD.beam OR NEW.has_pos IS NOT OLD.has_pos)
+	AND (OLD.name = '' OR (OLD.has_pos = 0 AND NEW.has_pos = 1) OR (OLD.kind != 'vessel' AND NEW.kind = 'vessel')
+		OR (OLD.flag = '' AND NEW.flag != '') OR OLD.page_at <= CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) - 86400000)
 BEGIN
 	UPDATE vessels SET page_at = CAST(round((julianday('now') - 2440587.5) * 86400000) AS INTEGER) WHERE mmsi = NEW.mmsi;
 END;
