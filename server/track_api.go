@@ -26,7 +26,7 @@ const (
 // the cap bounds the answer, and trackStep the step anonymous and personal requests read it at.
 func trackLimit(cl *Claims) int {
 	switch {
-	case (cl.Role == "anonymous" || cl.Role == "personal") && !cl.Feeder:
+	case lowTier(cl):
 		return 1000
 	default:
 		return 5000
@@ -39,7 +39,7 @@ func trackLimit(cl *Claims) int {
 // slack keeps "the last 48 hours" from a client whose clock runs behind out of the rounding.
 func trackStep(cl *Claims, from time.Time, interval time.Duration, now time.Time) time.Duration {
 	const w = time.Minute
-	if cl.Feeder || (cl.Role != "anonymous" && cl.Role != "personal") || !from.Before(now.Add(-trackWindow-time.Minute)) {
+	if !lowTier(cl) || !from.Before(now.Add(-trackWindow-time.Minute)) {
 		return interval
 	}
 	interval = min(interval, trackMaxSpan) // a step longer than any range keeps one position, and cannot overflow below
@@ -501,10 +501,16 @@ type mcpTrack struct {
 }
 
 func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest, in mcpTrackIn) (*mcp.CallToolResult, mcpTrack, error) {
-	if err := p.mcpCharge(ctx, trackLimitFor); err != nil {
-		return nil, mcpTrack{}, err
+	cl, cerr := p.mcpCaller(ctx, trackLimitFor, func(o *Claims) error {
+		if in.IMO != 0 {
+			return imoGate(o)
+		}
+		return nil
+	})
+	if cerr != nil {
+		return nil, mcpTrack{}, cerr
 	}
-	cl := p.effective(mcpClaims(ctx), "")
+	cl = p.effective(cl, "")
 	limit := mcpTrackDefaultLimit
 	if in.Limit != 0 {
 		n, err := mcpLimit(in.Limit)

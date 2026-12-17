@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BBox } from "./stream";
-import { Hub, plan, wants, type TabView, type ToHub, type ToTab } from "./streamHub";
+import { Hub, HUB_HEARTBEAT, plan, SHARED_FULL_RETRY, wants, type TabView, type ToHub, type ToTab } from "./streamHub";
 
 const OSLO: BBox = [59, 10, 60, 11];
 const HELSINKI: BBox = [60, 24, 61, 25];
@@ -94,6 +94,33 @@ describe("plan", () => {
     const tabs = [view({ bbox: [[-90, -180, 90, 180]] }), view({ bbox: [OSLO] })];
     expect(plan(tabs).served).toEqual([true, true]);
     expect(plan(tabs, { area: 0 }).served).toEqual([true, true]);
+  });
+
+  it("plans within the first allowance that serves every tab", () => {
+    // A Fleet plan follows by MMSI only; the token's own allowance takes 400 square degrees.
+    const allowances = [
+      { allowance: "plan", area: -1, mmsis: 500 },
+      { allowance: "own", area: 400, mmsis: 50 },
+    ];
+    const limits = { area: 400, mmsis: 50, allowances };
+    const p = plan([view({ bbox: [OSLO], mmsi: [1] })], limits);
+    expect(p.bbox).toEqual([OSLO]);
+    expect(p.served).toEqual([true]);
+    const many = Array.from({ length: 300 }, (_, i) => i + 1);
+    expect(plan([view({ mmsi: many })], limits).mmsi).toHaveLength(300);
+  });
+
+  it("plans within the allowance that serves the most when none serves all", () => {
+    const allowances = [
+      { allowance: "plan", area: -1, mmsis: 500 },
+      { allowance: "own", area: 400, mmsis: 50 },
+    ];
+    const p = plan([view({ bbox: [[-90, -180, 90, 180]], mmsi: [1], active: 2 }), view({ bbox: [OSLO], active: 1 })], {
+      allowances,
+    });
+    expect(p.bbox).toEqual([OSLO]);
+    expect(p.following).toEqual([true, true]);
+    expect(p.served).toEqual([false, true]);
   });
 });
 
@@ -279,6 +306,45 @@ describe("Hub", () => {
     expect(ws.readyState).toBe(3);
     vi.advanceTimersByTime(60e3);
     expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it("subscribes past the welcome's limits when another of the token's allowances admits it", () => {
+    const { a } = setup();
+    a.say({ type: "view", ...view({ bbox: [[0, 0, 40, 40]] }) });
+    const ws = FakeSocket.all[0]!;
+    ws.readyState = 1;
+    ws.frame({
+      type: "welcome",
+      limits: { area: 400 },
+      allowances: [
+        { allowance: "feeder", mmsis: 100 },
+        { allowance: "own", area: 400 },
+      ],
+    });
+    expect(ws.sent).toEqual([{ type: "subscribe", bbox: [[0, 0, 40, 40]], mmsi: [] }]);
+  });
+
+  it("plans within its own limits when a shared allowance has no stream free, then tries it again", () => {
+    const { a } = setup();
+    const wide: BBox = [0, 0, 40, 40];
+    a.say({ type: "view", ...view({ bbox: [wide], mmsi: [5] }) });
+    const ws = FakeSocket.all[0]!;
+    ws.readyState = 1;
+    ws.frame({
+      type: "welcome",
+      limits: { area: 400, mmsis: 50 },
+      allowances: [
+        { allowance: "feeder", mmsis: 100 },
+        { allowance: "own", area: 400, mmsis: 50 },
+      ],
+    });
+    expect(ws.sent).toEqual([{ type: "subscribe", bbox: [wide], mmsi: [5] }]);
+    ws.frame({ type: "error", error: "concurrent connections per key exceeded" });
+    expect(ws.sent.at(-1)).toEqual({ type: "subscribe", bbox: [], mmsi: [5] });
+    expect(a.last()).toMatchObject({ state: "live", served: false, following: true });
+    expect((a.last() as { limits?: Record<string, unknown> }).limits?.allowances).toBeUndefined();
+    vi.advanceTimersByTime(SHARED_FULL_RETRY + HUB_HEARTBEAT);
+    expect(ws.sent.at(-1)).toEqual({ type: "subscribe", bbox: [wide], mmsi: [5] });
   });
 
   it("forgets a tab it has not heard from", () => {

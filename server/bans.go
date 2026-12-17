@@ -133,7 +133,7 @@ func whoAt(ip string, cl *Claims) banWho {
 		return banWho{}
 	case cl.Role == "anonymous":
 		return banWho{class: banAddress, addr: addr}
-	case cl.Role == "personal" && !cl.FeederOwn: // a tier its network earned is not the token's own
+	case cl.Role == "personal" && !cl.FeederOwn && cl.options == nil: // a tier its network earned is not the token's own; one its account gives it is
 		return banWho{class: banPersonal, addr: addr, sub: cl.Sub, iat: cl.Iat}
 	}
 	return banWho{class: banToken, addr: addr, sub: cl.Sub}

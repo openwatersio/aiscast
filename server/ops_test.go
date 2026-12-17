@@ -307,17 +307,17 @@ func TestMCPChargesBudgets(t *testing.T) {
 	}
 	anon := from("192.0.2.1", anonymousClaims("192.0.2.1"))
 	for i := range 2 {
-		if err := p.mcpCharge(anon, areaLimitFor); err != nil {
+		if err := p.mcpCharge(anon, mcpClaims(anon), areaLimitFor); err != nil {
 			t.Fatalf("area call %d: %v", i, err)
 		}
 	}
-	if err := p.mcpCharge(anon, areaLimitFor); err == nil || !strings.Contains(err.Error(), "rate limited: 2 area and list queries") {
+	if err := p.mcpCharge(anon, mcpClaims(anon), areaLimitFor); err == nil || !strings.Contains(err.Error(), "rate limited: 2 area and list queries") {
 		t.Errorf("third area call: %v", err)
 	}
-	if err := p.mcpCharge(anon, trackLimitFor); err != nil {
+	if err := p.mcpCharge(anon, mcpClaims(anon), trackLimitFor); err != nil {
 		t.Errorf("first track call: %v", err)
 	}
-	if err := p.mcpCharge(anon, trackLimitFor); err == nil {
+	if err := p.mcpCharge(anon, mcpClaims(anon), trackLimitFor); err == nil {
 		t.Error("second track call allowed")
 	}
 	if n := p.refusals.snapshot()[[2]string{"area", "anonymous"}]; n != 1 {
@@ -331,7 +331,7 @@ func TestMCPChargesBudgets(t *testing.T) {
 	tok := &Claims{Sub: "ed25519:m", Role: "personal"}
 	var ok int
 	for _, addr := range []string{"192.0.2.30", "192.0.2.30", "192.0.2.31", "192.0.2.31", "192.0.2.32"} {
-		if p.mcpCharge(from(addr, tok), areaLimitFor) == nil {
+		if p.mcpCharge(from(addr, tok), mcpClaims(from(addr, tok)), areaLimitFor) == nil {
 			ok++
 		}
 	}
@@ -347,7 +347,7 @@ func TestMCPChargesBudgets(t *testing.T) {
 		"own rpm": from("192.0.2.1", &Claims{Sub: "p", Role: "personal", RPM: &zero}),
 	} {
 		for range 5 {
-			if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+			if err := p.mcpCharge(ctx, mcpClaims(ctx), areaLimitFor); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
@@ -573,7 +573,7 @@ func TestTokenAreaChargeRefunded(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p.mcpCharge(ctx, areaLimitFor)
+			p.mcpCharge(ctx, mcpClaims(ctx), areaLimitFor)
 		}()
 	}
 	wg.Wait()

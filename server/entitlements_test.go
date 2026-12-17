@@ -111,7 +111,7 @@ func TestAccountEntitlementRefresh(t *testing.T) {
 	if _, ok := cache.lookup("acct:bad", time.Now()); ok {
 		t.Fatal("accepted a noncanonical entitlement field")
 	}
-	for _, body := range []string{`{}`, `{"complete":true,"subs":{}} {}`, `{"complete":false,"subs":{}}`, `{"complete":true,"subs":{},"error":"partial"}`, `{"complete":true,"subs":{},"subs":{}}`, `{"complete":true,"subs":{"acct:good":{},"acct:good":{}}}`} {
+	for _, body := range []string{`{}`, `{"complete":true,"subs":{}} {}`, `{"complete":false,"subs":{}}`, `{"complete":true,"subs":{},"accounts":[]}`, `{"complete":true,"subs":{},"revoked":{}}`, `{"complete":true,"subs":[]}`, `{"complete":true,"subs":{},"subs":{}}`, `{"complete":true,"subs":{"acct:good":{},"acct:good":{}}}`} {
 		s := handler(body, http.StatusOK)
 		if err := cache.refresh(s.Client(), s.URL, "test-secret"); err == nil {
 			t.Errorf("invalid response accepted: %s", body)
