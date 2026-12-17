@@ -19,8 +19,9 @@ and identity.
 - **The feeder tier, automatically.** 1,000 messages in 24 hours and the token
   is a feeder token: five streams, 200 messages a second, any area, history.
   There is no application, no uptime gate, and nobody to email. Stop feeding and
-  it lapses after a day; start again and it returns. Every token in the same
-  Open Waters account gets contributor limits too.
+  it lapses after a day; start again and it returns. Stations that an
+  entitlement feed lists under one owner count together, and every token of
+  that owner gets contributor limits too.
 - **A named station** with a public page: its uptime, messages per hour, the
   vessels it hears by type and how many of them no other station heard, and
   where it hears them.

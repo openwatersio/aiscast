@@ -1,6 +1,6 @@
 # Access tiers and limits
 
-Open Waters AIS has free Anonymous and Personal tiers for non-commercial use. Anyone can feed data. Qualifying receiver contributors get higher limits and free commercial access within those limits. Contributor limits and paid plans cover every token in an Open Waters account. For other commercial use, [compare paid plans](https://openwaters.io/ais/pricing/). Each data source keeps its own [license and attribution requirements](https://openwaters.io/ais/#license).
+Open Waters AIS has free Anonymous and Personal tiers for non-commercial use. Anyone can feed data. Qualifying receiver contributors get higher limits and free commercial access within those limits. For other commercial use, [compare paid plans](https://openwaters.io/ais/pricing/). Each data source keeps its own [license and attribution requirements](https://openwaters.io/ais/#license).
 
 ## Tiers at a glance
 
@@ -27,32 +27,30 @@ aiscast enforces limits per token, and per network address on top of that. One a
 
 **Feeder** is earned by feeding, and there is no application. When the station behind a personal token has been credited with at least 1,000 messages the network had not already heard in the last 24 hours, aiscast treats every connection that token makes as a feeder: five streams, 200 messages a second per stream, any area, up to 200 vessels by MMSI or IMO per subscription, and the raw NMEA feed. The tier lapses when the rolling count falls below 1,000 and returns when you qualify again. UDP stations can qualify for the same tier when their network is credited with 1,000 such messages in 24 hours. Anonymous and Personal connections from that network then get feeder limits. Each source address is its own UDP station, so a receiver whose IPv6 privacy address rotates keeps its count. `/v0/stream` is the exception, since it always needs a token. A UDP station that sends its own ship's position (`!AIVDO`) does not earn the tier this way, because that position is self-reported and anyone can claim it. Feed such a receiver with a token instead. The same network means the same IPv4 address, or the same IPv6 /64, so read from the network your receiver feeds from. A receiver that sends over IPv4 and an app that reads over IPv6 do not match. Behind a shared address, such as carrier-grade NAT, one feeder lifts every connection from that address. Binding your address to your token on the token page adds credit: the UDP station counts toward the token from anywhere, and takes the token's station name. The token still works from every address.
 
-A token in an Open Waters account also gets the account's contributor limits when the account's stations qualify together, and its plan when it has one. See [Accounts](#accounts).
+A token can also draw on limits it shares with other tokens of the same owner, such as a plan. See [Shared allowances](#shared-allowances).
 
 **Commercial plans.** [Fleet, Region, and World](https://openwaters.io/ais/pricing/) are available through self-serve checkout with a trial. Fleet follows specific vessels worldwide by MMSI or IMO. Region and World also support area subscriptions. The pricing page lists current prices and plan limits. Contact Open Waters for a Custom plan with negotiated limits and an SLA.
 
-## Accounts
+## Shared allowances
 
-An Open Waters account owns the keys added to it. Contributor limits and a paid plan belong to the account and cover its personal tokens and paid `acct:` tokens. A token that is not in an account, and a feeder or partner token, keeps its own limits.
+An operator can give aiscast an entitlement feed that groups keys under one owner, with the owner's UDP stations and an optional plan. [server/README.md](../server/README.md) has the format. A personal or paid `acct:` token whose key the feed lists under an owner can then use up to three allowances:
 
-A token can use up to three allowances:
+| Allowance   | Who has it                                                                     | Counted by |
+| ----------- | ------------------------------------------------------------------------------ | ---------- |
+| Plan        | Tokens whose owner has an active plan                                          | The owner  |
+| Contributor | Tokens whose owner's stations together qualify                                 | The owner  |
+| Its own     | Every token: personal limits, or contributor limits when its station qualifies | The token  |
 
-| Allowance   | Who has it                                                                     | Counted by  |
-| ----------- | ------------------------------------------------------------------------------ | ----------- |
-| Plan        | Personal and `acct:` tokens in an account with an active plan                  | The account |
-| Contributor | Personal and `acct:` tokens in an account whose stations together qualify      | The account |
-| Its own     | Every token: personal limits, or contributor limits when its station qualifies | The token   |
+An owner qualifies when its stations together deliver 1,000 new messages in 24 hours. Each station counts once, whether it sends with one of the owner's tokens or by UDP from one of the owner's addresses. The contributor and plan allowances come with the raw NMEA feed and lookup by IMO number. Feeder and partner tokens keep their own limits.
 
-An account qualifies when its stations together deliver 1,000 new messages in 24 hours. Each station counts once, whether it sends with one of the account's tokens or by UDP from an address linked to the account. The contributor and plan allowances come with the raw NMEA feed and lookup by IMO number.
+Each stream and request uses the first allowance, in the order plan, contributor, own, that admits all of it. Limits from different allowances are never added together. For example, take a plan that follows vessels by MMSI only, beside contributor limits. An area subscription uses contributor limits and a list of 300 vessels uses the plan. A subscription that asks for an area and 300 vessels is refused, because no one allowance admits both. A stream that has not subscribed, or only sends data, uses the token's own allowance, or a shared one when the token's own streams are all in use. On `/v1/stream`, each subscribe frame can move the socket to another allowance. The `welcome` frame's `limits` are always the token's own, so a client that reads only those never asks for more. A token with more than one allowance also gets them all in the welcome's `allowances` list, in the order they are tried, so a client can fit its subscription within any of them. A shared allowance can have all its streams in use, and a subscription that needs one is then refused with the stream cap while the socket keeps its earlier subscription.
 
-Each stream and request uses the first allowance, in the order plan, contributor, own, that admits all of it. Limits from different allowances are never added together. For example, the Fleet plan follows vessels by MMSI only. On an account that also qualifies as a contributor, an area subscription uses contributor limits and a list of 300 vessels uses the plan. A subscription that asks for an area and 300 vessels is refused, because no one allowance admits both. A stream that has not subscribed, or only sends data, uses the token's own allowance, or a shared one when the token's own streams are all in use. On `/v1/stream`, each subscribe frame can move the socket to another allowance. The `welcome` frame's `limits` are always the token's own, so a client that reads only those never asks for more. A token with more than one allowance also gets them all in the welcome's `allowances` list, in the order they are tried, so a client can fit its subscription within any of them. A shared allowance can have all its streams in use, and a subscription that needs one is then refused with the stream cap while the socket keeps its earlier subscription.
-
-- The account's allowances count concurrent streams and stream connections across all of its tokens, so more keys do not add streams.
-- A token never gets less than its own allowance. When the account's streams are all in use, a token can still open streams on its own.
-- Area and list queries on the account's allowances count toward the per-address request limit, as a feeder's do.
-- Personal tokens can also publish while they use the account's plan.
-- A stream that uses the account's plan or contributor limits closes when that allowance ends or its limits change.
-- When aiscast cannot reach the accounts service for 5 minutes, tokens in an account fall back to their own allowance and are never refused for it. Paid `acct:` tokens stop working until aiscast reaches the service again.
+- The shared allowances count concurrent streams and stream connections across all of the owner's tokens, so more keys do not add streams.
+- A token never gets less than its own allowance. When the owner's streams are all in use, a token can still open streams on its own.
+- Area and list queries on a shared allowance count toward the per-address request limit, as a feeder's do.
+- Personal tokens can also publish while they use a plan.
+- A stream that uses a plan or contributor allowance closes when that allowance ends or its limits change.
+- When aiscast has had no valid feed for 5 minutes, tokens fall back to their own allowance and are never refused for it. Paid `acct:` tokens stop working until a valid feed arrives.
 
 ## Sending data
 
@@ -73,7 +71,7 @@ aiscast rate-limits every HTTP endpoint per network address:
 - A search on `/v1/vessels?q=` returns at most 50 vessels, and an area answer takes at most 500 vessels last heard more than 30 minutes ago; both say when they cut the list. A track returns at most 1,000 positions anonymous or with a personal token, and 5,000 at the feeder tier and above, and covers at most 366 days per request. Below the feeder tier, anonymous and personal tracks that ask for an interval and reach past the last 48 hours have it rounded up to whole minutes. An MCP tool call is one request, and the area and MMSI limits above apply to each call as they do to `/v1/vessels`. A call that answers an area, a list of vessels, or a track also counts against that budget, the same one `/v1/vessels` and the track endpoint count against. A call returns at most 200 rows (50 unless asked) and says when it cut the list.
 - 600 requests per minute for the vector tiles on `/v1/vessels/tiles/{z}/{x}/{y}`, apart from the limits above. A map view is about 20 tiles, so this covers panning and a reload every 10 to 30 seconds. The area cap does not apply to tiles: a tile holding more than 2,000 vessels keeps the most recently heard one in each 8-pixel cell, and that bounds what any tile costs. `/v1/vessels/tiles.json` counts toward the shared limit.
 - 10 per minute for `/v1/keys` and the in-band `register` frame on `/v1/stream`, in one shared window. One address is given tokens for at most 5 new keys an hour. A key that has held a token before does not count, so a client that renews a short-lived token is not affected. One token is all a client ever needs, and a shared address may hold several clients.
-- 20 stream connections per minute per token across `/v1/stream` and `/v1/nmea`, or per account for the account's allowances, and 10 per minute per address without a token. `/v0/stream` counts 20 per address, because its token arrives after the handshake. A working client connects once and waits between reconnects.
+- 20 stream connections per minute per token across `/v1/stream` and `/v1/nmea`, or per owner for the shared allowances, and 10 per minute per address without a token. `/v0/stream` counts 20 per address, because its token arrives after the handshake. A working client connects once and waits between reconnects.
 
 A request past a limit gets a `429` with a `Retry-After` header. The body names the limit and says what to do instead.
 
@@ -87,7 +85,7 @@ A client that keeps sending after its `429`s earns a strike. During a penalty, a
 - A client that waits for `Retry-After`, and never has more than its limit in flight at once, gets one strike at most.
 - Without a token, the strike goes to the address. With a personal token, it goes to the token, and also to the address when the limit counts by address, since anyone can mint another token. A personal token is only struck for refusals it got itself, so a neighbor refused once at a shared address is not struck along with the client that went past the limit.
 - An address under penalty cannot be given a token for a new key over `/v1/keys` or the `register` frame. A personal token issued after the penalty began is held at that address too. A personal token issued before the penalty passes it, unless the token has strikes of its own. A key that held a token before the penalty can renew it during the penalty, under the same condition, and the new token passes too. This way, one client behind a campus or carrier NAT does not lock out neighbors who already hold tokens.
-- Feeder, partner, and paid tokens, and personal tokens whose own station earns the feeder tier or whose account gives them contributor or plan limits, earn strikes for the token only, and only from limits that count by the token, such as stream connections. A penalty on their address does not hold them.
+- Feeder, partner, and paid tokens, and personal tokens whose own station earns the feeder tier or who use a shared contributor or plan allowance, earn strikes for the token only, and only from limits that count by the token, such as stream connections. A penalty on their address does not hold them.
 - A personal token that gets the feeder tier from its network's UDP stations is treated as a personal token here.
 - A token that carries its own request limit is never struck or held. Its limit still applies.
 - When 8 IPv6 /64s inside one /48 are under penalty at the same time, the /48 earns a strike, and its penalty holds every address inside it.
@@ -102,4 +100,4 @@ Behind the proxy, the client address is the last hop of `X-Forwarded-For`. Every
 
 ## Revocation
 
-Personal tokens do not expire, unless the request that minted one asked for a `ttl` of 5 minutes to 30 days. Expiry, like revocation, takes effect from the next connection. aiscast can revoke a token to handle misuse. It refuses a revoked token on every endpoint from the next connection. A token revoked from its account is refused on every endpoint, and its open streams close. That revocation holds when aiscast cannot reach the accounts service and across restarts. A tier earned by feeding UDP from a network ends when aiscast blocks that UDP source and its count lapses. For higher limits, [compare plans](https://openwaters.io/ais/pricing/).
+Personal tokens do not expire, unless the request that minted one asked for a `ttl` of 5 minutes to 30 days. Expiry, like revocation, takes effect from the next connection. aiscast can revoke a token to handle misuse. It refuses a revoked token on every endpoint from the next connection. A token the entitlement feed revokes is refused on every endpoint, and its open streams close. That revocation holds while the feed is stale and across restarts. A tier earned by feeding UDP from a network ends when aiscast blocks that UDP source and its count lapses. For higher limits, [compare plans](https://openwaters.io/ais/pricing/).
