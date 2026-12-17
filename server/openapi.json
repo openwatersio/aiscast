@@ -749,7 +749,7 @@
         "operationId": "nmeaStream",
         "tags": ["Contributing"],
         "summary": "Deduplicated NMEA feed",
-        "description": "The raw NMEA WebSocket, documented at [openwaters.io/api/ais](https://openwaters.io/api/ais/). It needs the feeder tier: a token that has it, a token whose account qualifies as a contributor or has a plan, or a connection from a network that feeds by UDP. The responses below are what a request receives when it is refused before the WebSocket upgrade.",
+        "description": "The raw NMEA WebSocket, documented at [openwaters.io/api/ais](https://openwaters.io/api/ais/). It needs the feeder tier: a token that has it, a token whose account qualifies as a feeder or has a plan, or a connection from a network that feeds by UDP. The responses below are what a request receives when it is refused before the WebSocket upgrade.",
         "security": [{ "token": [] }, {}],
         "parameters": [
           {

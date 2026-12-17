@@ -452,7 +452,7 @@ type v1Welcome struct {
 
 // v1Allowance is one allowance's stream limits, with v1Limits' semantics.
 type v1Allowance struct {
-	Allowance string  `json:"allowance"` // "plan", "contributor" or "own"
+	Allowance string  `json:"allowance"` // "plan", "feeder" or "own"
 	Conns     int     `json:"conns,omitempty"`
 	Rate      int     `json:"rate,omitempty"`
 	Area      float64 `json:"area,omitempty"`

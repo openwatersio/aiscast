@@ -44,8 +44,8 @@ func personalClaims(kid, sub string, now time.Time) Claims {
 
 // effective resolves the allowances of a connection from ip. Its own allowance comes first in what it returns
 // (ownTier). A token in an account with a fresh entitlement feed can also use its account's plan and its
-// account's contributor limits; those come back in the returned claims' options, in the order a request tries
-// them: plan, contributor, own. A call site that does not choose among them uses the token's own allowance,
+// account's feeder limits; those come back in the returned claims' options, in the order a request tries
+// them: plan, feeder, own. A call site that does not choose among them uses the token's own allowance,
 // which is never less than the token would have without an account. Claims effective already resolved are
 // returned as they are.
 func (p *Pipeline) effective(c *Claims, ip string) *Claims {
@@ -96,7 +96,7 @@ func (p *Pipeline) ownTier(c *Claims, ip string) *Claims {
 }
 
 // sharedAllowances are the allowances own's account gives it: the plan's limits while the plan is active, then
-// contributor limits while the account's stations together qualify (see entitlementCache.contributes). Both
+// feeder limits while the account's stations together qualify (see entitlementCache.feeds). Both
 // come with the raw feed and are counted under the account, so more keys do not multiply them. Personal tokens
 // keep their role, and with it publishing. Only personal tokens and paid acct: tokens draw on an account: a
 // peer already has no limits, a feeder token only publishes, and a hand-issued token keeps the limits it
@@ -116,9 +116,9 @@ func (p *Pipeline) sharedAllowances(own *Claims, now time.Time) []*Claims {
 		e.Allowance, e.Conns, e.Area, e.MMSIs = "plan", a.plan.Conns, a.plan.Area, a.plan.MMSIs
 		out = append(out, &e)
 	}
-	if p.auth.entitlements.contributes(a, now, func(ids []string) int64 { return p.stations.events24h(ids, now) }) {
+	if p.auth.entitlements.feeds(a, now, func(ids []string) int64 { return p.stations.events24h(ids, now) }) {
 		e := base
-		e.Allowance, e.Feeder = "contributor", true
+		e.Allowance, e.Feeder = "feeder", true
 		e.Conns, e.Rate, e.Area, e.MMSIs = feederConns, feederRate, 0, feederMMSIs
 		out = append(out, &e)
 	}

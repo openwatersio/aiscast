@@ -174,7 +174,7 @@ func TestEntitlementFeedFormats(t *testing.T) {
 }
 
 // The token's own allowance comes first in what effective returns, and its account's come in options, in the
-// order plan, contributor, own.
+// order plan, feeder, own.
 func TestAccountAllowances(t *testing.T) {
 	p, kid, _ := accountPipeline(t)
 	now := time.Now()
@@ -194,14 +194,14 @@ func TestAccountAllowances(t *testing.T) {
 	}
 
 	credit(p, "ed25519:other") // another key's station and the account's UDP station, together
-	p.auth.entitlements.snapshot.Load().contrib = nil
+	p.auth.entitlements.snapshot.Load().feeding = nil
 	e = p.effective(&me, "")
 	if len(e.choices()) != 3 {
-		t.Fatalf("plan, contributor, own: %d", len(e.choices()))
+		t.Fatalf("plan, feeder, own: %d", len(e.choices()))
 	}
-	contrib := e.choices()[1]
-	if contrib.Allowance != "contributor" || contrib.Conns != feederConns || contrib.Area != 0 || contrib.MMSIs != feederMMSIs || !contrib.mayRaw() || contrib.countKey() != "owner#"+ownerA+"/contributor" {
-		t.Fatalf("contributor: %+v", contrib)
+	fed := e.choices()[1]
+	if fed.Allowance != "feeder" || fed.Conns != feederConns || fed.Area != 0 || fed.MMSIs != feederMMSIs || !fed.mayRaw() || fed.countKey() != "owner#"+ownerA+"/feeder" {
+		t.Fatalf("shared feeder: %+v", fed)
 	}
 	if own := p.effective(&me, ""); own.Feeder {
 		t.Error("the account's contribution made the token's own allowance a feeder's")
@@ -214,8 +214,8 @@ func TestAccountAllowances(t *testing.T) {
 		d    demand
 		want string // the allowance chosen, or "refused"
 	}{
-		{"an area takes contributor, since the plan follows by MMSI only", demand{boxes: world}, "contributor"},
-		{"a small area still takes contributor, the first that admits it", demand{boxes: small}, "contributor"},
+		{"an area takes the shared feeder allowance, since the plan follows by MMSI only", demand{boxes: world}, "feeder"},
+		{"a small area still takes the shared feeder allowance, the first that admits it", demand{boxes: small}, "feeder"},
 		{"300 vessels take the plan", demand{vessels: 300}, "plan"},
 		{"300 vessels in an area take none: limits are never mixed", demand{boxes: world, vessels: 300}, "refused"},
 		{"IMO lookups take the plan", demand{vessels: 1, imo: true}, "plan"},
@@ -404,7 +404,7 @@ func TestStreamChoosesAllowancePerSubscription(t *testing.T) {
 	for _, a := range welcome["allowances"].([]any) {
 		names = append(names, a.(map[string]any)["allowance"].(string))
 	}
-	if strings.Join(names, ",") != "plan,contributor,own" {
+	if strings.Join(names, ",") != "plan,feeder,own" {
 		t.Fatalf("allowances in the welcome: %v", welcome["allowances"])
 	}
 	me := personalClaims(kid, "ed25519:me", time.Now())
@@ -428,15 +428,15 @@ func TestStreamChoosesAllowancePerSubscription(t *testing.T) {
 		}
 	}
 	send(`{"type":"subscribe","bbox":[[0,0,40,40]]}`)
-	on("contributor")
+	on("feeder")
 	mmsis := make([]string, 300)
 	for i := range mmsis {
 		mmsis[i] = fmt.Sprint(200000000 + i)
 	}
 	send(`{"type":"subscribe","mmsi":[` + strings.Join(mmsis, ",") + `]}`)
 	on("plan")
-	if held("owner#"+ownerA+"/contributor") != 0 {
-		t.Fatal("the contributor stream was kept after the move")
+	if held("owner#"+ownerA+"/feeder") != 0 {
+		t.Fatal("the shared feeder stream was kept after the move")
 	}
 	// A move sends no new welcome: the first frame after it is the refusal, not a welcome with the plan's limits.
 	send(`{"type":"subscribe","bbox":[[0,0,40,40]],"mmsi":[` + strings.Join(mmsis, ",") + `]}`)
@@ -446,7 +446,7 @@ func TestStreamChoosesAllowancePerSubscription(t *testing.T) {
 	// Each subscription reads the allowances from the current feed: once the plan ends, 300 vessels are refused.
 	// The socket moves off the plan first, so the plan's end does not close it.
 	send(`{"type":"subscribe","bbox":[[0,0,40,40]]}`)
-	on("contributor")
+	on("feeder")
 	setFeed(t, p, fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":["ed25519:me"],"udp":["udp:0123456789ab"]}}}`, ownerA), time.Now())
 	send(`{"type":"subscribe","mmsi":[` + strings.Join(mmsis, ",") + `]}`)
 	if m := nextFrame(t, ctx, c); m["type"] != "error" {

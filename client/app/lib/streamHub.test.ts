@@ -317,7 +317,7 @@ describe("Hub", () => {
       type: "welcome",
       limits: { area: 400 },
       allowances: [
-        { allowance: "contributor", mmsis: 100 },
+        { allowance: "feeder", mmsis: 100 },
         { allowance: "own", area: 400 },
       ],
     });
@@ -334,7 +334,7 @@ describe("Hub", () => {
       type: "welcome",
       limits: { area: 400, mmsis: 50 },
       allowances: [
-        { allowance: "contributor", mmsis: 100 },
+        { allowance: "feeder", mmsis: 100 },
         { allowance: "own", area: 400, mmsis: 50 },
       ],
     });

@@ -35,21 +35,21 @@ A token can also draw on limits it shares with other tokens of the same owner, s
 
 An operator can give aiscast an entitlement feed that groups keys under one owner, with the owner's UDP stations and an optional plan. [server/README.md](../server/README.md) has the format. A personal or paid `acct:` token whose key the feed lists under an owner can then use up to three allowances:
 
-| Allowance   | Who has it                                                                     | Counted by |
-| ----------- | ------------------------------------------------------------------------------ | ---------- |
-| Plan        | Tokens whose owner has an active plan                                          | The owner  |
-| Contributor | Tokens whose owner's stations together qualify                                 | The owner  |
-| Its own     | Every token: personal limits, or contributor limits when its station qualifies | The token  |
+| Allowance | Who has it                                                                | Counted by |
+| --------- | ------------------------------------------------------------------------- | ---------- |
+| Plan      | Tokens whose owner has an active plan                                     | The owner  |
+| Feeder    | Tokens whose owner's stations together qualify                            | The owner  |
+| Its own   | Every token: personal limits, or feeder limits when its station qualifies | The token  |
 
-An owner qualifies when its stations together deliver 1,000 new messages in 24 hours. Each station counts once, whether it sends with one of the owner's tokens or by UDP from one of the owner's addresses. The contributor and plan allowances come with the raw NMEA feed and lookup by IMO number. Feeder and partner tokens keep their own limits.
+An owner qualifies when its stations together deliver 1,000 new messages in 24 hours. Each station counts once, whether it sends with one of the owner's tokens or by UDP from one of the owner's addresses. The feeder and plan allowances come with the raw NMEA feed and lookup by IMO number. Feeder and partner tokens keep their own limits.
 
-Each stream and request uses the first allowance, in the order plan, contributor, own, that admits all of it. Limits from different allowances are never added together. For example, take a plan that follows vessels by MMSI only, beside contributor limits. An area subscription uses contributor limits and a list of 300 vessels uses the plan. A subscription that asks for an area and 300 vessels is refused, because no one allowance admits both. A stream that has not subscribed, or only sends data, uses the token's own allowance, or a shared one when the token's own streams are all in use. On `/v1/stream`, each subscribe frame can move the socket to another allowance. The `welcome` frame's `limits` are always the token's own, so a client that reads only those never asks for more. A token with more than one allowance also gets them all in the welcome's `allowances` list, in the order they are tried, so a client can fit its subscription within any of them. A shared allowance can have all its streams in use, and a subscription that needs one is then refused with the stream cap while the socket keeps its earlier subscription.
+Each stream and request uses the first allowance, in the order plan, feeder, own, that admits all of it. Limits from different allowances are never added together. For example, take a plan that follows vessels by MMSI only, beside feeder limits. An area subscription uses feeder limits and a list of 300 vessels uses the plan. A subscription that asks for an area and 300 vessels is refused, because no one allowance admits both. A stream that has not subscribed, or only sends data, uses the token's own allowance, or a shared one when the token's own streams are all in use. On `/v1/stream`, each subscribe frame can move the socket to another allowance. The `welcome` frame's `limits` are always the token's own, so a client that reads only those never asks for more. A token with more than one allowance also gets them all in the welcome's `allowances` list, in the order they are tried, so a client can fit its subscription within any of them. A shared allowance can have all its streams in use, and a subscription that needs one is then refused with the stream cap while the socket keeps its earlier subscription.
 
 - The shared allowances count concurrent streams and stream connections across all of the owner's tokens, so more keys do not add streams.
 - A token never gets less than its own allowance. When the owner's streams are all in use, a token can still open streams on its own.
 - Area and list queries on a shared allowance count toward the per-address request limit, as a feeder's do.
 - Personal tokens can also publish while they use a plan.
-- A stream that uses a plan or contributor allowance closes when that allowance ends or its limits change.
+- A stream that uses a plan or feeder allowance closes when that allowance ends or its limits change.
 - When aiscast has had no valid feed for 5 minutes, tokens fall back to their own allowance and are never refused for it. Paid `acct:` tokens stop working until a valid feed arrives.
 
 ## Sending data
@@ -85,7 +85,7 @@ A client that keeps sending after its `429`s earns a strike. During a penalty, a
 - A client that waits for `Retry-After`, and never has more than its limit in flight at once, gets one strike at most.
 - Without a token, the strike goes to the address. With a personal token, it goes to the token, and also to the address when the limit counts by address, since anyone can mint another token. A personal token is only struck for refusals it got itself, so a neighbor refused once at a shared address is not struck along with the client that went past the limit.
 - An address under penalty cannot be given a token for a new key over `/v1/keys` or the `register` frame. A personal token issued after the penalty began is held at that address too. A personal token issued before the penalty passes it, unless the token has strikes of its own. A key that held a token before the penalty can renew it during the penalty, under the same condition, and the new token passes too. This way, one client behind a campus or carrier NAT does not lock out neighbors who already hold tokens.
-- Feeder, partner, and paid tokens, and personal tokens whose own station earns the feeder tier or who use a shared contributor or plan allowance, earn strikes for the token only, and only from limits that count by the token, such as stream connections. A penalty on their address does not hold them.
+- Feeder, partner, and paid tokens, and personal tokens whose own station earns the feeder tier or who use a shared feeder or plan allowance, earn strikes for the token only, and only from limits that count by the token, such as stream connections. A penalty on their address does not hold them.
 - A personal token that gets the feeder tier from its network's UDP stations is treated as a personal token here.
 - A token that carries its own request limit is never struck or held. Its limit still applies.
 - When 8 IPv6 /64s inside one /48 are under penalty at the same time, the /48 earns a strike, and its penalty holds every address inside it.

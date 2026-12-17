@@ -56,7 +56,7 @@ type Claims struct {
 	Feeder    bool `json:"-"` // earned for this connection: the token's station, or a UDP station on its network, is feeding (see tiers.go)
 	FeederOwn bool `json:"-"` // Feeder, earned by the token's own stations rather than its network's
 
-	// Allowance names a shared allowance from the token's account, "plan" or "contributor", counted under Owner;
+	// Allowance names a shared allowance from the token's account, "plan" or "feeder", counted under Owner;
 	// "" is the token's own (see tiers.go).
 	Allowance string `json:"-"`
 	Owner     string `json:"-"`

@@ -22,7 +22,7 @@ const (
 	entitlementPollInterval = 30 * time.Second
 	entitlementMaxStaleness = 5 * time.Minute
 	entitlementMaxBody      = 32 << 20
-	contributorRecheck      = 30 * time.Second // how long an account's contributor status is reused before its stations are summed again
+	feederRecheck           = 30 * time.Second // how long an account's feeder status is reused before its stations are summed again
 )
 
 var errInactiveEntitlement = errors.New("AIS subscription is inactive")
@@ -53,10 +53,10 @@ type entitlementSnapshot struct {
 	validUntil time.Time
 
 	mu      sync.Mutex
-	contrib map[string]contribStatus // by owner id
+	feeding map[string]feedStatus // by owner id
 }
 
-type contribStatus struct {
+type feedStatus struct {
 	at time.Time
 	ok bool
 }
@@ -110,17 +110,17 @@ func (c *entitlementCache) revokedSub(sub string) bool {
 	return s != nil && s.revoked[sub]
 }
 
-// contributes is whether an account's stations delivered feederMinEvents24h between them in the last 24 h,
-// reused for contributorRecheck so that a stream's watcher does not sum them every second.
-func (c *entitlementCache) contributes(a *account, now time.Time, sum func(ids []string) int64) bool {
+// feeds is whether an account's stations delivered feederMinEvents24h between them in the last 24 h,
+// reused for feederRecheck so that a stream's watcher does not sum them every second.
+func (c *entitlementCache) feeds(a *account, now time.Time, sum func(ids []string) int64) bool {
 	s := c.snapshot.Load()
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
-	st, ok := s.contrib[a.id]
+	st, ok := s.feeding[a.id]
 	s.mu.Unlock()
-	if ok && now.Sub(st.at) < contributorRecheck && !now.Before(st.at) {
+	if ok && now.Sub(st.at) < feederRecheck && !now.Before(st.at) {
 		return st.ok
 	}
 	seen := map[string]bool{}
@@ -137,12 +137,12 @@ func (c *entitlementCache) contributes(a *account, now time.Time, sum func(ids [
 			ids = append(ids, id)
 		}
 	}
-	st = contribStatus{at: now, ok: sum(ids) >= feederMinEvents24h}
+	st = feedStatus{at: now, ok: sum(ids) >= feederMinEvents24h}
 	s.mu.Lock()
-	if s.contrib == nil {
-		s.contrib = map[string]contribStatus{}
+	if s.feeding == nil {
+		s.feeding = map[string]feedStatus{}
 	}
-	s.contrib[a.id] = st
+	s.feeding[a.id] = st
 	s.mu.Unlock()
 	return st.ok
 }

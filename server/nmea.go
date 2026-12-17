@@ -40,7 +40,7 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	}
 	const (
 		badBoxMsg = "bbox=minLat,minLon,maxLat,maxLon (inside your token's bbox)"
-		rawMsg    = "the feeder tier is required: a feeder, peer, partner, or admin token, an account's contributor or plan limits, or feed from this network (see docs/limits.md)"
+		rawMsg    = "the feeder tier is required: a feeder, peer, partner, or admin token, an account's feeder or plan limits, or feed from this network (see docs/limits.md)"
 	)
 	// The stream takes the first of the token's allowances that admits it whole and has a stream free.
 	admits := func(o *Claims) string {
