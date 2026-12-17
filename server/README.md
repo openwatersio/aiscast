@@ -25,10 +25,34 @@ Environment:
 - `R2_BUCKET` + `R2_ACCOUNT_ID` + `R2_ACCESS_KEY_ID` + `R2_SECRET_ACCESS_KEY`: unset = archive stays local. Otherwise the server PUTs each hour to R2 over the S3 API on rotation. Shutdown closes the open hours without uploading them, so a restart takes seconds, and the next process's sweep uploads them at boot. `aiscast sweep` runs that sweep once and exits, for a box whose server will not start again. Use `S3_ENDPOINT`/`S3_REGION` for non-R2 targets.
 - `ISSUER_PUBKEYS` (`kid:base64url-pubkey,...`): the issuers whose tokens aiscast accepts.
 - `PERSONAL_ISSUER_KEY` (`kid:base64url-seed`): lets `POST /v1/keys` mint personal-tier tokens.
-- `REVOKED_SUBS` (comma list).
+- `REVOKED_SUBS` (comma list). The entitlement feed's `revoked` list is added to it.
 - `BLOCKED_STATIONS` (comma list of station ids as `/v1/stations` and the archive name them, such as `udp:2275ce7d73d5`): every message from one is dropped after the raw archive, live and in a replay, and the station leaves the list. Replaying a day from before the block removes the station's copies from history, and a station that sent over a tenth of the day's copies makes the replay stop until it is run with `-force`. It takes effect at a restart. A UDP station that names itself with an own-ship sentence is listed as `mmsi:<n>` only from that sentence on in each run and in each replay, and is `udp:<id>` until then, so block both ids. It is the lever for a sender with no token to revoke. A UDP station's id follows its address, so a block lasts as long as the address does.
 - `ACCOUNT_ISSUER_PUBKEY` (`kid:base64url-pubkey`), `ENTITLEMENTS_URL`, and `ENTITLEMENTS_TOKEN` enable Stripe subscriber tokens. Use a dedicated issuer key, a distinct key ID, and an HTTPS feed URL. Keep the account issuer out of `ISSUER_PUBKEYS` so an older binary cannot accept its tokens on rollback. The issuer can only authenticate `acct:` subjects with the partner role and no token expiry. Limits come from the feed. Enabling the account issuer reserves the `acct:` namespace. Replace legacy tokens using that prefix before enabling it.
-- The feed accepts a bearer token and returns `{"complete":true,"subs":{"acct:example":{"conns":5,"area":-1,"mmsis":500,"access_until":1800000000}}}` on success. `access_until` is Unix seconds. Return the complete authoritative snapshot with exactly the fields shown above. Return an error if the snapshot is incomplete. An empty `subs` object means no active subscriptions. The [poll interval and maximum snapshot age](entitlements.go) bound how long aiscast can serve access from a failing feed. Open streams close when an entitlement ends or its limits change.
+- The feed accepts a bearer token and returns the complete, authoritative snapshot as one JSON object, or an error when the snapshot is incomplete. The format:
+
+  ```json
+  {
+    "complete": true,
+    "subs": { "acct:<uuid>": { "conns": 10, "area": 2500, "mmsis": 2000, "access_until": 1798761600 } },
+    "accounts": {
+      "<owner id, a UUID>": {
+        "keys": ["ed25519:<key>", "mldsa44:<hash>", "acct:<uuid>"],
+        "udp": ["udp:<station id>"],
+        "plan": { "conns": 10, "area": 2500, "mmsis": 2000, "access_until": 1798761600 }
+      }
+    },
+    "revoked": ["ed25519:<key>"]
+  }
+  ```
+
+  - aiscast refuses the whole feed, and keeps the last valid one, unless `complete` is `true` and `subs` is an object. It also refuses the feed when `accounts` is present and not an object, `revoked` is present and not a list, the feed is larger than 32 MiB, or the feed, a subscription, an account, or a plan repeats a field. It ignores fields it does not know: at the top level, in an account, and in a subscription or plan. `accounts` and `revoked` are optional.
+  - `subs` holds the paid `acct:` subjects. Each needs `conns` (above 0), `area` (0 for unlimited, -1 for MMSI only, or square degrees), `mmsis` (0 for unlimited) and `access_until` (Unix seconds). aiscast skips an entry that lacks one or has one out of range. An empty object means no active subscriptions.
+  - `accounts` is keyed by each account's owner id, a UUID. `keys` lists the token subjects the account owns. `udp` lists the UDP station ids linked to the account, the `udp_ids` a token minted with `bind_ip` carries. `plan` is optional and has the four limits of a subscription. A plan that lacks a limit, or has one out of range, gives no plan allowance. Nothing missing ever means unlimited. aiscast skips an account whose owner id is not a UUID, or whose `keys` or `udp` is not a list of valid ids. A key listed under two accounts belongs to neither. An `app:` subject is never a key.
+  - `revoked` lists key and `acct:` subjects that aiscast refuses on every endpoint, as it refuses `REVOKED_SUBS`, and whose open streams it closes. Other subjects in it are skipped, so the feed cannot revoke an operator's token. It cannot revoke a node in `NODE_SUBS` either. The list stays in force when the feed goes stale, until a later valid feed replaces it.
+  - aiscast logs how many entries of each kind it skipped, and never the feed's contents, since the feed links stations to their owners.
+  - Subscriptions and accounts count for the [maximum snapshot age](entitlements.go) after aiscast asked for the feed. After that, `acct:` tokens are refused, and tokens in an account fall back to their own allowance and are never refused for it. Open streams close when a subscription ends or its limits change, and when a shared allowance a stream uses ends or changes ([docs/limits.md](../docs/limits.md#accounts)).
+  - A build that does not know `accounts` or `revoked` refuses a feed that carries them, and `acct:` tokens stop working on it 5 minutes later. Before rolling aiscast back to such a build, copy the feed's revocations into `REVOKED_SUBS`, since that build does not read them, and stop the accounts service sending the new fields.
+- `ENTITLEMENTS_STATE` (`entitlements.json`): the last valid feed and when aiscast asked for it, saved after each fetch and restored at start. A restart keeps the feed's revocations, and keeps its subscriptions and accounts while the feed is still fresh. The file links stations to owners and is readable only by the server's user. A file that does not parse is logged and skipped. `off` saves nothing.
 - `LOCKED_STATIONS` (comma list of station ids) hides station names and prevents name changes while those stations continue publishing.
 - `AISCAST_STATION_NAME_PUBLIC_KEY` enables staff station naming with a dedicated 32-byte Ed25519 public key encoded as unpadded base64url. Leave it unset to disable staff naming.
 - `INSECURE_NO_AUTH=1`: authentication off, local development only. A caller with no token, or with one that does not verify, is an admin; a token that verifies keeps its own role and restrictions, and is refused where they forbid the request. It also keeps the node from connecting to its hub.
@@ -59,17 +83,18 @@ Every credential is an Ed25519-signed claims token, `ak1.<claims>.<sig>`. You mi
 
 Claims:
 
-- `sub`: station id, partner, or device key. It never ends in `.png`, since the web client serves a station's share card at its page's address plus `.png`; the server refuses such a token, and `aiscast-key` refuses to mint one.
-- `role`: `personal` subscribes and publishes as the device key with small limits, `feeder` publishes, `peer` publishes and subscribes, `partner` subscribes, `admin` does all.
+- `sub`: station id, partner, or device key. It never ends in `.png`, since the web client serves a station's share card at its page's address plus `.png`; the server refuses such a token, and `aiscast-key` refuses to mint one. No token with an `app:` subject verifies; the prefix is reserved for the users of an app's account.
+- `role`: `personal` subscribes and publishes as the device key with small limits, `feeder` publishes, `peer` publishes and subscribes, `partner` subscribes, `admin` does all. A partner token that tries to publish is told it can only read and to send with a station's token.
 - `exp`.
 - optional `bbox`: subscriptions must fit inside it.
 - `cidr`: source addresses.
 - `udp`: addresses whose UDP stations the token owns (`bind_ip`). Not a limit on where the token is used.
+- `udp_ids`: the station ids of the addresses in `udp`, as `udp:<id>`, so the accounts service can link those stations to an account without learning an address.
 - `conns`: concurrent WebSockets.
 - `rate`: messages/s per connection, excess thinned.
 - `area`: total subscribed square degrees.
 
-`tiers.go` holds the defaults, and [docs/limits.md](../docs/limits.md) documents them: anonymous 2 per address / 20 / 100 (subscribe only), personal 2 / 50 / 400 with no expiry unless the request asks for one, feeder 5 / 200 / unlimited plus `/v1/nmea`. A personal token earns the feeder tier when its stations deliver 1,000 events in 24 h, and any connection earns it when a UDP station on its network (the IPv4 address, or the IPv6 /64) does. You can also mint a feeder token directly. The cap is 32 streams per address across tokens.
+`tiers.go` holds the defaults, and [docs/limits.md](../docs/limits.md) documents them: anonymous 2 per address / 20 / 100 (subscribe only), personal 2 / 50 / 400 with no expiry unless the request asks for one, feeder 5 / 200 / unlimited plus `/v1/nmea`. A personal token earns the feeder tier when its stations deliver 1,000 events in 24 h, and any connection earns it when a UDP station on its network (the IPv4 address, or the IPv6 /64) does. You can also mint a feeder token directly. With an entitlement feed, the account that owns a token adds two shared allowances, counted under the account: contributor limits when the account's stations together deliver 1,000 events in 24 h, and the limits of its plan. Each stream and request uses the first of plan, contributor and the token's own that admits it whole ([docs/limits.md](../docs/limits.md#accounts)). The cap is 32 streams per address across tokens.
 
 The token goes everywhere an API key went: aisstream `APIKey`, `Authorization: Bearer`, Basic-auth password (AIS-catcher `USERPWD x:ak1...`), MQTT CONNECT password (AIS-catcher `-Q wssmqtt://x:ak1...@`), or `?key=`. A browser page on another origin can send the header too: every JSON endpoint answers the CORS preflight, so a token never has to go on the query string. `POST /v1/keys {"pubkey": "<base64url public key>", "ts": <unix seconds>, "sig": "<signature>"}` returns a personal token for that device key. The key is Ed25519, or ML-DSA-44 (FIPS 204) with `"alg": "mldsa44"`. `sig` signs the request with the key, so nobody else can mint a token for a station, and unsigned requests are refused. The `register` frame on `/v1/stream` takes the same fields and mints the same way. The token never expires. A client that wants a short-lived token sends `ttl` in seconds, from 300 (5 minutes) to 2,592,000 (30 days); the token then carries `exp`, and the signature covers `ttl`. Like revocation, `exp` is checked when a connection opens or a request arrives, so a stream opened before it stays open. The signed lines and an `openssl` recipe are in [openapi.json](openapi.json). The Signal K plugin and the token page use this, and they bundle no secret. `/v1/stream` subscribe and `/v1/vessels` are open. `/v0/stream`, publishing, and `/v1/receive` need a token.
 

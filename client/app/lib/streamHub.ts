@@ -66,6 +66,27 @@ export function plan(
   tabs: readonly TabView[],
   limits?: Limits,
 ): Subscription & { served: boolean[]; following: boolean[] } {
+  // A token with more than one allowance gets them all in the welcome, in the order the server tries them, and
+  // a subscription moves the stream to the first that admits it whole. So the plan is the first allowance's
+  // that serves every tab, or else the one that serves the most.
+  const allowances = Array.isArray(limits?.allowances) ? (limits.allowances as Limits[]) : [];
+  let best: ReturnType<typeof planWithin> | undefined;
+  for (const a of allowances) {
+    const p = planWithin(tabs, a);
+    if (p.served.every(Boolean) && p.following.every(Boolean)) return p;
+    if (!best || score(p) > score(best)) best = p;
+  }
+  return best ?? planWithin(tabs, limits);
+}
+
+function score(p: { served: boolean[]; following: boolean[] }): number {
+  return p.served.filter(Boolean).length * 2 + p.following.filter(Boolean).length;
+}
+
+function planWithin(
+  tabs: readonly TabView[],
+  limits?: Limits,
+): Subscription & { served: boolean[]; following: boolean[] } {
   // 0 is unlimited and below 0 is MMSI-only, as in the welcome's limits.
   const area = typeof limits?.area === "number" ? limits.area : 0;
   const maxMmsi = typeof limits?.mmsis === "number" && limits.mmsis > 0 ? limits.mmsis : Infinity;
@@ -129,6 +150,8 @@ interface Tab extends TabView {
 
 /** How often the hub tells its tabs it is alive, which is how a tab notices it has gone. */
 export const HUB_HEARTBEAT = 5e3;
+/** How long the hub plans within the token's own limits after the server had no stream free in a shared allowance. */
+export const SHARED_FULL_RETRY = 60e3;
 // Closes in a row without a welcome before the stream counts as broken: about 30 seconds of
 // backoff, past a blip in a phone's connection.
 const FAILURES_REPORTED = 5;
@@ -149,6 +172,8 @@ export class Hub {
   #failures = 0;
   #welcomed = false;
   #limits: Limits | undefined;
+  /** Until when the shared allowances count as full, so plans stay within the welcome's own limits. */
+  #sharedFullUntil = 0;
   #tabs = new Map<TabPort, Tab>();
   /** The subscription the server holds, as last sent. */
   #sent = "";
@@ -189,7 +214,14 @@ export class Hub {
 
   #status(tab?: Tab): ToTab {
     const { served = true, following = true } = tab ?? {};
-    return { type: "status", state: this.state, served, following, limits: this.#limits };
+    return { type: "status", state: this.state, served, following, limits: this.#planLimits() };
+  }
+
+  /** The limits to plan within: the welcome's, with its allowances unless one of them was just full. */
+  #planLimits(): Limits | undefined {
+    if (!this.#sharedFullUntil || !this.#limits?.allowances) return this.#limits;
+    const { allowances: _, ...own } = this.#limits;
+    return own;
   }
 
   /** A fault goes to one tab, so a browser with many tabs open reports it once. */
@@ -206,7 +238,7 @@ export class Hub {
     const entries = [...this.#tabs];
     const next = plan(
       entries.map(([, t]) => t),
-      this.#limits,
+      this.#planLimits(),
     );
     entries.forEach(([port, tab], i) => {
       if (tab.served === next.served[i] && tab.following === next.following[i]) return;
@@ -271,7 +303,7 @@ export class Hub {
   }
 
   #onFrame(raw: string) {
-    let ev: EventFrame & { type: string; error?: string; limits?: Limits };
+    let ev: EventFrame & { type: string; error?: string; limits?: Limits; allowances?: Limits[] };
     try {
       ev = JSON.parse(raw);
     } catch {
@@ -283,7 +315,9 @@ export class Hub {
       this.#backoff = 1000;
       this.#failures = 0;
       this.#welcomed = true;
-      this.#limits = ev.limits;
+      // A token with more than one allowance can subscribe within any of them, so they travel with the limits.
+      this.#limits = ev.allowances ? { ...ev.limits, allowances: ev.allowances } : ev.limits;
+      this.#sharedFullUntil = 0;
       this.state = "live";
       this.#replan();
       this.#broadcast();
@@ -293,6 +327,13 @@ export class Hub {
       // A box outside what the key may subscribe to. Not a failure; the map shows the tiles.
       if (/bbox|area/i.test(ev.error ?? "")) {
         this.state = "capped";
+        this.#broadcast();
+      } else if (/concurrent/i.test(ev.error ?? "") && this.#welcomed && this.#limits?.allowances && !this.#sharedFullUntil) {
+        // A subscription planned within a shared allowance whose streams are all in use. The server kept the
+        // one before, so plan again within the token's own limits, and send even an empty plan, to drop it.
+        this.#sharedFullUntil = Date.now() + SHARED_FULL_RETRY;
+        this.#sent = "refused";
+        this.#replan();
         this.#broadcast();
       } else if (/concurrent/i.test(ev.error ?? "")) {
         this.state = "refused";
@@ -314,6 +355,10 @@ export class Hub {
   }
 
   #tick() {
+    if (this.#sharedFullUntil && Date.now() >= this.#sharedFullUntil) {
+      this.#sharedFullUntil = 0; // try the shared allowances again
+      this.#replan();
+    }
     const cutoff = Date.now() - TAB_SILENCE;
     let reaped = false;
     for (const [port, tab] of this.#tabs) {

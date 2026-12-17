@@ -632,7 +632,7 @@
                   "bind_ip": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Claim the UDP station at the requesting address, so a receiver sending UDP from that address counts toward this token's feeder tier from anywhere, and takes this request's names. The address goes in the token's `udp` claim. The token still works from every address."
+                    "description": "Claim the UDP station at the requesting address, so a receiver sending UDP from that address counts toward this token's feeder tier from anywhere, and takes this request's names. The address goes in the token's `udp` claim, and its station id, `udp:<id>`, in `udp_ids`, so an account can link the station without learning the address. The token still works from every address."
                   },
                   "name": {
                     "type": "string",
@@ -749,7 +749,7 @@
         "operationId": "nmeaStream",
         "tags": ["Contributing"],
         "summary": "Deduplicated NMEA feed",
-        "description": "The raw NMEA WebSocket, documented at [openwaters.io/api/ais](https://openwaters.io/api/ais/). It needs the feeder tier: a token that has it, or a connection from a network that feeds by UDP. The responses below are what a request receives when it is refused before the WebSocket upgrade.",
+        "description": "The raw NMEA WebSocket, documented at [openwaters.io/api/ais](https://openwaters.io/api/ais/). It needs the feeder tier: a token that has it, a token whose account qualifies as a contributor or has a plan, or a connection from a network that feeds by UDP. The responses below are what a request receives when it is refused before the WebSocket upgrade.",
         "security": [{ "token": [] }, {}],
         "parameters": [
           {
@@ -1202,6 +1202,7 @@
           },
           "cidr": { "type": "array", "description": "Source CIDRs/IPs the token may be used from. On a personal token signed with the personal issuer's key (one minted by `POST /v1/keys`), a single address is a UDP station claim like `udp` and does not limit where the token is used. An operator-minted personal token with `cidr` is still limited to it.", "items": { "type": "string" } },
           "udp": { "type": "array", "description": "Addresses whose UDP stations the token owns, set by `bind_ip`. Not a limit on where the token is used from.", "items": { "type": "string" } },
+          "udp_ids": { "type": "array", "description": "The station ids of the addresses in `udp`, as `udp:<id>`, set by `bind_ip`. The accounts service links these stations to the key's account without learning an address.", "items": { "type": "string" } },
           "conns": { "type": "integer", "description": "Concurrent WebSocket cap for this `sub`." },
           "rate": { "type": "integer", "description": "Messages per second per connection; excess is thinned." },
           "area": { "type": "integer", "description": "Total subscribed bounding-box area in square degrees. Negative means MMSI-only subscriptions." },

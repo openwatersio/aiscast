@@ -70,13 +70,28 @@ func mcpClaims(ctx context.Context) *Claims {
 // mcpAddrKey carries the caller's addrKey from serveMCP into tool handlers, as mcpClaimsKey carries the claims.
 type mcpAddrKey struct{}
 
+// mcpCaller chooses the first of the caller's allowances that admits a tool call, by admits, and charges the call
+// to it (mcpCharge). When none admits the call it is the first allowance, whose own checks in the tool then
+// refuse the call with the first refusal, after the charge, as for any call that fails its checks.
+func (p *Pipeline) mcpCaller(ctx context.Context, pick func(*Claims) *limiter, admits func(*Claims) error) (*Claims, error) {
+	cl, _ := choose(mcpClaims(ctx), func(o *Claims) string {
+		if err := admits(o); err != nil {
+			return err.Error()
+		}
+		return ""
+	})
+	if err := p.mcpCharge(ctx, cl, pick); err != nil {
+		return nil, err
+	}
+	return cl, nil
+}
+
 // mcpCharge counts a tool call that answers an area, a list of vessels, or a track against the budget the
 // same answer has over HTTP, on top of the request limit the call already met, so /mcp is not a way around
 // either. pick is areaLimitFor or trackLimitFor. A caller that did not come through HTTP, or whose token
 // carries its own request limit, is not counted.
-func (p *Pipeline) mcpCharge(ctx context.Context, pick func(*Claims) *limiter) error {
+func (p *Pipeline) mcpCharge(ctx context.Context, cl *Claims, pick func(*Claims) *limiter) error {
 	addr, _ := ctx.Value(mcpAddrKey{}).(string)
-	cl := mcpClaims(ctx)
 	l := pick(cl)
 	if addr == "" || l == nil || cl.RPM != nil {
 		return nil
@@ -88,13 +103,13 @@ func (p *Pipeline) mcpCharge(ctx context.Context, pick func(*Claims) *limiter) e
 	}
 	tl := tokenAreaLimitFor(l, addr) // the token's own budget first, as apiBudget counts it
 	if tl != nil {
-		if ok, wait := tl.check(cl.Sub, tl.max); !ok {
+		if ok, wait := tl.check(cl.countKey(), tl.max); !ok {
 			return refuse(tl, false, wait)
 		}
 	}
 	if ok, wait := l.check(addr, l.max); !ok {
 		if tl != nil {
-			tl.refund(cl.Sub)
+			tl.refund(cl.countKey())
 		}
 		return refuse(l, true, wait)
 	}
@@ -453,10 +468,17 @@ type mcpGetIn struct {
 }
 
 func (p *Pipeline) mcpGetVessels(ctx context.Context, _ *mcp.CallToolRequest, in mcpGetIn) (*mcp.CallToolResult, mcpVessels, error) {
-	if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+	cl, err := p.mcpCaller(ctx, areaLimitFor, func(o *Claims) error {
+		if len(in.IMO) > 0 {
+			if err := imoGate(o); err != nil {
+				return err
+			}
+		}
+		return mcpCheckMMSIs(o, distinctCount(in.MMSI), distinctCount(in.IMO), distinctCount(in.ENI))
+	})
+	if err != nil {
 		return nil, mcpVessels{}, err
 	}
-	cl := mcpClaims(ctx)
 	if len(in.IMO) > 0 {
 		if err := imoGate(cl); err != nil {
 			return nil, mcpVessels{}, err
@@ -718,10 +740,10 @@ type mcpAreaIn struct {
 }
 
 func (p *Pipeline) mcpFindInArea(ctx context.Context, _ *mcp.CallToolRequest, in mcpAreaIn) (*mcp.CallToolResult, mcpVessels, error) {
-	if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+	cl, err := p.mcpCaller(ctx, areaLimitFor, func(o *Claims) error { return mcpCheckBox(o, in.BBox.bbox()) })
+	if err != nil {
 		return nil, mcpVessels{}, err
 	}
-	cl := mcpClaims(ctx)
 	limit, err := mcpLimit(in.Limit)
 	if err != nil {
 		return nil, mcpVessels{}, err
@@ -756,10 +778,24 @@ type mcpNearIn struct {
 }
 
 func (p *Pipeline) mcpFindNear(ctx context.Context, _ *mcp.CallToolRequest, in mcpNearIn) (*mcp.CallToolResult, mcpVessels, error) {
-	if err := p.mcpCharge(ctx, areaLimitFor); err != nil {
+	// The centre of a search around a vessel is known only after the lookup, so an allowance is chosen by
+	// whether it reads by area at all, and the area of a point's circle when the call gives the point.
+	cl, err := p.mcpCaller(ctx, areaLimitFor, func(o *Claims) error {
+		radius := in.RadiusNM
+		if radius == 0 {
+			radius = mcpDefaultRadiusNM
+		}
+		if in.Lat != nil && in.Lon != nil && radius > 0 && radius <= mcpMaxRadiusNM && math.Abs(*in.Lat) <= 90 && math.Abs(*in.Lon) <= 180 {
+			return mcpCheckBoxes(o, radiusBoxes(*in.Lat, *in.Lon, radius))
+		}
+		if o.Area < 0 {
+			return errors.New("this token follows vessels by MMSI only; use get_vessels")
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, mcpVessels{}, err
 	}
-	cl := mcpClaims(ctx)
 	limit, err := mcpLimit(in.Limit)
 	if err != nil {
 		return nil, mcpVessels{}, err
@@ -888,7 +924,17 @@ type mcpNameIn struct {
 }
 
 func (p *Pipeline) mcpSearchByName(ctx context.Context, _ *mcp.CallToolRequest, in mcpNameIn) (*mcp.CallToolResult, mcpVessels, error) {
-	cl := mcpClaims(ctx)
+	cl, _ := choose(mcpClaims(ctx), func(o *Claims) string { // a search is not charged beyond the request limit
+		if _, explicit := imoQuery(strings.ToUpper(strings.TrimSpace(in.Name))); explicit && imoGate(o) != nil {
+			return errIMOTier.Error()
+		}
+		if in.BBox != nil {
+			if err := mcpCheckBox(o, in.BBox.bbox()); err != nil {
+				return err.Error()
+			}
+		}
+		return ""
+	})
 	limit, err := mcpLimit(in.Limit)
 	if err != nil {
 		return nil, mcpVessels{}, err

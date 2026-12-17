@@ -171,24 +171,32 @@ func addrKey(ip string) string {
 func limitKey(r *http.Request) string { return addrKey(clientIP(r)) }
 
 // connectLimited holds a stream request whose caller is under penalty, then applies the connect limit: per
-// token sub when it presents one, so a neighbour behind the same egress cannot lock a token out of
-// reconnecting, and the tighter anonymous one per address otherwise. A nil c is no token, or one that did not
-// verify.
+// token when it presents one, so a neighbour behind the same egress cannot lock a token out of
+// reconnecting, and the tighter anonymous one per address otherwise. A token in an account counts the connect
+// against the first of its allowances with connects left, so its account's keys share the shared ones. A nil
+// c is no token, or one that did not verify.
 func (p *Pipeline) connectLimited(w http.ResponseWriter, c *Claims, r *http.Request) bool {
 	who := whoOf(r, c, nil)
 	if p.held(w, who) {
 		return true
 	}
 	if c != nil {
-		return p.limitedAs(w, wsConnectLimit, c.Sub, wsConnectLimit.max, tierOf(c), who)
+		opts := c.choices()
+		for _, o := range opts[:len(opts)-1] {
+			if !wsConnectLimit.spent(o.countKey(), wsConnectLimit.max) {
+				return p.limitedAs(w, wsConnectLimit, o.countKey(), wsConnectLimit.max, tierOf(o), who)
+			}
+		}
+		own := opts[len(opts)-1]
+		return p.limitedAs(w, wsConnectLimit, own.countKey(), wsConnectLimit.max, tierOf(own), who)
 	}
 	return p.limitedAs(w, anonConnectLimit, limitKey(r), anonConnectLimit.max, "anonymous", who)
 }
 
-// lowTier is the free tiers: no token, or a personal token that has not earned the feeder tier. A nil c is a
-// request whose token did not verify, charged as anonymous.
+// lowTier is the free tiers: no token, or a personal token that has not earned the feeder tier or drawn on its
+// account's plan. A nil c is a request whose token did not verify, charged as anonymous.
 func lowTier(c *Claims) bool {
-	return c == nil || (!c.Feeder && (c.Role == "anonymous" || c.Role == "personal"))
+	return c == nil || (!c.Feeder && c.Allowance != "plan" && (c.Role == "anonymous" || c.Role == "personal"))
 }
 
 // budget picks the limit a request counts against. tier resolves the caller's tier, nil for a token that did
@@ -224,7 +232,7 @@ func tokenAreaLimitFor(l *limiter, addr string) *limiter {
 
 // trackLimitFor is the budget of their own that anonymous track requests get, nil for any token.
 func trackLimitFor(c *Claims) *limiter {
-	if c == nil || (c.Role == "anonymous" && !c.Feeder) {
+	if c == nil || (c.Role == "anonymous" && !c.Feeder) { // anonymous claims have no account
 		return anonTrackLimit
 	}
 	return nil
@@ -286,12 +294,15 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 			return
 		}
 		cl, err := p.socketClaims(r)
+		if err == nil && cl != nil { // the first of the token's allowances that admits the request is the one it uses
+			cl, _ = choose(cl, demandOf(r).refusal)
+		}
 		who := whoOf(r, cl, err)
 		if p.held(w, who) {
 			return
 		}
 		if rpm, ok := ownRPM(cl, err); ok {
-			if rpm > 0 && p.limitedAs(w, httpLimit, cl.Sub, rpm, tierOf(cl), who) {
+			if rpm > 0 && p.limitedAs(w, httpLimit, cl.countKey(), rpm, tierOf(cl), who) {
 				return
 			}
 		} else {
@@ -311,12 +322,12 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 			// The token's own budget first: what it refuses does not use up the address's budget, which other
 			// tokens behind the same address share.
 			tl := tokenAreaLimitFor(l, limitKey(r))
-			if tl != nil && p.limitedScope(w, tl, cl.Sub, tl.max, name, who, false) {
+			if tl != nil && p.limitedScope(w, tl, cl.countKey(), tl.max, name, who, false) {
 				return
 			}
 			if p.limitedBy(w, l, limitKey(r), l.max, name, who) {
 				if tl != nil { // requests arriving together spent the address after this one charged the token
-					tl.refund(cl.Sub)
+					tl.refund(cl.countKey())
 				}
 				return
 			}

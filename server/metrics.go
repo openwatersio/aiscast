@@ -26,13 +26,17 @@ import (
 
 var (
 	streamProtocols    = []string{"v0", "v1", "sse", "nmea", "mqtt"}
-	streamTiers        = []string{"anonymous", "anonymous_feeder", "personal", "feeder", "peer", "partner", "admin"}
+	streamTiers        = []string{"anonymous", "anonymous_feeder", "personal", "feeder", "contributor", "plan", "peer", "partner", "admin"}
 	websocketProtocols = []string{"v0", "v1", "nmea"}
 )
 
 // tierOf is a connection's tier label: its role, or feeder for a connection currently earning that tier, kept
-// apart for anonymous connections so a shared address lifting its neighbours shows up.
+// apart for anonymous connections so a shared address lifting its neighbours shows up, or contributor or plan
+// for one using its account's allowance. No label names an account.
 func tierOf(c *Claims) string {
+	if c.Allowance != "" {
+		return c.Allowance
+	}
 	if c.Feeder && c.Role == "anonymous" {
 		return "anonymous_feeder"
 	}

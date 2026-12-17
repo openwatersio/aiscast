@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -106,6 +107,8 @@ type v0Filter struct {
 	boxes []bbox
 	mmsi  map[uint32]bool
 	types map[string]bool
+	// admits is "" for an allowance that admits the subscription, or the aisstream refusal.
+	admits func(*Claims) string
 }
 
 const (
@@ -118,8 +121,9 @@ const (
 	errMMSIsDenied = "Too Many MMSI Filters For This Key"
 )
 
-// parseV0Sub validates an aisstream subscription against the token in APIKey. The claims come back so the
-// caller can enforce connection caps; with INSECURE_NO_AUTH any non-empty key is an anonymous admin.
+// parseV0Sub validates an aisstream subscription against the token in APIKey. The claims of the first of the
+// token's allowances that admits it come back so the caller can enforce connection caps, with the filter's
+// admits for moving between them; with INSECURE_NO_AUTH any non-empty key is an anonymous admin.
 func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, string) {
 	var s v0Sub
 	if err := json.Unmarshal(data, &s); err != nil {
@@ -139,7 +143,7 @@ func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, strin
 	if !c.may("subscribe") || !c.allowsIP(ip) {
 		return nil, nil, errBadKey
 	}
-	if len(s.BoundingBoxes) == 0 || (len(s.FiltersShipMMSI) > 50 && c.MMSIs <= 50 && !p.auth.isAccountToken(c)) { // aisstream caps the list at 50 unless the token's mmsis claim raises it
+	if len(s.BoundingBoxes) == 0 {
 		return nil, nil, errMalformed
 	}
 	f := &v0Filter{}
@@ -151,17 +155,29 @@ func (p *Pipeline) parseV0Sub(data []byte, ip string) (*v0Filter, *Claims, strin
 		if b[0] < -90 || b[2] > 90 || b[1] < -180 || b[3] > 180 {
 			return nil, nil, errMalformed
 		}
-		if !c.allowsBox(b) {
-			return nil, nil, errBoxDenied
-		}
 		f.boxes = append(f.boxes, b)
 	}
-	// an MMSI filter bounds the traffic by the list, not the box, so the area cap does not apply to it
-	if len(s.FiltersShipMMSI) == 0 && !c.allowsArea(f.boxes) {
-		return nil, nil, errBoxDenied
+	f.admits = func(c *Claims) string {
+		if len(s.FiltersShipMMSI) > 50 && c.MMSIs <= 50 && !p.auth.isAccountToken(c) && c.Allowance == "" { // aisstream caps the list at 50 unless the token's mmsis claim raises it
+			return errMalformed
+		}
+		for _, b := range f.boxes {
+			if !c.allowsBox(b) {
+				return errBoxDenied
+			}
+		}
+		// an MMSI filter bounds the traffic by the list, not the box, so the area cap does not apply to it
+		if len(s.FiltersShipMMSI) == 0 && !c.allowsArea(f.boxes) {
+			return errBoxDenied
+		}
+		if !c.allowsMMSIs(len(s.FiltersShipMMSI)) {
+			return errMMSIsDenied
+		}
+		return ""
 	}
-	if !c.allowsMMSIs(len(s.FiltersShipMMSI)) {
-		return nil, nil, errMMSIsDenied
+	c, msg := choose(c, f.admits)
+	if msg != "" {
+		return nil, nil, msg
 	}
 	if len(s.FiltersShipMMSI) > 0 {
 		f.mmsi = map[uint32]bool{}
@@ -250,19 +266,32 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		"Message": map[string]bool{"CompressionEnabled": compressed}})
 
 	var filter atomic.Pointer[v0Filter]
-	var pace pacer
-	var release func()
-	var owner *Claims   // set with release, on the first subscription, before the resend reader starts
+	var pace atomic.Pointer[pacer] // the resend reader swaps it when the subscription moves to another allowance
+	pace.Store(&pacer{})
+	var mu sync.Mutex // the slot and its metric, which the resend reader changes while the handler may be exiting
+	var slot *streamSlot
+	var untrack func()
 	var sub *subscriber // registered on the first subscription, before it is confirmed
 	defer func() {
 		if sub != nil {
 			p.unsubscribe(sub)
 		}
-		if release != nil {
-			release()
+		mu.Lock()
+		if slot != nil {
+			slot.release()
+			untrack()
 		}
+		mu.Unlock()
 	}()
 	ip := clientIP(r)
+	current := func() *Claims {
+		mu.Lock()
+		defer mu.Unlock()
+		if slot == nil {
+			return nil
+		}
+		return slot.claims()
+	}
 	readSub := func(timeout time.Duration) bool {
 		rctx := ctx
 		if timeout > 0 {
@@ -275,32 +304,58 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		f, cl, msg := p.parseV0Sub(data, ip)
-		if msg == "" && owner != nil &&
-			(p.auth.isAccountToken(owner) || p.auth.isAccountToken(cl)) &&
-			(owner.Sub != cl.Sub || owner.Conns != cl.Conns || owner.Area != cl.Area || owner.MMSIs != cl.MMSIs) {
+		owner := current()
+		// A resend keeps the token. One that names another token is refused when either token's limits come from
+		// an entitlement, since the stream is counted, paced, and watched as the first.
+		if msg == "" && owner != nil && owner.Sub != cl.Sub &&
+			(p.auth.isAccountToken(owner) || p.auth.isAccountToken(cl) || len(owner.choices()) > 1 || len(cl.choices()) > 1) {
 			msg = errBadKey
 		}
 		if msg == "" {
 			noteClaims(r, cl)
 		}
 		reason := ""
-		if msg == "" && release == nil {
+		if msg == "" && owner == nil {
 			if wait, key := p.bans.hold(whoAt(ip, cl)); wait > 0 {
 				msg = p.bans.heldText(key, wait)
 				reason = fmt.Sprintf("held: retry in %d s", retrySecs(wait)) // a close reason holds 123 bytes
 			}
 		}
-		if msg == "" && release == nil {
-			var err error
-			if release, err = acquireStream(cl, ip); err != nil {
-				msg = "concurrent connections per user exceeded" // aisstream's wording
-			} else {
-				untrack, untrackCompression, rel := p.streams.open("v0", cl), p.streams.openWebSocket("v0", compressed), release
-				release = func() { rel(); untrack(); untrackCompression() }
-				owner = cl
-				p.auth.watchEntitlement(ctx, cancel, owner)
+		refused := func(m string, full bool) string {
+			if full {
+				return "concurrent connections per user exceeded" // aisstream's wording
 			}
-			pace.n = cl.Rate
+			return m
+		}
+		if msg == "" && owner == nil {
+			s, m, full := openStream(cl, ip, f.admits)
+			if m != "" {
+				msg = refused(m, full)
+			} else {
+				mu.Lock()
+				slot = s
+				untrack = p.streams.open("v0", slot.claims())
+				untrackCompression := p.streams.openWebSocket("v0", compressed)
+				rel := untrack
+				untrack = func() { rel(); untrackCompression() }
+				mu.Unlock()
+				pace.Store(&pacer{n: s.claims().Rate})
+				p.watchAccess(ctx, cancel, current)
+			}
+		} else if msg == "" && owner.Sub == cl.Sub { // a resend may move the stream to another of the token's allowances
+			mu.Lock()
+			changed, m, full := slot.take(cl, f.admits)
+			if changed {
+				untrack()
+				untrackCompression := p.streams.openWebSocket("v0", compressed)
+				rel := p.streams.open("v0", slot.claims())
+				untrack = func() { rel(); untrackCompression() }
+				pace.Store(&pacer{n: slot.claims().Rate})
+			}
+			mu.Unlock()
+			if m != "" {
+				msg = refused(m, full)
+			}
 		}
 		if msg != "" {
 			wsWriteJSON(ctx, c, map[string]string{"error": msg})
@@ -325,7 +380,7 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	defer func() { p.noteSlow(sub, "v0", owner, r) }() // owner read at exit, not when deferred
+	defer func() { p.noteSlow(sub, "v0", current(), r) }() // read at exit, not when deferred
 	for {
 		select {
 		case <-ctx.Done():
@@ -339,7 +394,7 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 			if !filter.Load().match(ev) {
 				continue
 			}
-			if !pace.allow(time.Now()) {
+			if !pace.Load().allow(time.Now()) {
 				p.stats.thinned.Add(1)
 				continue
 			}
@@ -390,6 +445,18 @@ type v1Welcome struct {
 	Feeder bool     `json:"feeder,omitempty"` // this connection is earning the feeder tier: its personal token's station, or its network's UDP station, is feeding
 	Terms  string   `json:"terms"`            // the contributor agreement; publishing data is acceptance
 	Limits v1Limits `json:"limits"`
+	// Allowances lists, in the order a subscription tries them, every allowance a subscribe frame can move the
+	// socket to, when the token has more than one. Limits gives the one in effect.
+	Allowances []v1Allowance `json:"allowances,omitempty"`
+}
+
+// v1Allowance is one allowance's stream limits, with v1Limits' semantics.
+type v1Allowance struct {
+	Allowance string  `json:"allowance"` // "plan", "contributor" or "own"
+	Conns     int     `json:"conns,omitempty"`
+	Rate      int     `json:"rate,omitempty"`
+	Area      float64 `json:"area,omitempty"`
+	MMSIs     int     `json:"mmsis,omitempty"`
 }
 
 // v1Limits: absent/0 = unlimited; area < 0 = MMSI-only subscriptions. Same semantics as the token claims.
@@ -475,17 +542,18 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cl = p.orAnonymous(cl, r)
-	p.auth.watchEntitlement(ctx, cancel, cl)
 	ip := clientIP(r)
-	relSub, relAddr, err := acquireStreamSlots(cl, ip)
-	if err != nil {
-		wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": err.Error()})
+	// The stream starts on the token's own allowance, and each subscription may move it to the first of the
+	// token's allowances that admits that subscription (streamSlot.take).
+	slot, msg := openIdle(cl, ip)
+	if msg != "" {
+		wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg})
 		return
 	}
+	p.watchAccess(ctx, cancel, slot.claims)
 	// The exit release runs before cancel()/CloseNow() (defer LIFO), so the reader can be mid-register;
-	// the mutex + closed flag make release-old and release-at-exit exactly-once.
-	untrack := p.streams.open("v1", cl)
-	owner := cl // the claims untrack counts under; the reader swaps both under slotMu
+	// the slot refuses a take once released, and slotMu keeps the metric's swap and release exactly-once.
+	untrack := p.streams.open("v1", slot.claims())
 	var slotMu sync.Mutex
 	closed := false
 
@@ -521,20 +589,42 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 		slotMu.Lock()
 		closed = true
 		if sub != nil {
-			p.noteSlow(sub, "v1", owner, r)
+			p.noteSlow(sub, "v1", slot.claims(), r)
 		}
-		relSub()
-		relAddr()
+		slot.release()
 		untrack()
 		slotMu.Unlock()
 	}()
 	canPublish := cl.may("publish")
-	sendWelcome := func() error { return wsWriteJSON(ctx, c, welcomeFor(cl, canPublish)) }
+	var lastWelcome []byte // touched only by the reader goroutine and before it starts
+	sendWelcome := func() error {
+		w := welcomeFor(slot.claims(), canPublish, true)
+		lastWelcome, _ = json.Marshal(w)
+		return wsWriteJSON(ctx, c, w)
+	}
+	// welcomeChanged is whether the welcome differs from the last one sent, as it does when the token's own
+	// allowance changed; moving between allowances alone changes nothing in it.
+	welcomeChanged := func() bool {
+		b, _ := json.Marshal(welcomeFor(slot.claims(), canPublish, true))
+		return !bytes.Equal(b, lastWelcome)
+	}
 	if sendWelcome() != nil {
 		return
 	}
-	var pace atomic.Pointer[pacer] // pointer, not value: register swaps it from the reader while the writer paces
-	pace.Store(&pacer{n: cl.Rate})
+	var pace atomic.Pointer[pacer] // pointer, not value: the reader swaps it while the writer paces
+	pace.Store(&pacer{n: slot.claims().Rate})
+	// moved follows the stream onto the allowance take moved it to; false when the handler has exited.
+	moved := func() bool {
+		slotMu.Lock()
+		defer slotMu.Unlock()
+		if closed {
+			return false
+		}
+		untrack()
+		untrack = p.streams.open("v1", slot.claims())
+		pace.Store(&pacer{n: slot.claims().Rate})
+		return true
+	}
 	var subscription atomic.Pointer[v1Sub] // nil = not subscribed
 	// Register with the fan-out before frames are read: an event broadcast between a snapshot replay
 	// and a later registration would be in neither.
@@ -561,33 +651,40 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 				b := f.BBox
 				everything := len(b) == 0 && len(f.MMSI) == 0 && len(f.IMO) == 0
-				denied := (everything && cl.Area != 0) || (len(b) > 0 && !cl.allowsArea(b))
-				for _, x := range b {
-					if !cl.allowsBox(x) {
-						denied = true
-					}
-				}
-				if denied {
-					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": "bbox not allowed for this key"})
-					continue
-				}
 				if f.IMO != nil && len(f.IMO) == 0 { // as an empty imo= is refused: an empty list would widen to everything
 					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": "imo needs at least one IMO number"})
 					continue
 				}
 				if len(f.IMO) > 0 {
 					f.IMO = slices.Compact(slices.Sorted(slices.Values(f.IMO))) // a repeated IMO counts once, as on SSE
-					if err := imoGate(cl); err != nil {
-						wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": err.Error()})
-						continue
-					}
-					if msg := checkIMOs(f.IMO); msg != "" {
-						wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg})
-						continue
-					}
 				}
-				if !cl.allowsMMSIs(len(f.MMSI) + len(f.IMO)) {
-					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": tooManyVessels(len(f.IMO), 0)})
+				cl = p.allowancesNow(cl, ip) // a plan bought, changed, or ended since the socket opened counts
+				admits := func(o *Claims) string {
+					denied := (everything && o.Area != 0) || (len(b) > 0 && !o.allowsArea(b))
+					for _, x := range b {
+						if !o.allowsBox(x) {
+							denied = true
+						}
+					}
+					if denied {
+						return "bbox not allowed for this key"
+					}
+					if len(f.IMO) > 0 {
+						if err := imoGate(o); err != nil {
+							return err.Error()
+						}
+					}
+					if !o.allowsMMSIs(len(f.MMSI) + len(f.IMO)) {
+						return tooManyVessels(len(f.IMO), 0)
+					}
+					return ""
+				}
+				if _, msg := choose(cl, admits); msg != "" { // refused before the IMOs are checked, as it always was
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg})
+					continue
+				}
+				if msg := checkIMOs(f.IMO); len(f.IMO) > 0 && msg != "" {
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg})
 					continue
 				}
 				s := &v1Sub{boxes: b, everything: everything}
@@ -610,6 +707,20 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg})
 					continue
 				}
+				// Moved only once the subscription is known to work, so a refused one leaves the stream where it was.
+				changed, msg, _ := slot.take(cl, admits)
+				if msg != "" {
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg})
+					continue
+				}
+				if changed {
+					if !moved() {
+						return
+					}
+					if welcomeChanged() && sendWelcome() != nil { // the client hears its limits again
+						return
+					}
+				}
 				subscription.Store(s)
 				trackCompression(true)
 				if f.Snapshot { // replay after storing the live sub: a duplicate is possible, a gap is not
@@ -627,7 +738,13 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				trackCompression(false)
 			case "publish":
 				if !canPublish {
-					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": "publish requires a token"})
+					msg := "publish requires a token"
+					if cl.Role == "partner" {
+						msg = errReadOnlyToken.msg
+					} else if cl.Role != "anonymous" {
+						msg = fmt.Sprintf("role %s may not publish", cl.Role)
+					}
+					wsWriteJSON(ctx, c, map[string]string{"type": "error", "error": msg})
 					continue
 				}
 				now := time.Now()
@@ -671,26 +788,19 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				ncl := p.effective(&nc, ip) // an already-feeding bound station earns the feeder tier now, as a reconnect would
-				// Only the sub slot is re-keyed; the addr slot is kept, since the upgrade adds no stream.
-				rel, ok := conns.acquire(ncl.Sub, ncl.Conns)
-				if !ok { // keep the anonymous claims and slot
-					errf("concurrent connections per key exceeded")
+				// Only the token's slot moves; the address's is kept, since the upgrade adds no stream.
+				if _, msg := slot.takeIdle(ncl); msg != "" { // keep the anonymous claims and slot
+					if msg == "stream closed" { // the handler exited and released while we were minting
+						return
+					}
+					errf(msg)
 					continue
 				}
-				slotMu.Lock()
-				if closed { // handler exited and released while we were minting; give the new slot back
-					slotMu.Unlock()
-					rel()
+				if !moved() {
 					return
 				}
-				relSub()
-				relSub = rel
-				untrack()
-				untrack = p.streams.open("v1", ncl)
-				owner = ncl
-				slotMu.Unlock()
+				p.watchAccess(ctx, cancel, slot.claims) // an anonymous socket was not watched
 				cl, canPublish = ncl, ncl.may("publish")
-				pace.Store(&pacer{n: cl.Rate})
 				key := map[string]any{"type": "key", "token": tok, "claims": nc, "signed": true} // as on /v1/keys
 				if nameErr != "" {
 					key["name_error"] = nameErr
@@ -816,7 +926,14 @@ func channelString(c byte) string {
 // welcomeFor builds the connection's welcome frame. Shared by both transports so the advertised limits
 // cannot drift from the ones actually enforced. canPublish is a property of the transport as well as the
 // token: SSE has no channel to publish on, so it advertises false however capable the token is.
-func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
+// canMove is whether a subscribe frame can move the stream to another allowance, which only the socket can.
+// On such a stream the limits are always the token's own allowance, so a client that does not read allowances
+// never asks for more than its own; the shared allowances are listed in allowances.
+func welcomeFor(cl *Claims, canPublish, canMove bool) v1Welcome {
+	opts := cl.choices()
+	if canMove {
+		cl = cl.ownAllowance()
+	}
 	lim := v1Limits{Conns: cl.Conns, Rate: cl.Rate, Area: cl.Area, MMSIs: cl.MMSIs, BBox: cl.BBox,
 		Publish: canPublish, ConnectsPerMin: wsConnectLimit.max}
 	if cl.Role == "anonymous" {
@@ -828,7 +945,17 @@ func welcomeFor(cl *Claims, canPublish bool) v1Welcome {
 			lim.PublishPerMin = 0
 		}
 	}
-	return v1Welcome{Type: "welcome", Sub: cl.Sub, Role: cl.Role, Feeder: cl.Feeder, Terms: termsURL, Limits: lim}
+	w := v1Welcome{Type: "welcome", Sub: cl.Sub, Role: cl.Role, Feeder: cl.Feeder, Terms: termsURL, Limits: lim}
+	if canMove && len(opts) > 1 {
+		for _, o := range opts {
+			name := o.Allowance
+			if name == "" {
+				name = "own"
+			}
+			w.Allowances = append(w.Allowances, v1Allowance{Allowance: name, Conns: o.Conns, Rate: o.Rate, Area: o.Area, MMSIs: o.MMSIs})
+		}
+	}
+	return w
 }
 
 // errENINotStreamFilter is the refusal of an eni on a stream, over SSE or a WebSocket subscribe frame.
@@ -953,19 +1080,28 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 	cl = p.orAnonymous(cl, r)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	p.auth.watchEntitlement(ctx, cancel, cl)
-	// Parsed and checked before any slot or subscription is taken, so a rejected request is cheap.
-	s, status, msg := p.parseSSESub(r, cl)
+	// Each allowance is checked before its slot is taken, so a rejected request is cheap. The stream takes
+	// the first of the token's allowances that admits the subscription and has a stream free.
+	var s *v1Sub
+	status := 0
+	slot, msg, full := openStream(cl, clientIP(r), func(o *Claims) string {
+		sub, st, m := p.parseSSESub(r, o)
+		if m != "" && status == 0 {
+			status = st
+		}
+		s = sub
+		return m
+	})
 	if msg != "" {
+		if full {
+			status = http.StatusTooManyRequests
+		}
 		http.Error(w, msg, status)
 		return
 	}
-	relSub, relAddr, err := acquireStreamSlots(cl, clientIP(r))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusTooManyRequests)
-		return
-	}
-	defer func() { relSub(); relAddr() }()
+	defer slot.release()
+	cl = slot.claims()
+	p.watchAccess(ctx, cancel, fixedClaims(cl))
 	defer p.streams.open("sse", cl)()
 
 	h := w.Header()
@@ -994,7 +1130,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 	fan := p.subscribe()
 	defer p.unsubscribe(fan)
 	defer p.noteSlow(fan, "sse", cl, r)
-	if send(welcomeFor(cl, false)) != nil {
+	if send(welcomeFor(cl, false, false)) != nil {
 		return
 	}
 	var snap []*Event
