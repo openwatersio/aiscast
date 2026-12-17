@@ -126,6 +126,9 @@ func (c *entitlementCache) feeds(a *account, now time.Time, sum func(ids []strin
 	seen := map[string]bool{}
 	var ids []string
 	for _, k := range a.keys {
+		if s.owners[k] != a { // a key listed under two accounts belongs to neither, so its station counts for neither
+			continue
+		}
 		if id := stationSource(k); !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)
@@ -276,13 +279,14 @@ func parseEntitlementFeed(body []byte) (*entitlementSnapshot, error) {
 			if err != nil {
 				return nil, err
 			}
-			if a != nil && seen[a.id] {
-				badAccounts++
-				delete(s.accounts, a.id)
-				continue
-			}
-			if a != nil {
-				seen[a.id] = true
+			// Checked before the entry's own validity, so an invalid copy of an id still voids a valid one.
+			if lid := strings.ToLower(id); ownerIDShape(id) {
+				if seen[lid] {
+					badAccounts++
+					delete(s.accounts, lid)
+					continue
+				}
+				seen[lid] = true
 			}
 			if !ok {
 				badAccounts++
@@ -386,7 +390,7 @@ func parseAccount(id string, raw json.RawMessage) (a *account, planOK, ok bool, 
 			return nil, true
 		}
 		var ids []string
-		if json.Unmarshal(v, &ids) != nil {
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) || json.Unmarshal(v, &ids) != nil {
 			return nil, false
 		}
 		seen := map[string]bool{}

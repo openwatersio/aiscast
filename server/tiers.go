@@ -98,9 +98,9 @@ func (p *Pipeline) ownTier(c *Claims, ip string) *Claims {
 // sharedAllowances are the allowances own's account gives it: the plan's limits while the plan is active, then
 // feeder limits while the account's stations together qualify (see entitlementCache.feeds). Both
 // come with the raw feed and are counted under the account, so more keys do not multiply them. Personal tokens
-// keep their role, and with it publishing. Only personal tokens and paid acct: tokens draw on an account: a
-// peer already has no limits, a feeder token only publishes, and a hand-issued token keeps the limits it
-// carries, such as a bbox or its own request limit, which no shared allowance would keep.
+// keep their role, and with it publishing, and a personal token keeps its bbox and its own request limit when it
+// carries them. Only personal tokens and paid acct: tokens draw on an account: a peer already has no limits, a
+// feeder token only publishes, and a hand-issued partner token keeps the limits it carries.
 func (p *Pipeline) sharedAllowances(own *Claims, now time.Time) []*Claims {
 	if p.auth == nil || p.auth.entitlements == nil || !(own.Role == "personal" || p.auth.isAccountToken(own)) {
 		return nil
@@ -109,7 +109,7 @@ func (p *Pipeline) sharedAllowances(own *Claims, now time.Time) []*Claims {
 	if a == nil {
 		return nil
 	}
-	base := Claims{Kid: own.Kid, Sub: own.Sub, Role: own.Role, Exp: own.Exp, Iat: own.Iat, CIDR: own.CIDR, UDP: own.UDP, UDPIDs: own.UDPIDs, Owner: a.id}
+	base := Claims{Kid: own.Kid, Sub: own.Sub, Role: own.Role, Exp: own.Exp, Iat: own.Iat, CIDR: own.CIDR, UDP: own.UDP, UDPIDs: own.UDPIDs, BBox: own.BBox, RPM: own.RPM, Owner: a.id}
 	var out []*Claims
 	if a.plan != nil && now.Unix() < a.plan.AccessUntil {
 		e := base

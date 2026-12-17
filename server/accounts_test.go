@@ -818,3 +818,59 @@ func TestMQTTFallbackClosesWithPlan(t *testing.T) {
 		}
 	}
 }
+
+// A key listed under two accounts belongs to neither, so its station's messages qualify neither for feeder limits.
+func TestSharedKeyStationQualifiesNoAccount(t *testing.T) {
+	p, kid, _ := accountPipeline(t)
+	setFeed(t, p, fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":["ed25519:me","ed25519:both"]},%q:{"keys":["ed25519:both"]}}}`, ownerA, ownerB), time.Now())
+	now := time.Now()
+	for i := range feederMinEvents24h {
+		id := stationSource("ed25519:both")
+		p.stations.event(&Event{Station: id, Source: id, Time: now.Add(-time.Duration(i) * time.Second), MMSI: 1})
+	}
+	me := personalClaims(kid, "ed25519:me", now)
+	if got := p.effective(&me, ""); len(got.choices()) != 1 {
+		t.Fatalf("a key both accounts list made the account a feeder: %d allowances", len(got.choices()))
+	}
+}
+
+// A personal token keeps the bbox and request limit it carries on the account's allowances.
+func TestSharedAllowancesKeepTokenRestrictions(t *testing.T) {
+	p, kid, _ := accountPipeline(t)
+	setFeed(t, p, fleetFeed(3, "ed25519:me"), time.Now())
+	rpm := 7
+	me := personalClaims(kid, "ed25519:me", time.Now())
+	me.BBox, me.RPM = []bbox{{0, 0, 10, 10}}, &rpm
+	for _, o := range p.effective(&me, "").choices() {
+		if len(o.BBox) != 1 || o.RPM == nil || *o.RPM != 7 {
+			t.Errorf("%q allowance dropped the token's bbox or request limit: %+v", o.Allowance, o)
+		}
+	}
+}
+
+// An account whose keys or udp is null is skipped, as is every spelling of an owner id when one is invalid.
+func TestFeedAccountShapes(t *testing.T) {
+	s, err := parseEntitlementFeed([]byte(fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":null},%q:{"keys":["ed25519:b"],"udp":null},
+		"aaaaaaaa-1111-4111-8111-111111111111":{"keys":["ed25519:c"]},"AAAAAAAA-1111-4111-8111-111111111111":{"keys":["not a key"]}}}`, ownerA, ownerB)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.accounts) != 0 {
+		t.Errorf("accounts kept: %v", s.accounts)
+	}
+}
+
+// find_vessels_near around a vessel falls back to another allowance when the circle is too wide for the one
+// chosen before the vessel's position was known.
+func TestFindNearVesselFallsBackToAnotherAllowance(t *testing.T) {
+	p, kid, _ := accountPipeline(t)
+	setFeed(t, p, fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":["ed25519:me"],"udp":["udp:0123456789ab"],"plan":{"conns":3,"area":1,"mmsis":500,"access_until":%d}}}}`, ownerA, until()), time.Now())
+	credit(p, "ed25519:me")
+	now := time.Now()
+	p.ingestPacket("aisstream", "aisstream", now, now, posReport(257000001, 59.9, 10.7))
+	me := personalClaims(kid, "ed25519:me", now)
+	ctx := context.WithValue(context.Background(), mcpClaimsKey{}, p.effective(&me, ""))
+	if _, _, err := p.mcpFindNear(ctx, nil, mcpNearIn{MMSI: 257000001, RadiusNM: 50}); err != nil {
+		t.Fatalf("a 50 NM circle around a vessel was refused though the feeder allowance admits it: %v", err)
+	}
+}

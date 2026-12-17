@@ -860,7 +860,21 @@ func (p *Pipeline) mcpFindNear(ctx context.Context, _ *mcp.CallToolRequest, in m
 	}
 	boxes := radiusBoxes(lat, lon, radius)
 	if err := mcpCheckBoxes(cl, boxes); err != nil {
-		return nil, mcpVessels{}, err
+		// Around a vessel, the allowance was chosen before its centre was known. Another of the token's
+		// allowances may admit the circle: it is charged too, as the call would have been charged had it chosen it.
+		alt, msg := choose(cl, func(o *Claims) string {
+			if err := mcpCheckBoxes(o, boxes); err != nil {
+				return err.Error()
+			}
+			return ""
+		})
+		if msg != "" {
+			return nil, mcpVessels{}, err
+		}
+		if err := p.mcpCharge(ctx, alt, areaLimitFor); err != nil {
+			return nil, mcpVessels{}, err
+		}
+		cl = alt
 	}
 	mcpCountBoxes(ctx, boxes)
 	rows := p.mcpCollectIn(time.Now(), boxes, func(m uint32, v *vessel) bool {
