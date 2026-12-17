@@ -14,7 +14,7 @@ Anonymous and Personal access are free for non-commercial use. [Get a free perso
 
 ## Contribute data
 
-Run an AIS receiver? [Connect it to Open Waters](https://openwaters.io/ais/contribute/) using AIS-catcher, Signal K, docker-shipfeeder, or another NMEA forwarder. The guide covers setup, checking reception, and contributor access. Read the [contributor agreement](docs/contributor-agreement.md) before sharing data.
+Run an AIS receiver? [Connect it to Open Waters](https://openwaters.io/ais/contribute/) using AIS-catcher, Signal K, docker-shipfeeder, or another NMEA forwarder. The guide covers setup, checking reception, and contributor access. Read the [contributor agreement](https://openwaters.io/ais/contributor-agreement/) before sharing data.
 
 ## Run a node
 

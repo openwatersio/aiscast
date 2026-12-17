@@ -436,7 +436,7 @@ type v1Frame struct {
 // client can size its bbox, pace itself, and back off reconnects without discovering the limits by error.
 // termsURL is the contributor agreement, delivered with every welcome frame and /v1/receive response so
 // that persistent feeders get the terms on every interaction.
-const termsURL = "https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md"
+const termsURL = "https://openwaters.io/ais/contributor-agreement/"
 
 type v1Welcome struct {
 	Type   string   `json:"type"` // "welcome"
