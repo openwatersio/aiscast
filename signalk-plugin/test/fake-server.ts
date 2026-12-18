@@ -8,6 +8,7 @@ export interface FakeServer {
   keyRequests: { pubkey: string; [k: string]: unknown }[];
   clients: WebSocket[]; // sockets the client side has confirmed open (it answered our ping)
   auth: string[]; // the Authorization header of every stream connection, in order
+  agents: string[]; // the User-Agent of every token request and stream connection, in order
   token: string; // what POST /v1/keys hands out
   ack: boolean; // answer publish frames with ack (default true)
   keysStatus: number; // response code for POST /v1/keys
@@ -23,14 +24,23 @@ export function startFakeServer(port = 0): Promise<FakeServer> {
   const keyRequests: { pubkey: string; [k: string]: unknown }[] = [];
   const clients: WebSocket[] = [];
   const auth: string[] = [];
+  const agents: string[] = [];
   const waiters: { pred: (f: Record<string, unknown>) => boolean; resolve: (f: Record<string, unknown>) => void }[] = [];
 
   const http: Server = createServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1/keys") {
+      agents.push(req.headers["user-agent"] ?? "");
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
-        keyRequests.push(JSON.parse(body));
+        const keyReq = JSON.parse(body) as { pubkey: string; name?: string; vessel_name?: string; [k: string]: unknown };
+        keyRequests.push(keyReq);
+        // aiscast refuses a name with a line break: the signed lines could not tell it from the next field.
+        if (/[\r\n]/.test((keyReq.name ?? "") + (keyReq.vessel_name ?? ""))) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: "a name may not contain a line break" }));
+          return;
+        }
         res.statusCode = fake.keysStatus;
         res.setHeader("content-type", "application/json");
         res.end(
@@ -51,6 +61,7 @@ export function startFakeServer(port = 0): Promise<FakeServer> {
   const wss = new WebSocketServer({ server: http, path: "/v1/stream" });
   wss.on("connection", (ws, req) => {
     auth.push(req.headers.authorization ?? "");
+    agents.push(req.headers["user-agent"] ?? "");
     // The client's readyState flips to OPEN after the server sees the connection; a pong proves it has.
     ws.ping();
     ws.once("pong", () => clients.push(ws));
@@ -75,6 +86,7 @@ export function startFakeServer(port = 0): Promise<FakeServer> {
     keyRequests,
     clients,
     auth,
+    agents,
     token: "ak1.test.token",
     ack: true,
     keysStatus: 200,

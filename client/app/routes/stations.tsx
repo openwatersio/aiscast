@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { SearchField } from "../components/ui/SearchField";
+import { useShell } from "../components/Shell";
 import { PageTitle, Panel } from "../components/Panel";
 import { Activity, Plus } from "lucide-react";
 import { ChipRow, ClearChip, MenuChip } from "../components/ui/Chip";
 import { IconBadge, List, ListRow, StationTitle, StatusDot } from "../components/ui/List";
 import { Section } from "../components/ui/Section";
-import { isVolunteer, stationStatus, stationTitles, uptimePercent } from "../lib/ais";
+import { isTokenStation, isVolunteer, stationMatches, stationStatus, stationTitles, uptimePercent } from "../lib/ais";
 import { browserAuth, getCoverage, getStations, type ApiAuth, type Station } from "../lib/api";
 import { serverEnv } from "../lib/context";
 import { useLive } from "../lib/live";
@@ -58,6 +61,21 @@ function LiveCount({ stations }: { stations: Station[] }) {
 }
 
 export default function Stations({ loaderData }: Route.ComponentProps) {
+  const navigate = useNavigate();
+  const { setDetent } = useShell();
+  const [query, setQuery] = useState("");
+  const [savedId, setSavedId] = useState("");
+  const id = query.trim();
+  const valid = isTokenStation(id);
+  const checkId = id || savedId;
+  useEffect(() => {
+    try {
+      const sub = JSON.parse(localStorage.getItem("aiscast.token") ?? "null")?.claims?.sub;
+      if (typeof sub === "string" && isTokenStation(`station:${sub}`)) setSavedId(`station:${sub}`);
+    } catch {
+      // Private browsing can block storage. Public IDs work without it.
+    }
+  }, []);
   const [sortBy, setSortBy] = useState<Sort>("unique");
   // The stations that heard the coverage cell last clicked on the map, which the list narrows to.
   const [area, setArea] = useState<Set<string>>();
@@ -88,8 +106,11 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
   // Many stations tie on uptime at 100%; among them, the ones that add the most lead.
   const stations = loaderData.stations && [...loaderData.stations].sort((a, b) => sort.of(b) - sort.of(a) || unique(b) - unique(a));
   const titles = stationTitles(stations ?? []);
-  const volunteers = stations?.filter((s) => isVolunteer(s.source) && (!area || area.has(s.station))) ?? [];
+  // A search reaches every station, in or out of the selected area.
+  const matches = (s: Station) => stationMatches(s, id);
+  const volunteers = stations?.filter((s) => isVolunteer(s.source) && (id ? matches(s) : !area || area.has(s.station))) ?? [];
   const feeds = stations?.filter((s) => !isVolunteer(s.source)) ?? [];
+  const foundFeeds = id ? feeds.filter(matches) : [];
 
   const row = (s: Station) => {
     const status = stationStatus(s.last_age_s);
@@ -140,14 +161,41 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
       }
     >
       <PageTitle>Stations</PageTitle>
+      <div className="mt-2">
+        <SearchField
+          placeholder="Search stations"
+          value={query}
+          onChange={setQuery}
+          onFocus={() => setDetent("full")}
+          onSubmit={(value) => {
+            if (isTokenStation(value)) navigate(`/stations/${value}?setup=1`);
+          }}
+        />
+        <div role="status" className="text-subhead">
+          {id && stations && !volunteers.length && !foundFeeds.length && (
+            <p className="mt-2">
+              {valid
+                ? "This station isn’t listed yet. Check reception to watch for a report."
+                : id.startsWith("station:")
+                  ? "This isn’t a valid station ID."
+                  : "No stations match."}
+            </p>
+          )}
+        </div>
+        {isTokenStation(checkId) && (
+          <Link className="block py-2 text-subhead text-accent" to={`/stations/${checkId}?setup=1`}>
+            {id ? "Check reception" : "Check my saved station"}
+          </Link>
+        )}
+      </div>
       {!stations && <p className="mt-1 text-body text-fg-secondary">Station list unavailable.</p>}
-      {stations && (
+      {stations && !id && (
         <ChipRow label="Sort and filter stations" className="-mx-3 mt-4">
           <MenuChip value={sortBy} options={SORTS} onChange={setSortBy} />
           {area && <ClearChip onClear={clearArea}>Selected area</ClearChip>}
         </ChipRow>
       )}
-      {stations && (
+      {stations && (!id || volunteers.length > 0) && (
         <Section label="Volunteer receivers" aside={<LiveCount stations={volunteers} />} bare>
           <List>{volunteers.map(row)}</List>
           {area && !volunteers.length && (
@@ -155,15 +203,20 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
           )}
         </Section>
       )}
+      {foundFeeds.length > 0 && (
+        <Section label="Data feeds" bare>
+          <List>{foundFeeds.map(row)}</List>
+        </Section>
+      )}
       {/* Feeds are a handful of upstreams, not receivers anyone runs, so they live with the network's sources. */}
-      <List className="mt-5">
+      {!id && <List className="mt-5">
         <ListRow
           to="/network"
           leading={<IconBadge icon={Activity} />}
           title="Data feeds"
           subtitle={feeds.length ? `${n(feeds.length)} government feeds and partner networks` : "Government feeds and partner networks"}
         />
-      </List>
+      </List>}
     </Panel>
   );
 }

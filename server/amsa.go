@@ -26,9 +26,10 @@ import (
 )
 
 const (
-	amsaPage    = "https://www.amsa.gov.au/vessels-operators/ship-registration/list-registered-ships"
-	amsaEvery   = 7 * 24 * time.Hour
-	amsaLicense = "CC-BY-4.0"
+	amsaPage       = "https://www.amsa.gov.au/vessels-operators/ship-registration/list-registered-ships"
+	amsaEvery      = 7 * 24 * time.Hour
+	amsaRetryEvery = 24 * time.Hour
+	amsaLicense    = "CC-BY-4.0"
 	// amsaMaxPage bounds the page read for the spreadsheet's link; the real page is about 200 KB.
 	amsaMaxPage = 8 << 20
 )
@@ -280,13 +281,14 @@ func (p *Pipeline) loadAMSAStats() error {
 	return nil
 }
 
-// runAMSA syncs the list once a week, checking hourly, so a failed sync is retried within the hour and a
-// restart does not sync again.
+// runAMSA syncs the list once a week, checking daily. A failed sync is retried the next day rather than
+// hourly so a source-side block does not produce a request and log noise every hour. A restart still
+// checks after startup, while syncAMSAIfDue prevents a successful list from syncing again within a week.
 func (p *Pipeline) runAMSA(page string) {
 	time.Sleep(6 * time.Minute) // after the boot flush and the other syncs' first requests
 	for {
 		p.syncAMSAIfDue(time.Now().UTC(), page)
-		time.Sleep(time.Hour)
+		time.Sleep(amsaRetryEvery)
 	}
 }
 

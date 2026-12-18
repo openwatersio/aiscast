@@ -41,11 +41,19 @@ fi
 if ! command -v clickhouse-server >/dev/null; then
 	apt-get install -yq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold clickhouse-client clickhouse-server
 fi
+# Validate both narrowly scoped ops rules before either can replace its installed copy.
+command -v visudo >/dev/null || apt-get install -yq sudo
+visudo -cf rootfs/etc/sudoers.d/aiscast-clickhouse-read >/dev/null
+visudo -cf aiscast-ops.sudoers >/dev/null
 
 id aiscast >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin aiscast
 # ops reads the journal for investigating alerts and changes nothing; its keys are in rootfs/etc/ssh/authorized_keys.d/ops.
 id ops >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash ops
 usermod -aG systemd-journal ops
+# caddy-log reads Caddy's access log, which has full client addresses. Replace its member list rather
+# than appending, so a user removed from this policy cannot keep reading the logs after the next deploy.
+getent group caddy-log >/dev/null || groupadd --system caddy-log
+gpasswd -M ops caddy-log
 
 # The sshd drop-in is the one file that can lock everyone out of the box, and a bad one
 # only bites on the next reboot, so roll it back if it does not validate.
@@ -54,6 +62,9 @@ if [ -f "$drop" ]; then
 	cp "$drop" "$drop.bak"
 fi
 cp -R rootfs/. /
+chown root:root /etc/sudoers.d/aiscast-clickhouse-read /usr/local/sbin/aiscast-clickhouse-read
+chmod 0440 /etc/sudoers.d/aiscast-clickhouse-read
+chmod 0755 /usr/local/sbin/aiscast-clickhouse-read
 if ! sshd -t; then
 	if [ -f "$drop.bak" ]; then
 		mv "$drop.bak" "$drop"
@@ -64,7 +75,8 @@ if ! sshd -t; then
 	exit 1
 fi
 rm -f "$drop.bak"
-# ops reaches only /metrics and pprof (ops-egress.nft), loaded before sshd lets it in.
+# ops reaches only /metrics and pprof directly (ops-egress.nft). Its exact sudo rule runs one
+# fixed, read-only source-overlap report as aiscast; it does not open ClickHouse to ops.
 command -v nft >/dev/null || apt-get install -yq nftables
 systemctl daemon-reload
 systemctl enable ops-egress.service
@@ -105,6 +117,8 @@ if [ "$(grep -cE '^CLICKHOUSE_R2_(COLD_URL|BACKUP_URL|ACCESS_KEY_ID|SECRET_ACCES
 elif [ -f /etc/clickhouse-server/config.d/r2.xml ]; then
 	echo '/etc/clickhouse-server/r2.env lacks an R2 URL or key, but r2.xml needs all four: ClickHouse will not start' >&2
 fi
+# Before the restart below, so a binary whose defaults this box does not want never starts without them.
+sh ./env-defaults.sh /etc/aiscast.env
 if [ ! -f /etc/alloy.env ]; then
 	install -m 600 alloy.env.example /etc/alloy.env
 	echo 'created /etc/alloy.env from template: fill in the Grafana Cloud credentials to ship metrics' >&2
@@ -116,16 +130,18 @@ systemctl enable aiscast caddy clickhouse-server fail2ban
 # ClickHouse restarts only when its own files differ from the ones it last restarted with, recorded in a
 # stamp, so a deploy does not interrupt it for nothing and one that stopped partway is caught up by the next.
 # aiscast runs without ClickHouse, answering tracks with 503, so a ClickHouse that will not start warns and
-# never fails the deploy;
-# --no-block keeps a slow start from holding it up.
+# never fails the deploy. A changed config uses a synchronous restart: write the stamp only after systemd has
+# confirmed that ClickHouse started, so a rejected config is retried by the next deploy.
 ch_sum=$(cat /etc/clickhouse-server/config.d/aiscast.xml /etc/systemd/system/clickhouse-server.service.d/10-aiscast.conf \
-	/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/config.d/r2.xml /etc/clickhouse-server/r2.env 2>/dev/null | md5sum)
+	/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/users.d/loader.xml \
+	/etc/clickhouse-server/users.d/ops-readonly.xml /etc/clickhouse-server/config.d/r2.xml \
+	/etc/clickhouse-server/r2.env 2>/dev/null | md5sum)
 ch_stamp=/var/lib/aiscast/clickhouse-config.md5
 if [ "$ch_sum" != "$(cat "$ch_stamp" 2>/dev/null)" ]; then
-	if systemctl --no-block restart clickhouse-server; then
+	if systemctl restart clickhouse-server && systemctl is-active --quiet clickhouse-server; then
 		echo "$ch_sum" >"$ch_stamp"
 	else
-		echo 'clickhouse-server did not restart' >&2
+		echo 'clickhouse-server did not restart; config will be retried on the next deploy' >&2
 	fi
 else
 	systemctl --no-block start clickhouse-server || echo 'clickhouse-server did not start' >&2
@@ -134,8 +150,10 @@ if [ -f /etc/clickhouse-server/config.d/r2.xml ]; then
 	systemctl start clickhouse-backup.timer
 fi
 systemctl reload-or-restart fail2ban
-install -d -o caddy -g caddy /var/log/caddy
-chown -h caddy:caddy /var/log/caddy/access.log 2>/dev/null || true # -h: never follow a link the caddy user planted
+# setgid, so a log Caddy creates belongs to caddy-log; Caddy's mode 0640 and its rolling keep the group
+install -d -o caddy -g caddy-log -m 2750 /var/log/caddy
+# the logs written before caddy-log; -type f never follows a link the caddy user planted
+find /var/log/caddy -maxdepth 1 -type f -name 'access*' -exec chown caddy:caddy-log {} + -exec chmod 0640 {} +
 # as root, validate would create the access log root-owned, which Caddy then cannot open
 runuser -u caddy -- env HOME=/var/lib/caddy caddy validate --config /etc/caddy/Caddyfile
 # The Caddyfile's stream_close_delay keeps the reload from blocking on open WebSockets; the
@@ -159,6 +177,11 @@ fi
 if [ -f aiscast-linux ]; then
 	install -m 755 aiscast-linux /opt/aiscast/aiscast.new
 	mv /opt/aiscast/aiscast.new /opt/aiscast/aiscast
+	# Install the privilege only after the binary that implements it is in place. A dot in the temporary
+	# name keeps sudo from reading it before validation and the final rename is atomic.
+	install -m 440 aiscast-ops.sudoers /etc/sudoers.d/aiscast-ops.new
+	visudo -cf /etc/sudoers.d/aiscast-ops.new >/dev/null
+	mv /etc/sudoers.d/aiscast-ops.new /etc/sudoers.d/aiscast-ops
 fi
 systemctl restart aiscast
 # Station vessel counts read from ClickHouse. A server from before that wrote the file that kept them as it stopped,

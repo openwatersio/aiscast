@@ -1,0 +1,21 @@
+# The Signal K plugin registry scores the plugin using the CI run on the commit each release is published from.
+# Release tags trigger this workflow regardless of which files change. The plugin is an npm workspace, so the root manifest and lockfile govern installation.
+name: signalk-plugin-ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["signalk-plugin-v*"]
+    paths: ["signalk-plugin/**", "package.json", "package-lock.json", ".github/workflows/plugin-ci.yml"]
+  pull_request:
+    paths: ["signalk-plugin/**", "package.json", "package-lock.json", ".github/workflows/plugin-ci.yml"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-ci:
+    uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@40e02eadf761d77fa20ae4df453c20ed80e6941e # master
+    with:
+      working-directory: signalk-plugin

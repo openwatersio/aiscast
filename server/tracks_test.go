@@ -229,8 +229,8 @@ func TestTrackTierCap(t *testing.T) {
 		points = append(points, newTrackPoint(257000001, now.Add(-time.Duration(i)*time.Minute), v, "kystverket"))
 	}
 	ch.insert(context.Background(), "", points)
-	allowAnon = false
-	t.Cleanup(func() { allowAnon = true })
+	noAuth = false
+	t.Cleanup(func() { noAuth = true })
 	if tr := getTrack(t, p, "/v1/vessels/257000001/track?limit=5000&interval=0"); tr.Properties.Points != 1000 || !tr.Properties.Truncated {
 		t.Errorf("anonymous cap: %d truncated %v", tr.Properties.Points, tr.Properties.Truncated)
 	}
@@ -242,8 +242,8 @@ func TestTrackHistoryIsOpenToEveryTier(t *testing.T) {
 	v := newVessel()
 	v.Lat, v.Lon = 59.9, 10.7
 	ch.insert(context.Background(), "", []trackPoint{newTrackPoint(257000001, old, v, "aishub")})
-	allowAnon = false
-	t.Cleanup(func() { allowAnon = true })
+	noAuth = false
+	t.Cleanup(func() { noAuth = true })
 	from := old.Add(-time.Hour).UTC().Format(time.RFC3339)
 	to := old.Add(time.Hour).UTC().Format(time.RFC3339)
 	if tr := getTrack(t, p, "/v1/vessels/257000001/track?from="+from+"&to="+to+"&interval=0"); tr.Properties.Points != 1 || tr.Properties.Interval != 60 {
@@ -312,8 +312,8 @@ func TestTrackRangeWithNoPositions(t *testing.T) {
 	base := "/v1/vessels/257000001/track"
 	long := time.Now().Add(-5 * 24 * time.Hour)
 	for _, q := range []string{
-		"?from=" + long.Format(time.RFC3339) + "&to=" + long.Add(time.Hour).Format(time.RFC3339),
-		"?from=" + time.Now().Add(time.Hour).Format(time.RFC3339) + "&to=" + time.Now().Add(2*time.Hour).Format(time.RFC3339),
+		"?from=" + long.UTC().Format(time.RFC3339) + "&to=" + long.Add(time.Hour).UTC().Format(time.RFC3339),
+		"?from=" + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + "&to=" + time.Now().Add(2*time.Hour).UTC().Format(time.RFC3339),
 	} {
 		tr := getTrack(t, p, base+q)
 		from, _ := time.Parse(time.RFC3339, tr.Properties.From)

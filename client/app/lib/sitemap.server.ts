@@ -6,12 +6,16 @@ import { SITE } from "./meta";
 /**
  * The sitemaps live beside the pages they list, as the protocol asks: a sitemap may only list
  * URLs under its own directory. The index lists the app's pages and stations in one file and
- * the vessels in as many as the server's pages, up to 50,000 URLs each.
+ * the vessels in as many as the server's pages, up to 50,000 URLs each. A vessels file is
+ * named by the MMSI prefix its vessels share, so a vessel stays in the same file however the
+ * list around it changes. The files have their own name, sitemap-vessels-mmsi-, so none
+ * reuses an address that once held a numbered page of other vessels.
  */
 export const SITEMAP_INDEX = "/ais/sitemap.xml";
 const PAGES_SITEMAP = "/ais/sitemap-pages.xml";
-// No leading zeros, so each page has one address and one cached copy.
-const VESSELS_SITEMAP = /^\/ais\/sitemap-vessels-([1-9]\d{0,3})\.xml$/;
+// A ship's MMSI starts 2 to 7 and has nine digits, the first three its country's MID, so a
+// prefix has three to nine.
+const VESSELS_SITEMAP = /^\/ais\/sitemap-vessels-mmsi-([2-7]\d{2,8})\.xml$/;
 
 /** The app's own pages. They change with the network, not on a date worth stating. */
 const APP_PAGES = ["/vessels", "/stations", "/network", ...FLEETS.map((f) => fleetPath(f.id))];
@@ -38,16 +42,19 @@ export function isSitemap(pathname: string) {
 }
 
 /**
- * The sitemap at `pathname`, which isSitemap has matched. A 404 for a vessel page past the
- * last, and a 503 when the API does not answer, which a crawler retries.
+ * The sitemap at `pathname`, which isSitemap has matched. A 404 for a vessels file the index
+ * does not list, and a 503 when the API does not answer, which a crawler retries.
  */
 export async function sitemap(pathname: string, auth: ApiAuth): Promise<Response> {
   try {
     if (pathname === SITEMAP_INDEX) {
       const { pages } = await getSitemapPages(auth);
+      // A prefix no file can be named by would list a file that answers 404 for the hour the index is kept.
+      const bad = pages.find((p) => !VESSELS_SITEMAP.test(`/ais/sitemap-vessels-mmsi-${p.prefix}.xml`));
+      if (bad) throw new ApiUnavailable(`/sitemap/vessels: prefix ${bad.prefix}`);
       return document("sitemapindex", [
         entry("sitemap", `${SITE}/sitemap-pages.xml`),
-        ...pages.map((p, i) => entry("sitemap", `${SITE}/sitemap-vessels-${i + 1}.xml`, p.lastmod)),
+        ...pages.map((p) => entry("sitemap", `${SITE}/sitemap-vessels-mmsi-${p.prefix}.xml`, p.lastmod)),
       ]);
     }
     if (pathname === PAGES_SITEMAP) {
@@ -57,15 +64,16 @@ export async function sitemap(pathname: string, auth: ApiAuth): Promise<Response
       return document("urlset", [
         ...APP_PAGES.map((path) => entry("url", `${SITE}${path}`)),
         // A volunteer's receiver is a person's own station, often on their boat or at home, so
-        // the sitemap does not list it. Its page is as it was for anyone who follows a link.
+        // the sitemap does not list it, nor one reaching us through a peer node, which is
+        // always a volunteer's. Its page is as it was for anyone who follows a link.
         ...stations
-          .filter((st) => st.last_age_s <= STATION_MAX_AGE_S && !isVolunteer(st.source) && !volunteerReceiver(st.station))
+          .filter((st) => st.last_age_s <= STATION_MAX_AGE_S && !isVolunteer(st.source) && !volunteerReceiver(st.station) && !st.source.startsWith("peer:"))
           .map((st) => entry("url", `${SITE}/stations/${st.station}`, st.last_seen)),
       ]);
     }
-    const page = Number(VESSELS_SITEMAP.exec(pathname)?.[1]);
-    // The server numbers no more than 1,000 pages.
-    const vessels = page >= 1 && page <= 1000 ? await getSitemapVessels(auth, page) : undefined;
+    const prefix = VESSELS_SITEMAP.exec(pathname)?.[1];
+    // The server answers 404 for a prefix that is not one of its pages.
+    const vessels = prefix ? await getSitemapVessels(auth, prefix) : undefined;
     if (!vessels) return new Response("Not found", { status: 404 });
     return document(
       "urlset",

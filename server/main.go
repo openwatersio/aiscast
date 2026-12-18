@@ -7,6 +7,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -18,11 +19,27 @@ func env(k, def string) string {
 	return def
 }
 
+// The listeners' addresses when ADDR and UDP_ADDR are unset: loopback, so a server takes no connection from a
+// network its operator did not name. IPv4 only, as every local client of the server dials.
+const (
+	defaultAddr    = "127.0.0.1:8080"
+	defaultUDPAddr = "127.0.0.1:10110"
+)
+
+// upstreamOn is whether the keyless upstream named by its setting is pulled: only when set to 1.
+func upstreamOn(setting string) bool { return os.Getenv(setting) == "1" }
+
 // usageEvery spaces the usage counter writes. Shutdown writes the file too, so a deploy loses nothing, and
 // a crash loses at most this much of the counters.
 const usageEvery = time.Minute
 
 func main() {
+	if _, set := os.LookupEnv("ALLOW_ANON"); set { // set to anything, nothing included: the name is gone
+		log.Fatal("ALLOW_ANON is not a setting. INSECURE_NO_AUTH=1 turns authentication off for local development; ANONYMOUS_ACCESS=off refuses requests with no token.")
+	}
+	if err := accessConflict(); err != nil {
+		log.Fatal(err)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "replay":
@@ -37,15 +54,38 @@ func main() {
 		case "rebuild-positions-1m":
 			runRebuildPositions1m(os.Args[2:])
 			return
+		case "source-overlap":
+			runSourceOverlap(os.Args[2:])
+			return
 		case "sweep":
 			runSweep()
 			return
 		}
 	}
-	arch := newArchive(env("ARCHIVE_DIR", "archive"), s3FromEnv())
+	if err := archiveOffConflict(); err != nil {
+		log.Fatal(err)
+	}
+	if s := os.Getenv("STATION_SALT"); s != "" {
+		stationSalt = []byte(s)
+	} else {
+		path := filepath.Join(filepath.Dir(env("NODE_KEY", "node.key")), "station.salt")
+		if salt, err := loadStationSalt(path); err != nil {
+			log.Printf("station salt: %v; UDP station ids change on restart", err)
+		} else {
+			stationSalt = salt
+		}
+	}
+	arch := newArchive(archiveDir(), s3FromEnv())
+	if arch.dir == "" {
+		log.Printf("keeping no raw archive, so nothing received can be replayed (ARCHIVE_DIR names a directory for one)")
+	}
 	go arch.sweepLoop() // reclaim what the bucket already has; slow, so it must not hold up ingest
 	p := newPipeline(arch)
+	p.auth.startEntitlements()
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
+	if _, err := os.Stat("access"); p.access.dir == "" && err == nil && os.Getenv("ACCESS_DIR") == "" {
+		log.Printf("keeping no access log, and ./access holds hours nothing will delete: set ACCESS_DIR=access to keep sweeping them, or remove the directory")
+	}
 	go p.access.sweepLoop()
 
 	// The record restores the vessel cache, so a restart resumes the map the last process left. A record
@@ -130,6 +170,12 @@ func main() {
 	if n, err := p.loadDedupe(dedupe); err == nil {
 		log.Printf("restored %d dedupe entries from %s", n, dedupe)
 	}
+	bansState := env("BANS_STATE", "bans.json")
+	if n, err := p.bans.load(bansState); err == nil {
+		log.Printf("restored %d penalized or struck subjects from %s", n, bansState)
+	} else if !os.IsNotExist(err) {
+		log.Printf("bans: %v (strikes and penalties start empty)", err)
+	}
 	usage := env("USAGE", "vessels-usage.json")
 	if err := p.loadUsage(usage); err == nil {
 		log.Printf("restored usage counters from %s", usage)
@@ -142,7 +188,7 @@ func main() {
 	if os.Getenv("AISHUB_USERNAME") != "" {
 		p.startAishubPacing(45 * time.Second)
 	}
-	if env("KYSTVERKET", "1") == "1" {
+	if upstreamOn("KYSTVERKET") {
 		go runTCPSource(p, "kystverket", env("KYSTVERKET_ADDR", "153.44.253.27:5631"))
 	}
 	if id := os.Getenv("BARENTSWATCH_CLIENT_ID"); id != "" {
@@ -152,11 +198,18 @@ func main() {
 			go runBarentswatch(p, env("BARENTSWATCH_URL", "https://live.ais.barentswatch.no/v1/ais"), id, secret)
 		}
 	}
-	if env("DIGITRAFFIC", "1") == "1" {
+	if upstreamOn("DIGITRAFFIC") {
 		go runDigitraffic(p, env("DIGITRAFFIC_URL", "wss://meri.digitraffic.fi:443/mqtt"))
 	}
 	if key := os.Getenv("AISSTREAM_API_KEY"); key != "" {
-		go runAisstream(p, env("AISSTREAM_URL", "wss://stream.aisstream.io/v0/stream"), key, env("AISSTREAM_BBOX", "[[[-90,-180],[90,180]]]"))
+		subs, err := aisstreamSubscriptions(env("AISSTREAM_BBOX", aisstreamDefaultBoxes))
+		if err != nil { // aisstream is best effort: a bad box turns it off, not the server
+			log.Printf("AISSTREAM_BBOX: %v: aisstream upstream off", err)
+		}
+		url := env("AISSTREAM_URL", "wss://stream.aisstream.io/v0/stream")
+		for _, sub := range subs {
+			go runAisstream(p, url, key, sub)
+		}
 	}
 	if addr := os.Getenv("AISHUB_FEED"); addr != "" { // reciprocity: our received stream to AISHub's assigned UDP port
 		f, err := newUDPFeeder(addr)
@@ -166,13 +219,24 @@ func main() {
 		p.feeder = f
 	}
 	if u := os.Getenv("AISHUB_USERNAME"); u != "" {
-		iv, err := time.ParseDuration(env("AISHUB_INTERVAL", "20s"))
-		if err != nil || iv < 20*time.Second {
-			iv = 20 * time.Second
-		}
-		go runAishub(p, u, iv) // best effort, outside the health gate like aisstream
+		go runAishub(p, u, aishubInterval(os.Getenv("AISHUB_INTERVAL"))) // best effort, outside the health gate like aisstream
 	}
-	udp, err := parseUDPAddrs(env("UDP_ADDR", ":10110"))
+	p.nodeSubs = parseNodeSubs(os.Getenv("NODE_SUBS"))
+	p.auth.spared = p.nodeSubs
+	if len(peers) == 0 {
+		log.Printf("built with -tags nonetwork: not joining the network")
+	} else if key, err := loadNodeKey(env("NODE_KEY", "node.key")); err != nil {
+		log.Printf("NODE_KEY: %v; not joining the network", err)
+	} else {
+		log.Printf("node %s", nodeSub(key))
+		if !noAuth { // local development stays off the network
+			for _, pr := range peers {
+				go runPeer(p, pr, key)
+			}
+		}
+	}
+	udpAddr := env("UDP_ADDR", defaultUDPAddr)
+	udp, err := parseUDPAddrs(udpAddr)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -209,6 +273,13 @@ func main() {
 	go p.logStats()
 	go p.runStationNames()
 	go func() {
+		for range time.Tick(time.Minute) {
+			if err := p.bans.save(bansState, false); err != nil {
+				log.Printf("bans: %v", err)
+			}
+		}
+	}()
+	go func() {
 		for range time.Tick(usageEvery) {
 			if err := p.saveUsage(usage); err != nil {
 				log.Printf("usage: %v", err)
@@ -223,6 +294,9 @@ func main() {
 		p.closeArchives() // state saves follow, so they see everything the archives saw
 		if err := p.saveUsage(usage); err != nil {
 			log.Printf("usage: %v", err)
+		}
+		if err := p.bans.save(bansState, true); err != nil {
+			log.Printf("bans: %v (the next process forgets strikes and penalties since the last save)", err)
 		}
 		if err := p.saveDedupe(dedupe); err != nil {
 			log.Printf("dedupe: %v (the next process may re-accept copies inside the window)", err)
@@ -244,8 +318,9 @@ func main() {
 		go func() { log.Printf("pprof: %v", http.ListenAndServe(a, nil)) }()
 	}
 
-	addr := env("ADDR", ":8080")
-	log.Printf("listening on %s (udp %s)", addr, env("UDP_ADDR", ":10110"))
+	addr := env("ADDR", defaultAddr)
+	log.Printf("listening on %s (udp %s)", addr, udpAddr)
+	p.probeKey = newProbeKey()
 	go p.runProbe(probeURL(addr))
 	log.Fatal(http.ListenAndServe(addr, httpHandler(p)))
 }
@@ -261,9 +336,9 @@ func routes(p *Pipeline) map[string]http.HandlerFunc {
 		"/v1/nmea":                       p.serveNMEA,
 		"/v1/stations":                   p.api(corsHeaders, p.serveStations),
 		"/v1/stations/":                  p.api(corsHeaders, p.serveStations),
-		"/v1/vessels":                    p.api(corsHeaders, p.serveVessels),
+		"/v1/vessels":                    p.apiBudget(corsHeaders, vesselsBudget, p.serveVessels),
 		"/v1/vessels/{mmsi}":             p.api(corsHeaders, p.serveVessel),
-		"/v1/vessels/{mmsi}/track":       p.api(corsHeaders, p.serveTrack),
+		"/v1/vessels/{mmsi}/track":       p.apiBudget(corsHeaders, trackBudget, p.serveTrack),
 		"/v1/vessels/tiles.json":         p.api(corsHeaders, p.serveTileJSON),
 		"/v1/vessels/tiles/{z}/{x}/{y}":  p.serveVesselTile,
 		"/v1/coverage/tiles.json":        p.api(corsHeaders, p.serveCoverageTileJSON),
@@ -275,6 +350,9 @@ func routes(p *Pipeline) map[string]http.HandlerFunc {
 		"/robots.txt":                    serveRobots,
 		"/sitemap/vessels":               p.api(corsHeaders, p.serveVesselSitemap),
 		"/openapi.json":                  p.api(corsHeaders, serveOpenAPI),
+
+		"/v1/admin/stations/{station_id}/name": p.serveStationRename,
+		"/v1/admin/bans":                       p.serveBans,
 	}
 }
 

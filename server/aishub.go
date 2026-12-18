@@ -4,11 +4,13 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +20,7 @@ import (
 )
 
 // AISHub is reciprocal: we feed them our volunteer receivers' stream over UDP (their assigned port), and poll
-// their aggregate snapshot (all stations, positions downsampled to ≤60 s) every 20 s. Their terms grant "use"
+// their aggregate snapshot (all stations, positions downsampled to ≤60 s) every AISHUB_INTERVAL. Their terms grant "use"
 // with no stated restriction and no stated term, i.e. revocable at will, so this source is flagged in
 // `source`/archive tags and can be switched off and purged; see docs/policy.md.
 
@@ -58,10 +60,6 @@ func feedable(ev *Event) bool {
 // send re-encodes the event as plain !AIVDM (no TAG block, AI talker) so any aggregator accepts it.
 func (f *udpFeeder) send(p *Pipeline, ev *Event) {
 	if !feedable(ev) {
-		return
-	}
-	if ev.LowTrust && !ev.Corroborated { // UDP traffic nobody else has heard stays local until corroborated
-		p.stats.uncorroborated.Add(1)
 		return
 	}
 	ch := ev.Channel
@@ -267,14 +265,64 @@ func (p *Pipeline) ingestPacketAt(source, station string, t, recv time.Time, pkt
 	p.ingestPacket(source, station, t, recv, pkt)
 }
 
+// AISHub allows a member one request a minute. An account it has given a shorter limit sets AISHUB_INTERVAL, and
+// nothing polls faster than aishubMinInterval.
+const (
+	aishubDefaultInterval = time.Minute
+	aishubMinInterval     = 20 * time.Second
+)
+
+// aishubInterval reads AISHUB_INTERVAL: the default when unset or unreadable, and never under the minimum.
+func aishubInterval(s string) time.Duration {
+	if s == "" {
+		return aishubDefaultInterval
+	}
+	iv, err := time.ParseDuration(s)
+	if err != nil {
+		log.Printf("AISHUB_INTERVAL: %v; polling every %s", err, aishubDefaultInterval)
+		return aishubDefaultInterval
+	}
+	if iv < aishubMinInterval {
+		log.Printf("AISHUB_INTERVAL=%s is under the minimum; polling every %s", s, aishubMinInterval)
+		return aishubMinInterval
+	}
+	return iv
+}
+
+// withoutKey makes an AISHub request error safe to log. The request URL carries the account's API key as its
+// username parameter, and an HTTP client error quotes that URL, or a redirect's, so the URL is dropped and the
+// key is replaced wherever else the text holds it.
+func withoutKey(err error, username string) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = fmt.Errorf("%s: %w", ue.Op, ue.Err)
+	}
+	msg := err.Error()
+	for _, key := range []string{username, url.QueryEscape(username), url.PathEscape(username)} {
+		if key != "" {
+			msg = strings.ReplaceAll(msg, key, "<key>")
+		}
+	}
+	if msg == err.Error() {
+		return err
+	}
+	return errors.New(msg)
+}
+
+// aishubEndpoint is where the snapshot is fetched; a variable so tests can point the poller elsewhere.
+var aishubEndpoint = "https://data.aishub.net/ws.php"
+
 func runAishub(p *Pipeline, username string, interval time.Duration) {
-	url := "https://data.aishub.net/ws.php?username=" + username + "&format=0&output=json&compress=2"
+	endpoint := aishubEndpoint + "?username=" + url.QueryEscape(username) + "&format=0&output=json&compress=2"
 	client := &http.Client{Timeout: 50 * time.Second}
 	var lastHash [32]byte
 	for {
 		start := time.Now()
 		n, err := func() (int, error) {
-			res, err := client.Get(url)
+			res, err := client.Get(endpoint)
 			if err != nil {
 				return 0, err
 			}
@@ -299,11 +347,11 @@ func runAishub(p *Pipeline, username string, interval time.Duration) {
 		}()
 		switch {
 		case err != nil:
-			log.Printf("aishub: %v", err)
+			log.Printf("aishub: %v", withoutKey(err, username))
 		case n >= 0:
 			log.Printf("aishub: %d events from new snapshot in %s", n, time.Since(start).Truncate(time.Millisecond))
 		}
-		// AISHub answers "Too frequent requests!" when polled faster than its limit (20 s for our account)
+		// AISHub answers "Too frequent requests!" when polled faster than the account's limit
 		time.Sleep(max(interval-time.Since(start), 10*time.Second))
 	}
 }

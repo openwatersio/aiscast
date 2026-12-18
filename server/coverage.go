@@ -32,7 +32,8 @@ var waivers = map[string][]string{
 		// includes receiver metadata no sentence carries (signalpower, ppm, hardware, driver, version,
 		// rxuxtime): receptions has no columns for it yet, and raw keeps it verbatim.
 		"msgs.*",
-		// envelope-level receiver details, likewise kept only in raw
+		// envelope-level receiver details, likewise kept only in raw; receiver.description also names
+		// the station's client
 		"encodetime", "stationid", "station_lat", "station_lon", "receiver", "device",
 	},
 }

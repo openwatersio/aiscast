@@ -23,6 +23,30 @@ import (
 // vesselTTL: a vessel unseen this long is dropped from the cache and the /v1/vessels snapshot.
 const vesselTTL = 30 * time.Minute
 
+// isLongRange reports a long-range report (type 27).
+func isLongRange(pkt ais.Packet) bool {
+	_, ok := pkt.(ais.LongRangeAisBroadcastMessage)
+	return ok
+}
+
+// coarsePos reports a position on whole tenths of a minute, as a long-range report gives one. It stands in for
+// vessel.long where a position comes back without it, from the record after a restart and from positions_1m at
+// the start of a replay: an ordinary report lands there about once in 10,000, and is then tested one report late.
+func coarsePos(lat, lon float64) bool {
+	return int64(math.Round(lat*600000))%1000 == 0 && int64(math.Round(lon*600000))%1000 == 0
+}
+
+// jumpBoxDeg is the side of a box in degrees that no jump fits in: two positions within it on both axes are under
+// implausibleJumpNM apart, a degree being under 61 NM by nm().
+const jumpBoxDeg = implausibleJumpNM / 61 / math.Sqrt2
+
+// jumped is the jump test between two positions dt seconds apart, either way round: more than implausibleJumpNM
+// at more than implausibleKnots. Under a second counts as a second.
+func jumped(lat1, lon1, lat2, lon2, dt float64) bool {
+	d := nm(lat1, lon1, lat2, lon2)
+	return d > implausibleJumpNM && d/(max(math.Abs(dt), 1)/3600) > implausibleKnots
+}
+
 // vessel is the per-MMSI state folded from every message seen. Fields keep AIS "not available" sentinels
 // (COG 360, SOG 102.3, heading 511, nav status 15) so nothing here is ambiguous with a real zero.
 type vessel struct {
@@ -41,6 +65,7 @@ type vessel struct {
 	// those four distances, where the reference point is the AIS antenna.
 	IMO         uint32
 	CallSign    string
+	ENI         string             // from an inland vessel's Inland AIS static message (message 8, DAC 200, FI 10), as broadcast
 	Destination string             // as typed by the crew: a port name, a UN/LOCODE, or nothing useful
 	ETA         ais.FieldETA       // month, day, hour, minute UTC as sent; AIS carries no year
 	Draught     float64            // metres
@@ -51,12 +76,12 @@ type vessel struct {
 	Source      string
 	Station     string
 	MsgType     string
-	TrustedAt   time.Time // last position from a source that is not low-trust
 	PosAt       time.Time // time of the last position folded in (Seen also moves on static messages)
 	StaticAt    time.Time // time of the last static folded in; gates rebuilt copies of the same broadcast
 
 	// last events heard, replayed by snapshot subscriptions. The record does not keep them, so they are nil
 	// for a vessel restored from it, and a reconstruction is synthesized instead.
+	long       bool // the position came from a long-range report (type 27), which is tested only against its like
 	lastPos    *Event
 	lastStatic *Event
 	recent     []recentPos // accepted positions of the last few minutes, for matching rebuilt copies (tracks.go)
@@ -114,6 +139,12 @@ func foldOf(pkt ais.Packet) (u *vessel, hasPos, isStatic bool) {
 		u.Length, u.Beam, u.Dim = dimensions(m.Dimension)
 		if m.Eta.Month >= 1 && m.Eta.Month <= 12 && m.Eta.Day >= 1 && m.Eta.Day <= 31 { // 0 is "not available"
 			u.ETA = m.Eta
+		}
+	case ais.BinaryBroadcastMessage:
+		// Not a static in the cache's sense: static_at times the name, type and voyage data, and an inland
+		// vessel sends this message on its own schedule.
+		if s, ok := inlandStaticOf(m); ok {
+			u.ENI = s.ENI
 		}
 	case ais.StaticDataReport:
 		if m.ReportA.Valid {
@@ -254,10 +285,25 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	// disagree by metres, and at that spacing 100 m alone implies 117 kn — so without a distance floor
 	// the speed test flags ordinary cross-source jitter instead of teleports. The reception is archived
 	// either way.
-	if hasPos && !stale && v.HasPos {
-		if dt := ev.Time.Sub(v.PosAt).Seconds(); dt >= 1 { // dt first: nm() is trig, and tied stamps are common
-			if d := nm(v.Lat, v.Lon, u.Lat, u.Lon); d > implausibleJumpNM && d/(dt/3600) > implausibleKnots {
+	//
+	// Reports under a second apart are judged as a second apart: implausibleJumpNM in that time is a jump at any
+	// speed, and several stations hearing one vessel stamp its reports that close all day.
+	//
+	// Reports are tested like against like. A long-range report (type 27) gives a position to a tenth of a minute,
+	// and some transponders send a wrong longitude in every one: a vessel first heard by one would be held there,
+	// each true report a jump, for as long as they came. So an ordinary report is not tested against a position a
+	// long-range report gave, and takes the vessel. emit drops a long-range report while the vessel has an ordinary
+	// position newer than vesselTTL, so one reaches here against an ordinary position only once that has lapsed, and
+	// then it is the news, or in the moment between emit's look and this one, when it is tested.
+	long := hasPos && isLongRange(ev.Packet)
+	if hasPos && !stale && v.HasPos && (long == v.long || long && ev.Time.Sub(v.PosAt) < vesselTTL) {
+		// The box first: nm() is trig, and most reports are metres from the last.
+		if math.Abs(u.Lat-v.Lat) > jumpBoxDeg || math.Abs(u.Lon-v.Lon) > jumpBoxDeg {
+			if jumped(v.Lat, v.Lon, u.Lat, u.Lon, ev.Time.Sub(v.PosAt).Seconds()) {
 				ev.Implausible = true
+				if v.lastPos != nil {
+					ev.against = disputed(v.lastPos.Station, ev.Station)
+				}
 				p.noteFolded(ev, v, u, false, hadPrev, prevLat, prevLon)
 				p.vmu.Unlock()
 				return
@@ -266,15 +312,11 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	}
 	v.feat.Store(nil) // everything below may change what the Feature shows
 	if hasPos && !stale {
-		v.Lat, v.Lon, v.HasPos, v.PosAt = u.Lat, u.Lon, true, ev.Time
+		v.Lat, v.Lon, v.HasPos, v.PosAt, v.long = u.Lat, u.Lon, true, ev.Time, long
 		p.indexLocked(ev.MMSI, v)
 		v.Cog, v.Sog, v.Heading = u.Cog, u.Sog, u.Heading // sentinels from a position report are real "unknown"s
 		v.lastPos = ev
-		if !ev.LowTrust {
-			v.TrustedAt = ev.Time
-		}
 	}
-	ev.Corroborated = !ev.LowTrust || ev.Time.Sub(v.TrustedAt) < corroborationWindow
 	if hasPos {
 		p.noteFolded(ev, v, u, stale, hadPrev, prevLat, prevLon)
 	}
@@ -299,6 +341,9 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	}
 	if u.CallSign != "" {
 		v.CallSign = u.CallSign
+	}
+	if u.ENI != "" {
+		v.ENI = u.ENI
 	}
 	if u.Destination != "" {
 		v.Destination = u.Destination
@@ -365,6 +410,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 		return
 	}
 	pt := newTrackPoint(ev.MMSI, ev.Time, u, ev.Source)
+	pt.long = isLongRange(ev.Packet)
 	pt.txAt, pt.txDisc, pt.recv, pt.station = ev.Time, discOf(ev.ID), ev.RecvTime, ev.Station
 	var seed *[2]int32
 	if hadPrev {
@@ -376,8 +422,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 	// Only a report that enters positions_1m moves the anchor, or later reports would be judged against a place
 	// positions_1m never holds.
 	pt.still = v.moved.still(pt, seed, !stale && !ev.Implausible && !pt.clockBad)
-	pt.uncorroborated = ev.LowTrust && !ev.Corroborated
-	pt.implausible = ev.Implausible
+	pt.implausible, pt.against = ev.Implausible, disputed(ev.against, ev.Station)
 	pt.stale = stale
 	switch {
 	case ev.Implausible, !stale:
@@ -390,7 +435,7 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 			}
 			p.ch.rebuiltLate.Add(1)
 		}
-		pt.implausible = volunteer(ev.Source) || v.jumps(pt)
+		pt.implausible = selfReported(ev.Source) || v.jumps(pt)
 		ev.unserved = pt.implausible // its dedupe copies inherit it; the stream's own flags stay as they were
 	}
 	// A transmission of its own takes a byte free in its millisecond and joins the recent ones its copies find it
@@ -400,18 +445,6 @@ func (p *Pipeline) noteFolded(ev *Event, v *vessel, u *vessel, stale, hadPrev bo
 		v.remember(pt)
 	}
 	p.noteReception(pt)
-}
-
-// markTrusted records that a trusted source heard the vessel's position at t (used when its copy was deduplicated).
-func (p *Pipeline) markTrusted(mmsi uint32, t time.Time) {
-	p.vmu.Lock()
-	if v := p.vessels[mmsi]; v != nil && t.After(v.TrustedAt) {
-		v.TrustedAt = t
-		if p.dirty != nil {
-			p.dirty[mmsi] = struct{}{}
-		}
-	}
-	p.vmu.Unlock()
 }
 
 // vesselSweep is how much reception time passes between sweeps of the vessel cache.
@@ -454,6 +487,7 @@ type vesselProps struct {
 	Cog         *float64 `json:"cog,omitempty"`
 	Destination string   `json:"destination,omitempty"`
 	Draught     float64  `json:"draught,omitempty"`
+	ENI         string   `json:"eni,omitempty"`
 	ETA         string   `json:"eta,omitempty"`
 	FirstSeen   string   `json:"first_seen,omitempty"` // from the record, on /v1/vessels/{mmsi} only
 	Flag        string   `json:"flag,omitempty"`
@@ -486,7 +520,7 @@ func (v *vessel) feature(mmsi uint32) vesselFeature {
 	props := vesselProps{
 		MMSI: mmsi, Kind: v.Kind, Seen: v.Seen.UTC().Format(time.RFC3339),
 		Source: v.Source, Station: v.Station, MsgType: v.MsgType,
-		Name: v.Name, Type: v.ShipType, Flag: servedFlag(mmsi, v.Kind), IMO: v.IMO, CallSign: v.CallSign,
+		Name: v.Name, Type: v.ShipType, Flag: servedFlag(mmsi, v.Kind), IMO: v.IMO, CallSign: v.CallSign, ENI: v.ENI,
 		Destination: v.Destination, ETA: etaString(v.ETA),
 	}
 	if hasHull(v.Kind) {
@@ -567,6 +601,7 @@ func (p *Pipeline) serveVessels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
+	countDistinctBoxes(r.Context(), limitKey(r), s.boxes, cl)
 	now := time.Now()
 	deep := (rules.areaAge == 0 || rules.areaAge > vesselTTL) && (len(s.boxes) > 0 || s.everything)
 	var emitted map[uint32]int // each vessel the cache answered, and its index in features
@@ -690,7 +725,7 @@ func (p *Pipeline) newestState(rec record) (v *vessel, cached bool) {
 // searchParams are the parameters a search accepts. Search refuses any other, so a filter added later
 // never changes an answer an older client already received. The rest of /v1/vessels ignores unknown
 // parameters, as it always has.
-var searchParams = map[string]bool{"q": true, "bbox": true, "mmsi": true, "imo": true, "max_age": true, "around": true, "key": true}
+var searchParams = map[string]bool{"q": true, "bbox": true, "mmsi": true, "imo": true, "eni": true, "max_age": true, "around": true, "key": true}
 
 func init() {
 	for k := range vesselFilterParams {
@@ -700,9 +735,10 @@ func init() {
 
 // serveVesselSearch: GET /v1/vessels?q= → vessels whose name starts with q, or whose MMSI does when q is
 // digits, most recently heard first, from the record, each labeled with the place nearest it. bbox, mmsi, imo,
-// and max_age narrow it, and around=lat,lon orders it nearest first. For the tiers mayRaw admits, q of
+// eni, and max_age narrow it, and around=lat,lon orders it nearest first. For the tiers mayRaw admits, q of
 // "IMO 9241061" finds the vessels reporting that IMO, and a bare seven-digit q finds them ahead of its MMSI
-// prefix matches.
+// prefix matches. For every tier, "ENI 02103547" finds the vessels reporting that ENI, and a bare eight-digit q
+// finds them ahead of its MMSI prefix matches.
 func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl *Claims) {
 	for k := range vals {
 		if !searchParams[k] {
@@ -723,6 +759,8 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		}
 		imo = 0 // a bare number stays an MMSI prefix
 	}
+	eni, eniExplicit := eniQuery(text) // no tier gate
+	explicit = explicit || eniExplicit
 	s, status, msg := p.parseSub(vals, cl, false)
 	if msg != "" {
 		http.Error(w, msg, status)
@@ -755,22 +793,31 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	}
 	var recs []record
 	var err error
-	var imoCut bool
-	if imo != 0 { // resolved as every IMO lookup is, then narrowed by the search's own filters
-		var found map[uint32][]record
+	var idCut bool
+	if imo != 0 || eni != "" { // resolved as every IMO or ENI lookup is, then narrowed by the search's own filters
+		var found []record
 		var mq *mirrorQuery
-		if found, imoCut, err = p.resolveIMOs([]uint32{imo}); err == nil {
+		if imo != 0 {
+			var byIMO map[uint32][]record
+			byIMO, idCut, err = p.resolveIMOs([]uint32{imo})
+			found = byIMO[imo]
+		} else {
+			var byENI map[string][]record
+			byENI, idCut, err = p.resolveENIs([]string{eni})
+			found = byENI[eni]
+		}
+		if err == nil {
 			mq, err = newMirrorQuery(q)
 		}
 		if err == nil {
-			for _, r := range found[imo] {
+			for _, r := range found {
 				if mq.match(r.mmsi, r.v) {
 					recs = append(recs, r)
 				}
 			}
 		}
 	}
-	byIMO := len(recs) // the IMO's vessels come first, then the MMSI prefix matches
+	byID := len(recs) // the IMO's or ENI's vessels come first, then the MMSI prefix matches
 	if err == nil && !explicit {
 		var rs []record
 		if around != nil {
@@ -792,7 +839,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	type hit struct {
 		feature vesselFeature
 		source  string
-		byIMO   bool
+		byID    bool
 		seen    time.Time
 		dist    float64
 	}
@@ -808,7 +855,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		if !vf.match(v, now) { // the cache can be a report ahead of the row the filter passed
 			continue
 		}
-		h := hit{feature: v.feature(rec.mmsi), source: v.Source, byIMO: i < byIMO, seen: v.Seen}
+		h := hit{feature: v.feature(rec.mmsi), source: v.Source, byID: i < byID, seen: v.Seen}
 		if around != nil {
 			h.dist = nm(around[0], around[1], v.Lat, v.Lon)
 		}
@@ -817,15 +864,15 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	p.vmu.RUnlock()
 	// Ordered again here because the cache's position and seen can be a report ahead of the record's.
 	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].byIMO != hits[j].byIMO {
-			return hits[i].byIMO
+		if hits[i].byID != hits[j].byID {
+			return hits[i].byID
 		}
 		if hits[i].dist != hits[j].dist {
 			return hits[i].dist < hits[j].dist
 		}
 		return hits[i].seen.After(hits[j].seen)
 	})
-	truncated := imoCut || s.cut || len(hits) > searchLimit
+	truncated := idCut || s.cut || len(hits) > searchLimit
 	if len(hits) > searchLimit {
 		hits = hits[:searchLimit]
 	}

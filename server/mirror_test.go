@@ -128,7 +128,7 @@ type mirrorFacts struct {
 	lat, lon, cog, sog, draught                                        float64
 	hasPos                                                             bool
 	heading, length, beam                                              uint16
-	seen, posAt, trustedAt, staticAt                                   int64
+	seen, posAt, staticAt                                              int64
 	eta                                                                ais.FieldETA
 	dim                                                                ais.FieldDimension
 }
@@ -136,7 +136,7 @@ type mirrorFacts struct {
 func (v *vessel) facts() *mirrorFacts {
 	return &mirrorFacts{v.Name, v.Kind, v.Class, v.CallSign, v.Destination, v.Source, v.Station, v.MsgType, v.ShipType, v.NavStatus,
 		v.IMO, v.Lat, v.Lon, v.Cog, v.Sog, v.Draught, v.HasPos, v.Heading, v.Length, v.Beam,
-		unixMs(v.Seen), unixMs(v.PosAt), unixMs(v.TrustedAt), unixMs(v.StaticAt), v.ETA, v.Dim}
+		unixMs(v.Seen), unixMs(v.PosAt), unixMs(v.StaticAt), v.ETA, v.Dim}
 }
 
 // The mirror follows the record's merge rules: a move changes cell, and a blank return keeps the stored position.
@@ -231,5 +231,26 @@ func TestMirrorRetriesAFailedRefresh(t *testing.T) {
 	}
 	if got, _ := m.find(recordQuery{mmsis: []uint32{257000009}}); len(got) != 1 || got[0].v.Name != "QUIET ONE" {
 		t.Fatalf("the failed vessel was not retried: %+v", got)
+	}
+}
+
+func TestMirrorIndexesENI(t *testing.T) {
+	p := storePipeline(t)
+	now := time.Now().Truncate(time.Millisecond)
+	put := func(eni string) {
+		v := newVessel()
+		v.Seen, v.ENI = now, eni
+		if err := p.store.upsert([]record{{mmsi: 244650946, v: v, firstSeen: now}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("02103547")
+	if m := p.store.mirror; !m.enis["02103547"][244650946] {
+		t.Fatalf("enis %v", m.enis)
+	}
+	put("04812030")
+	m := p.store.mirror
+	if _, ok := m.enis["02103547"]; ok || !m.enis["04812030"][244650946] {
+		t.Errorf("after the change: %v", m.enis)
 	}
 }

@@ -19,7 +19,7 @@ func TestMetrics(t *testing.T) {
 	p := testPipeline(t)
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	get := func(path string) string {
 		res, err := http.Get(srv.URL + path)
@@ -55,7 +55,7 @@ func TestMetrics(t *testing.T) {
 	get("/nope")
 
 	// The upgrade goes through the status-recording wrapper, so this also checks it still hijacks.
-	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/stream", nil)
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/stream", &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +63,10 @@ func TestMetrics(t *testing.T) {
 	if _, _, err := c.Read(ctx); err != nil { // welcome
 		t.Fatal(err)
 	}
-	wsWriteJSON(ctx, c, v1Frame{Type: "subscribe"})
-	time.Sleep(50 * time.Millisecond) // let the reader store the subscription
+	if err := wsWriteJSON(ctx, c, v1Frame{Type: "subscribe"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(`aiscast_websocket_streams{protocol="v1",compression="enabled"} 1`)
 	p.Ingest(Reception{Source: "t", Station: "t", RecvTime: time.Now(), Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})
 	_, msg, err := c.Read(ctx)
 	if err != nil {
@@ -77,8 +79,11 @@ func TestMetrics(t *testing.T) {
 		`aiscast_http_request_duration_seconds_count{route="/v1/vessels"} 1`,
 		`aiscast_http_request_duration_seconds_bucket{route="/v1/vessels",le="+Inf"} 1`,
 		`aiscast_http_request_duration_seconds_count{route="/mcp"} 0`,
-		`aiscast_streams{protocol="v1",tier="admin"} 1`, // ALLOW_ANON in tests: a tokenless socket is admin
+		`aiscast_streams{protocol="v1",tier="admin"} 1`, // INSECURE_NO_AUTH in tests: a tokenless socket is admin
 		`aiscast_streams{protocol="mqtt",tier="feeder"} 0`,
+		`aiscast_websocket_streams{protocol="v0",compression="disabled"} 0`,
+		`aiscast_websocket_streams{protocol="v1",compression="enabled"} 1`,
+		`aiscast_websocket_streams{protocol="nmea",compression="enabled"} 0`,
 		`aiscast_fanout_sends_total{protocol="v1"} 1`,
 		fmt.Sprintf(`aiscast_fanout_bytes_total{protocol="v1"} %d`, len(msg)),
 		`aiscast_fanout_sends_total{protocol="v0"} 0`,
@@ -93,7 +98,46 @@ func TestMetrics(t *testing.T) {
 	}
 
 	c.Close(websocket.StatusNormalClosure, "")
-	waitFor(`aiscast_streams{protocol="v1",tier="admin"} 0`, `aiscast_http_requests_total{route="/v1/stream",status="101"} 1`)
+	waitFor(
+		`aiscast_streams{protocol="v1",tier="admin"} 0`,
+		`aiscast_websocket_streams{protocol="v1",compression="enabled"} 0`,
+		`aiscast_http_requests_total{route="/v1/stream",status="101"} 1`,
+	)
+
+	plain, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plain.Read(ctx); err != nil { // welcome
+		t.Fatal(err)
+	}
+	waitFor(`aiscast_websocket_streams{protocol="v1",compression="disabled"} 0`)
+	wsWriteJSON(ctx, plain, v1Frame{Type: "subscribe"})
+	waitFor(`aiscast_websocket_streams{protocol="v1",compression="disabled"} 1`)
+	wsWriteJSON(ctx, plain, v1Frame{Type: "unsubscribe"})
+	waitFor(`aiscast_websocket_streams{protocol="v1",compression="disabled"} 0`)
+	plain.Close(websocket.StatusNormalClosure, "")
+	waitFor(`aiscast_http_requests_total{route="/v1/stream",status="101"} 2`)
+
+	v0, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v0/stream", &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsWriteJSON(ctx, v0, map[string]any{"APIKey": "test", "BoundingBoxes": [][][]float64{{{-90, -180}, {90, 180}}}})
+	if _, _, err := v0.Read(ctx); err != nil { // subscription confirmation
+		t.Fatal(err)
+	}
+	waitFor(`aiscast_websocket_streams{protocol="v0",compression="enabled"} 1`)
+	v0.Close(websocket.StatusNormalClosure, "")
+	waitFor(`aiscast_websocket_streams{protocol="v0",compression="enabled"} 0`)
+
+	nmea, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/nmea", &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(`aiscast_websocket_streams{protocol="nmea",compression="enabled"} 1`)
+	nmea.Close(websocket.StatusNormalClosure, "")
+	waitFor(`aiscast_websocket_streams{protocol="nmea",compression="enabled"} 0`)
 }
 
 func TestTierOf(t *testing.T) {

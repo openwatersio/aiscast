@@ -152,13 +152,18 @@ const TRANSLITERATE: Record<string, string> = {
   \u0167: "t",
 };
 
-export function vesselSlug(name?: string): string {
-  if (!name) return "";
-  const s = name
+/** Text lowercased and spelled without accents, so `Tromsø` and `tromso` compare equal. */
+export function foldText(text: string): string {
+  return text
     .toLowerCase()
     .replace(/[\u00e6\u00f8\u0153\u00f0\u0111\u00fe\u00df\u0142\u014b\u0167]/g, (c) => TRANSLITERATE[c] ?? c)
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+export function vesselSlug(name?: string): string {
+  if (!name) return "";
+  const s = foldText(name)
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   return s.slice(0, 60).replace(/-+$/, "");
@@ -205,6 +210,20 @@ export function parseVesselParam(param: string): { mmsi: number; slug: string } 
   const mmsi = Number(m[1]);
   if (!Number.isInteger(mmsi) || mmsi <= 0) return undefined;
   return { mmsi, slug: m[2] ?? "" };
+}
+
+/**
+ * Where Enter in the search box goes: seven or nine digits go to /vessels/{digits}. Eight digits is an ENI,
+ * which has no page of its own, so Enter stays on the results.
+ */
+export function submitTarget(q: string): string | undefined {
+  return /^(?:\d{7}|\d{9})$/.test(q) ? `/vessels/${q}` : undefined;
+}
+
+/** The ENI a search query asks for, read as the server reads it: eight digits, not all zeros, optionally after "ENI" in any case and ASCII spaces, with nothing else but spaces at the ends. */
+export function queriedEni(q: string): string | undefined {
+  const eni = /^(?:eni[ \t\n\f\r]*)?(\d{8})$/i.exec(q.trim())?.[1];
+  return eni === "00000000" ? undefined : eni;
 }
 
 export function formatAge(seconds: number): string {
@@ -761,6 +780,19 @@ export function stationStatus(lastAgeS: number): StationStatus {
 }
 
 /**
+ * Whether a station answers a search: by its title or the place nearest it, ignoring case and
+ * accents, or by any part of its id exactly. An id is base64url, so `bCro` and `BcRo` name
+ * different receivers. The end of an id that an anonymous title shows is matched as id too.
+ */
+export function stationMatches(st: { station: string; name?: string; near?: string }, query: string): boolean {
+  const q = query.trim();
+  if (!q) return false;
+  if (st.station.includes(q)) return true;
+  const needle = foldText(q);
+  return [stationName(st).title, st.near].some((text) => text != null && foldText(text).includes(needle));
+}
+
+/**
  * Names for a list of stations, keyed by id. Where two would read the same, each gets its receiver's
  * tag (`n2k`) or the end of its id, so the list never shows two identical rows.
  */
@@ -841,8 +873,12 @@ export function uptimePercent(u: number | null | undefined): number | undefined 
  * `barentswatch/terra`, is a station of its own.
  */
 export function volunteerReceiver(id: string): string | undefined {
-  const [base, path] = id.split("/", 2);
-  return path != null && isVolunteer(base) ? base : undefined;
+  const i = id.indexOf("/");
+  if (i < 0) return undefined;
+  const base = id.slice(0, i);
+  const path = id.slice(i + 1);
+  // A federated node's receiver, station:<node>/station:<receiver>, is a station of its own, not a path.
+  return isVolunteer(base) && !isVolunteer(path) ? base : undefined;
 }
 
 /**
@@ -860,3 +896,7 @@ export function vesselActivity(p: { nav_status?: number; sog?: number; near?: st
 
 // The vessel page spells the status out; a card has a line for it.
 const SHORT_STATUS: Record<number, string> = { 0: "Under way", 7: "Fishing", 8: "Sailing" };
+
+export function isTokenStation(id: string): boolean {
+  return /^station:ed25519:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(id);
+}

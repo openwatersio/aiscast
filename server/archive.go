@@ -19,6 +19,8 @@ import (
 var licenses = map[string]string{
 	"kystverket": "NLOD-2.0", "barentswatch": "NLOD-2.0", "digitraffic": "CC-BY-4.0", "aisstream": "aisstream-io-terms", "aishub": "aishub-terms",
 	"station": "CC0-1.0", "udp": "CC0-1.0", "mmsi": "CC0-1.0",
+	// a peer node's volunteer receptions, given under the same contributor agreement every node serves
+	"peer":           "CC0-1.0",
 	"marinecadastre": "us-public-domain", "dma": "DK-PSI",
 	// contributors were named by transport before station ids; raw hours from then still carry these
 	// sources, and replaying them must license their copies the same way
@@ -120,7 +122,33 @@ type archive struct {
 	putLocks sync.Map // key -> *sync.Mutex
 }
 
-// newArchive with an empty dir is a no-op archive (tests).
+// archiveDir is where the raw archive is written, or "" when the server keeps none. The server reads the archive
+// back only to upload it and for `aiscast replay`, which rebuilds ClickHouse from archived days, so unset keeps
+// one only beside a bucket or ClickHouse. With no bucket its hours are never deleted, which fills the disk of a
+// server left on.
+func archiveDir() string {
+	switch d := os.Getenv("ARCHIVE_DIR"); {
+	case d == "off":
+		return ""
+	case d != "":
+		return d
+	case os.Getenv("R2_BUCKET") != "" || os.Getenv("CLICKHOUSE_URL") != "":
+		return "archive"
+	}
+	return ""
+}
+
+// archiveOffConflict refuses ARCHIVE_DIR=off beside ClickHouse. Replay replaces a stored day with what the
+// archive holds for it once the archive has nine in ten of that day's copies, so a day the archive was off for
+// part of would lose the rest from ClickHouse, with no raw copy to rebuild it from.
+func archiveOffConflict() error {
+	if archiveDir() == "" && os.Getenv("CLICKHOUSE_URL") != "" {
+		return errors.New("ARCHIVE_DIR=off with CLICKHOUSE_URL set: replay rebuilds ClickHouse from the raw archive, so a server that writes ClickHouse must keep one")
+	}
+	return nil
+}
+
+// newArchive with an empty dir is a no-op archive: ARCHIVE_DIR=off, and tests.
 func newArchive(dir string, s3 objectStore) *archive {
 	a := &archive{dir: dir, ch: make(chan Reception, 8192), done: make(chan chan struct{})}
 	if s3 != nil && !reflect.ValueOf(s3).IsNil() { // a typed-nil *s3Client must stay a nil store
@@ -202,6 +230,16 @@ const bufferedMark = " buffered"
 // transport a record arrived on. When both marks apply, publishedMark comes first.
 const publishedMark = " published"
 
+// stationsMark follows the station of a publish whose TAG s: names the publisher's own stations,
+// synthesizedMark that of a sentence a node's hub built rather than heard, and relayedMark that of an event a
+// node's hub served. Replay files them as live did. They come before the other two, in this order, so a reader
+// that knows only those still finds them.
+const (
+	stationsMark    = " stations"
+	synthesizedMark = " synthesized"
+	relayedMark     = " relayed"
+)
+
 // hourGrace is how long past its end an hour stays open. Receptions near a boundary arrive a little
 // out of receive-time order (a snapshot fetched just before the hour is ingested just after it), and
 // closing on each switch would upload a file still being written, over and over.
@@ -230,6 +268,15 @@ func (a *archive) handle(rx Reception, files map[string]*hourFile) {
 		ioFatal(err)
 	} else {
 		station := rx.Station
+		if rx.Stations {
+			station += stationsMark
+		}
+		if rx.Synthesized {
+			station += synthesizedMark
+		}
+		if rx.Relayed {
+			station += relayedMark
+		}
 		if rx.Published {
 			station += publishedMark // replay needs it to take the body as a line, as live did
 		}
@@ -503,7 +550,7 @@ func (a *archive) sweep() {
 // writing.
 func runSweep() {
 	for _, a := range []*archive{
-		newArchive(env("ARCHIVE_DIR", "archive"), s3FromEnv()),
+		newArchive(archiveDir(), s3FromEnv()),
 		newAccessArchive(accessDir(), accessStoreFromEnv()),
 	} {
 		a.sweep()

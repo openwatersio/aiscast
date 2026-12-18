@@ -19,7 +19,7 @@ The dedication is permanent for data already released. If you stop sharing, we r
 ## Our commitments
 
 - **The aggregate stays open.** We publish the aggregate dataset from all stations' receptions under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). Anyone may use the dataset, including for commercial purposes. What they build from it must stay open under the same terms. We never relicense it. We never put it behind terms that forbid redistribution. We never grant anyone an exclusive license to it. A buyer of Open Water Software, LLC holds the same rights to the data as everyone else. Anyone can mirror the public archive and operate a successor network. We may withhold specific vessels from publication under our privacy policy.
-- **We charge for hosted access.** The data is free. We charge for the hosted service: reliable streaming at scale, history queries, and an SLA. That revenue pays for the infrastructure. Contributors get the commercial tier at no cost.
+- **We charge for commercial access to the hosted service.** Personal access is free within its limits. Qualifying receiver contributors get commercial access at no cost within contributor limits. Revenue from [paid plans](https://openwaters.io/ais/pricing/) pays for the infrastructure.
 
 ## Your representations
 
@@ -36,7 +36,7 @@ Stop sharing whenever you want. Notice is not required. Data already released un
 
 This document lives in the [aiscast](https://github.com/openwatersio/aiscast) public repository. We revise this agreement only by pull request there. Changes take effect 30 days after the merge.
 
-We do not collect contact information from contributors, so watch the repository to hear about changes. If you continue to share after a change takes effect, you accept it. If you do not accept it, stop sharing, and the leaving terms above apply. Changes apply only to data sent after they take effect.
+Sharing needs no contact information. We hold an email address only for contributors who add their station to an Open Waters account. Watch the repository to hear about changes. If you continue to share after a change takes effect, you accept it. If you do not accept it, stop sharing, and the leaving terms above apply. Changes apply only to data sent after they take effect.
 
 ## Everything else
 

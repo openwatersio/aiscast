@@ -3,7 +3,7 @@
   "info": {
     "title": "aiscast API",
     "version": "1.0.0",
-    "description": "Live AIS data from openwaters.io: current vessel positions, receiving stations, usage stats, self-serve tokens, and HTTP ingest for feeders. Successful responses are JSON; errors and `/health` are plain text. CORS is open, times are UTC, and JSON is compressed (zstd or gzip) when the request sends `Accept-Encoding`.\n\nThe streams are documented separately: `/v0/stream` (WebSocket, aisstream.io-compatible), `/v1/stream` (WebSocket JSON frames, MQTT over WebSocket for feeders, or Server-Sent Events), `/v1/nmea` (WebSocket, raw NMEA), and raw NMEA ingest on UDP port 10110. `/mcp` is the MCP (Model Context Protocol) endpoint for AI assistants: Streamable HTTP, no sign-in, the same tiers as `/v1/vessels`. See [openwaters.io/api/ais](https://openwaters.io/api/ais/).",
+    "description": "Live AIS data from openwaters.io: current vessel positions, receiving stations, usage stats, self-serve tokens, and HTTP ingest for feeders. Successful responses are JSON; errors and `/health` are plain text. CORS is open, times are UTC, and JSON is compressed (zstd or gzip) when the request sends `Accept-Encoding`.\n\nThe streams are documented separately: `/v0/stream` (WebSocket, aisstream.io-compatible), `/v1/stream` (WebSocket JSON frames, MQTT over WebSocket for feeders, or Server-Sent Events), `/v1/nmea` (WebSocket, raw NMEA), and raw NMEA ingest on UDP port 10110. `/mcp` is the MCP (Model Context Protocol) endpoint for AI assistants: Streamable HTTP, no sign-in, the same tiers as `/v1/vessels`. See [openwaters.io/api/ais](https://openwaters.io/api/ais/).\n\nAll requests require a valid `User-Agent` header that names your app, version, and a URL or email address, such as `my-app/1.2 (you@example.org)`. See the [User-Agent policy](https://openwaters.io/api/user-agent/).",
     "contact": {
       "name": "aiscast",
       "url": "https://github.com/openwatersio/aiscast"
@@ -17,7 +17,7 @@
   "servers": [{ "url": "https://ais.openwaters.io" }],
   "tags": [
     { "name": "Authentication", "description": "Create a token over HTTP. Feeder, peer, partner, and admin tokens are issued by the operator." },
-    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed, 120 requests per minute per address. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
+    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed. One address gets 120 requests per minute. Without a token it also gets 20 area or list queries and 12 track requests per minute, counted apart from the 120. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
     { "name": "Stations", "description": "The receivers that feed the network and the areas they cover. No token needed, 120 requests per minute per address. A token can carry its own limit." },
     { "name": "Contributing", "description": "Send what your receiver hears. Everything you feed is credited to your station, and 1,000 messages a day earns a personal token the feeder tier. A UDP station that delivers as much earns it for every connection from its network." },
     { "name": "Status", "description": "For status pages and monitors. No token needed." }
@@ -28,17 +28,18 @@
         "operationId": "getVessels",
         "tags": ["Vessels"],
         "summary": "Find vessels",
-        "description": "Vessel positions as a GeoJSON FeatureCollection of `Point` features. Filter to an area, a list of vessels, or both. The same token, area cap, and MMSI cap apply as to a `/v1/stream` subscription: anonymous requests must filter to at most 100 square degrees or 10 MMSIs, and only tokens without an area claim may omit `bbox`, `mmsi`, and `imo`. Feeder and partner tokens may also name vessels by IMO number in `imo`. Properties AIS marks \"not available\" are left out rather than set to a sentinel, so `cog`, `sog`, `heading`, `nav_status`, `name`, and `type` are present only when known.\n\nAn area answers with last known positions: every vessel heard in it in the last 30 minutes, and those last heard up to 7 days ago whose last report was stationary, meaning moored, at anchor, aground, under 1 knot, or an aid to navigation or base station. Gear ages out like a vessel. A vessel is usually still where it stopped when its receiver goes offline or it switches AIS off at its berth, while one last heard under way has moved on. `max_age` changes the 7 days and `max_age_moving` the 30 minutes for moving vessels. Past 30 minutes the answer takes at most 500 vessels, newest first, and sets `truncated` when there were more. A vessel named in `mmsi` or `imo` answers with its last known position however long ago it was heard, moving or not, unless `max_age` or `max_age_moving` is given. The vector tiles answer by the same rules. Every feature carries `seen`, so an old position reads as where the vessel was.\n\n`q` searches instead: vessels whose name starts with it, or whose MMSI does when it is digits, most recently heard first, at most 50. For feeder and partner tokens, `q` of `IMO 9241061` or `IMO9241061` finds the vessels reporting that IMO number, and a bare seven-digit `q` finds them ahead of its MMSI prefix matches. Each result carries `near`, the town or region nearest its position. `around` orders a search nearest first. `bbox`, `mmsi`, `imo`, and `max_age` narrow a search, and it needs none of them. `kind`, `class`, `type`, `min_sog`, and `max_age_moving` filter an area, a list, or a search, as they filter the vector tiles. A search refuses parameters it does not know, so a filter added later never changes an earlier answer.",
+        "description": "Vessel positions as a GeoJSON FeatureCollection of `Point` features. Filter to an area, a list of vessels, or both. The same token, area cap, and MMSI cap apply as to a `/v1/stream` subscription: anonymous requests must filter to at most 100 square degrees or 10 MMSIs, and only tokens without an area claim may omit `bbox`, `mmsi`, `imo`, and `eni`. Feeder and partner tokens may also name vessels by IMO number in `imo`, and inland vessels may be named by ENI in `eni` with or without a token. Properties AIS marks \"not available\" are left out rather than set to a sentinel, so `cog`, `sog`, `heading`, `nav_status`, `name`, and `type` are present only when known.\n\nAn area answers with last known positions: every vessel heard in it in the last 30 minutes, and those last heard up to 7 days ago whose last report was stationary, meaning moored, at anchor, aground, under 1 knot, or an aid to navigation or base station. Gear ages out like a vessel. A vessel is usually still where it stopped when its receiver goes offline or it switches AIS off at its berth, while one last heard under way has moved on. `max_age` changes the 7 days and `max_age_moving` the 30 minutes for moving vessels. Past 30 minutes the answer takes at most 500 vessels, newest first, and sets `truncated` when there were more. A vessel named in `mmsi`, `imo`, or `eni` answers with its last known position however long ago it was heard, moving or not, unless `max_age` or `max_age_moving` is given. The vector tiles answer by the same rules. Every feature carries `seen`, so an old position reads as where the vessel was.\n\n`q` searches instead: vessels whose name starts with it, or whose MMSI does when it is digits, most recently heard first, at most 50. For feeder and partner tokens, `q` of `IMO 9241061` or `IMO9241061` finds the vessels reporting that IMO number, and a bare seven-digit `q` finds them ahead of its MMSI prefix matches. With or without a token, `q` of `ENI 02103547` or `ENI02103547` finds the vessels reporting that ENI, and a bare eight-digit `q` finds them ahead of its MMSI prefix matches. Each result carries `near`, the town or region nearest its position. `around` orders a search nearest first. `bbox`, `mmsi`, `imo`, `eni`, and `max_age` narrow a search, and it needs none of them. `kind`, `class`, `type`, `min_sog`, and `max_age_moving` filter an area, a list, or a search, as they filter the vector tiles. A search refuses parameters it does not know, so a filter added later never changes an earlier answer.",
         "security": [{}, { "token": [] }],
         "parameters": [
           { "$ref": "#/components/parameters/bbox" },
           { "$ref": "#/components/parameters/mmsi" },
           { "$ref": "#/components/parameters/imo" },
+          { "$ref": "#/components/parameters/eni" },
           {
             "name": "max_age",
             "in": "query",
             "required": false,
-            "description": "Oldest last report to include: whole seconds, a duration such as `90m` or `24h`, or `all`. Defaults to 7 days for an area and to `all` for vessels named in `mmsi` or `imo`.",
+            "description": "Oldest last report to include: whole seconds, a duration such as `90m` or `24h`, or `all`. Defaults to 7 days for an area and to `all` for vessels named in `mmsi`, `imo`, or `eni`.",
             "schema": { "type": "string" },
             "example": "24h"
           },
@@ -46,7 +47,7 @@
             "name": "q",
             "in": "query",
             "required": false,
-            "description": "Search: a name prefix, case-insensitive, or an MMSI prefix when all digits. At least 2 characters. For feeder and partner tokens, `IMO` followed by an IMO number finds that IMO, and a bare seven-digit number finds that IMO first; for other tokens the `IMO` form is a `403`.",
+            "description": "Search: a name prefix, case-insensitive, or an MMSI prefix when all digits. At least 2 characters. For feeder and partner tokens, `IMO` followed by an IMO number finds that IMO, and a bare seven-digit number finds that IMO first; for other tokens the `IMO` form is a `403`. With or without a token, `ENI` followed by an ENI finds that ENI, and a bare eight-digit number finds that ENI first.",
             "schema": { "type": "string", "minLength": 2 },
             "example": "CERUL"
           },
@@ -304,6 +305,99 @@
         }
       }
     },
+    "/v1/admin/stations/{station_id}/name": {
+      "patch": {
+        "operationId": "renameVolunteerStation",
+        "tags": ["Stations"],
+        "summary": "Set or clear a staff-applied station name",
+        "description": "Requires the dedicated Ed25519 station naming key. An empty string clears the staff-applied name even if the station is offline and restores any previous operator or vessel name. A successful write is visible on the next station read.",
+        "security": [{ "stationRenameSignature": [] }],
+        "parameters": [
+          { "name": "station_id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Public volunteer station id, URL-encoded as one path segment." },
+          { "name": "X-AIScast-Timestamp", "in": "header", "required": true, "schema": { "type": "integer", "format": "int64" }, "description": "Unix milliseconds within five minutes of the server clock and later than the last recorded timestamp for the key. Validation failures also consume a timestamp. Sign retries with a fresh timestamp." }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "required": ["name"], "additionalProperties": false,
+                "properties": { "name": { "type": "string", "description": "A name of 1–40 characters after whitespace normalization, or an empty string to clear." } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The station's effective public name.",
+            "content": { "application/json": { "schema": {
+              "type": "object", "required": ["station_id", "name"],
+              "properties": {
+                "station_id": { "type": "string" },
+                "name": { "type": "string" },
+                "name_from": { "type": "string", "enum": ["staff", "operator", "vessel"] }
+              }
+            } } }
+          },
+          "400": { "description": "Invalid request body or name." },
+          "401": { "description": "Invalid or expired signature." },
+          "404": { "description": "Unknown volunteer station." },
+          "405": { "description": "This path accepts PATCH." },
+          "409": { "description": "Name already used, station name locked, or timestamp already used or superseded." },
+          "429": { "description": "Rename rate limit exceeded." },
+          "500": { "description": "The write could not be saved." },
+          "503": { "description": "Renaming disabled, station list loading, or station name store unavailable." }
+        }
+      }
+    },
+    "/v1/admin/bans": {
+      "get": {
+        "operationId": "listBans",
+        "tags": ["Status"],
+        "summary": "List callers with strikes",
+        "description": "Requires an admin token. Every address, IPv6 /48 network, and token that has strikes left or is under penalty, penalized ones first. `mode` is `on` when penalties hold requests and `log` when they are only counted.",
+        "security": [{ "token": [] }],
+        "responses": {
+          "200": {
+            "description": "The ban table.",
+            "content": { "application/json": { "schema": {
+              "type": "object", "required": ["mode", "subjects"],
+              "properties": {
+                "mode": { "type": "string", "enum": ["on", "log", "off"] },
+                "subjects": { "type": "array", "items": {
+                  "type": "object", "required": ["subject", "kind", "strikes", "until", "held"],
+                  "properties": {
+                    "subject": { "type": "string", "description": "An IPv4 address, an IPv6 /64 or /48, or a token sub." },
+                    "kind": { "type": "string", "enum": ["address", "network", "token"] },
+                    "strikes": { "type": "integer", "description": "Strikes left after one is forgiven for each day without a new one." },
+                    "until": { "type": "string", "format": "date-time", "description": "When the latest penalty ends or ended." },
+                    "held": { "type": "boolean", "description": "Under penalty now." }
+                  }
+                } }
+              }
+            } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      },
+      "delete": {
+        "operationId": "liftBan",
+        "tags": ["Status"],
+        "summary": "Lift a penalty",
+        "description": "Requires an admin token. Removes a subject's strikes and ends its penalty at once. Lifting an address leaves a penalty on its /48 in place.",
+        "security": [{ "token": [] }],
+        "parameters": [
+          { "name": "kind", "in": "query", "required": true, "schema": { "type": "string", "enum": ["address", "network", "token"] }, "description": "As `GET /v1/admin/bans` lists it." },
+          { "name": "subject", "in": "query", "required": true, "schema": { "type": "string" }, "description": "As `GET /v1/admin/bans` lists it. A single IPv6 address names its /64." }
+        ],
+        "responses": {
+          "204": { "description": "Lifted." },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "description": "That subject has no strikes." }
+        }
+      }
+    },
     "/v1/stations": {
       "get": {
         "operationId": "listStations",
@@ -424,7 +518,7 @@
         "tags": ["Stations"],
         "security": [{}, { "token": [] }],
         "summary": "Coverage map tiles",
-        "description": "Where there are vessel positions from any source, live or historical, for the last 7 complete days, UTC, as vector tiles of H3 hexagons. Point a vector source at this URL, as for the vessel tiles. A cell the network did not hear has no feature, so draw the map beneath it as it is. With `station`, the tiles are that station's cells, the tile URLs carry the parameter, `bounds` is the extent of all its cells, and `fit` frames the station without a few stray positions: each of its edges leaves out the farthest 5% of the station's finest cells on that side.\n\nThe newest day is yesterday, since today is not over. `window` gives the first and last day and how many days in between have coverage. Tiles change once a day.\n\n```js\nmap.addSource(\"coverage\", { type: \"vector\", url: \"https://ais.openwaters.io/v1/coverage/tiles.json\" });\nmap.addLayer({\n  id: \"coverage\",\n  type: \"fill\",\n  source: \"coverage\",\n  \"source-layer\": \"coverage\",\n  paint: { \"fill-color\": \"#1565c0\", \"fill-opacity\": [\"/\", [\"get\", \"days\"], 7] },\n});\n```\n\n#### Properties\n\nEach cell is a polygon in the `coverage` layer, with its H3 index as the feature id. The resolution follows the zoom: 3 below zoom 5, 4 to zoom 6, 5 to zoom 8, and 6 above.\n\n- `vessels`: distinct vessels heard in the cell a day, averaged over the window\n- `days`: how many days of the window the network heard the cell at all\n- `stations`: how many distinct stations heard the cell in the window. A volunteer station counts once whatever streams it tags, and each aggregator and government feed counts as one station, whatever receivers or paths it names, so a cell only one of them hears is as fragile as one heard by a single receiver.\n- `station_ids`: the stations counted in `stations`, as a JSON array in a string. A volunteer station is its id in `/v1/stations`; an aggregator or government feed is its source.",
+        "description": "Where there are vessel positions from any source, live or historical, for the last 7 complete days, UTC, as vector tiles of H3 hexagons. Point a vector source at this URL, as for the vessel tiles. A cell the network did not hear has no feature, so draw the map beneath it as it is. With `station`, the tiles are that station's cells, the tile URLs carry the parameter (and a `key` given here), `bounds` is the extent of all its cells, and `fit` frames the station without a few stray positions: each of its edges leaves out the farthest 5% of the station's finest cells on that side.\n\nThe newest day is yesterday, since today is not over. `window` gives the first and last day and how many days in between have coverage. Tiles change once a day.\n\n```js\nmap.addSource(\"coverage\", { type: \"vector\", url: \"https://ais.openwaters.io/v1/coverage/tiles.json\" });\nmap.addLayer({\n  id: \"coverage\",\n  type: \"fill\",\n  source: \"coverage\",\n  \"source-layer\": \"coverage\",\n  paint: { \"fill-color\": \"#1565c0\", \"fill-opacity\": [\"/\", [\"get\", \"days\"], 7] },\n});\n```\n\n#### Properties\n\nEach cell is a polygon in the `coverage` layer, with its H3 index as the feature id. The resolution follows the zoom: 3 below zoom 5, 4 to zoom 6, 5 to zoom 8, and 6 above.\n\n- `vessels`: distinct vessels heard in the cell a day, averaged over the window\n- `days`: how many days of the window the network heard the cell at all\n- `stations`: how many distinct stations heard the cell in the window. A volunteer station counts once whatever streams it tags, and each aggregator and government feed counts as one station, whatever receivers or paths it names, so a cell only one of them hears is as fragile as one heard by a single receiver.\n- `station_ids`: the stations counted in `stations`, as a JSON array in a string. A volunteer station is its id in `/v1/stations`; an aggregator or government feed is its source.",
         "parameters": [
           { "name": "station", "in": "query", "required": false, "description": "A station id, as `/v1/stations` lists it. Answers that one station's cells instead of the network's: `days` counts the days the station heard the cell, `vessels` is still averaged over the window's days, and `stations` is 1.", "schema": { "type": "string", "maxLength": 256 } }
         ],
@@ -463,7 +557,7 @@
       "get": {
         "operationId": "getCoverageTile",
         "tags": ["Stations"],
-        "security": [],
+        "security": [{}, { "token": [] }],
         "summary": "Coverage tile by z/x/y",
         "description": "One coverage tile, at the URL template that `/v1/coverage/tiles.json` points to. Most maps should use the TileJSON instead. Coverage tiles share the vessel tiles' rate limit of 600 requests per minute per address.",
         "parameters": [
@@ -478,6 +572,7 @@
             "content": { "application/vnd.mapbox-vector-tile": { "schema": { "type": "string", "format": "binary" } } }
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "description": "The server runs with `ANONYMOUS_ACCESS=off` and the request carried no valid token. Open Waters' server answers without one." },
           "429": { "$ref": "#/components/responses/RateLimited" },
           "404": { "description": "The station heard nothing in the window or no station has that id, or briefly while the station's days are rebuilt. The body is plain text." },
           "503": { "description": "The server has no coverage loaded, or with `station`, loading the station's cells failed." }
@@ -499,7 +594,7 @@
                 "schema": { "$ref": "#/components/schemas/Stats" },
                 "example": {
                   "time": "2026-08-21T13:40:12Z",
-                  "stations": { "total": 14, "active": 11, "by_source": { "kystverket": 1, "digitraffic": 1, "station": 5, "udp": 7 } },
+                  "stations": { "total": 14, "active": 11, "by_source": { "kystverket": 1, "digitraffic": 1, "station": 5, "udp": 7 }, "by_via": { "mqtt": 3, "http": 1, "ws": 1, "udp": 7 }, "by_client": { "AIS-catcher/0.61": 4, "signalk-aiscast/1.4.0": 1 }, "by_mint": { "web": 3, "signalk-aiscast/1.4.0": 1, "docker-shipfeeder/2026.10": 1 } },
                   "vessels": { "total": 332255, "active": 4812, "with_position": 4790, "by_kind": { "vessel": 4689, "aton": 88, "base": 19, "sar": 4, "gear": 12 }, "last_24h": 96267, "last_7d": 176687, "last_30d": 312480, "new": { "last_24h": 2115, "last_7d": 19485, "last_30d": 101240 } },
                   "events": { "per_second": 212.4, "last_24h": 18230411, "last_7d": 121004312, "duplicates": { "last_24h": 2210560, "last_7d": 15320011 } },
                   "clients": { "streams": 9, "streams_opened": { "last_24h": 410, "last_7d": 2822 }, "requests": { "last_24h": 28310, "last_7d": 190412 } },
@@ -519,7 +614,7 @@
         "operationId": "mintKey",
         "tags": ["Authentication"],
         "summary": "Create a personal token",
-        "description": "Create a personal token for an Ed25519 key you generate. It never expires. Generate a key and print its public half in the form `pubkey` expects:\n\n```\nopenssl genpkey -algorithm ed25519 -out ais-key.pem\nPUB=$(openssl pkey -in ais-key.pem -pubout -outform DER | tail -c 32 | base64 | tr '+/' '-_' | tr -d '=')\n```\n\nSign the request with the same key, so nobody else can mint a token for it. The signature covers six lines joined by newlines, with no newline at the end: `aiscast-key`, `pubkey`, `ts`, `1` or `0` for `bind_ip`, `name`, and `vessel_name`, with an empty line for a name left out:\n\n```\nTS=$(date +%s)\nprintf 'aiscast-key\\n%s\\n%s\\n0\\n\\n' \"$PUB\" \"$TS\" > msg\nSIG=$(openssl pkeyutl -sign -inkey ais-key.pem -rawin -in msg | base64 | tr '+/' '-_' | tr -d '=\\n')\ncurl -d \"{\\\"pubkey\\\":\\\"$PUB\\\",\\\"ts\\\":$TS,\\\"sig\\\":\\\"$SIG\\\"}\" https://ais.openwaters.io/v1/keys\n```\n\nOnce a key has signed a request, every later request for it must be signed, and a request that names the station must be signed. Unsigned requests are still accepted for keys that have never signed, for clients that do not sign yet.\n\nTiers and limits are in [docs/limits.md](https://github.com/openwatersio/aiscast/blob/main/docs/limits.md).",
+        "description": "Create a personal token for a key you generate: Ed25519, or ML-DSA-44 (FIPS 204) with `alg` set to `mldsa44`. The token never expires, unless the request asks for one that does with `ttl`. Generate an Ed25519 key and print its public half in the form `pubkey` expects:\n\n```\nopenssl genpkey -algorithm ed25519 -out ais-key.pem\nPUB=$(openssl pkey -in ais-key.pem -pubout -outform DER | tail -c 32 | base64 | tr '+/' '-_' | tr -d '=\\n')\n```\n\nFor an ML-DSA-44 key, which needs OpenSSL 3.5 or later, use `-algorithm ML-DSA-44` and `tail -c 1312`.\n\nSign every request with the same key, so nobody else can mint a token for it. Unsigned requests are refused. The signature covers six lines joined by newlines, with no newline at the end: `aiscast-key`, the key, `ts`, `1` or `0` for `bind_ip`, `name`, and `vessel_name`, with an empty line for a name left out. The key line is `pubkey` for an Ed25519 key, and `mldsa44:` followed by `pubkey` for an ML-DSA-44 key. A request with a `ttl` adds it as a seventh line. ML-DSA-44 signs with an empty context.\n\n```\nTS=$(date +%s)\nprintf 'aiscast-key\\n%s\\n%s\\n0\\n\\n' \"$PUB\" \"$TS\" > msg\nSIG=$(openssl pkeyutl -sign -inkey ais-key.pem -rawin -in msg | base64 | tr '+/' '-_' | tr -d '=\\n')\ncurl -d \"{\\\"pubkey\\\":\\\"$PUB\\\",\\\"ts\\\":$TS,\\\"sig\\\":\\\"$SIG\\\"}\" https://ais.openwaters.io/v1/keys\n```\n\nFor an ML-DSA-44 key, print `mldsa44:$PUB` on the second line and add `\"alg\": \"mldsa44\"` to the body. A test vector is in [server/README.md](https://github.com/openwatersio/aiscast/blob/main/server/README.md#ml-dsa-44-test-vector).\n\nTiers and limits are in [docs/limits.md](https://github.com/openwatersio/aiscast/blob/main/docs/limits.md).",
         "security": [],
         "requestBody": {
           "required": true,
@@ -527,27 +622,29 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["pubkey"],
+                "required": ["pubkey", "ts", "sig"],
                 "properties": {
                   "pubkey": {
                     "type": "string",
-                    "description": "The raw 32-byte Ed25519 public key, base64url-encoded without padding (43 characters). Not PEM or DER."
+                    "description": "The raw public key, base64url-encoded without padding: 32 bytes (43 characters) for Ed25519, 1,312 bytes (1,750 characters) for ML-DSA-44. Not PEM or DER. The unused bits of the last character must be zero, so a key has one spelling."
                   },
+                  "alg": { "type": "string", "enum": ["ed25519", "mldsa44"], "default": "ed25519", "description": "The key's algorithm: Ed25519, or ML-DSA-44 from FIPS 204. An ML-DSA-44 key's subject is `mldsa44:` followed by the first 16 bytes of the key's SHA-256, base64url without padding." },
                   "bind_ip": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Claim the UDP station at the requesting address, so a receiver sending UDP from that address counts toward this token's feeder tier from anywhere, and takes this request's names. The address goes in the token's `udp` claim. The token still works from every address."
+                    "description": "Claim the UDP station at the requesting address, so a receiver sending UDP from that address counts toward this token's feeder tier from anywhere, and takes this request's names. The address goes in the token's `udp` claim, and its station id, `udp:<id>`, in `udp_ids`, so an account can link the station without learning the address. The token still works from every address."
                   },
                   "name": {
                     "type": "string",
-                    "description": "The station's public name, up to 40 characters of letters, digits, spaces, and `. , ' - & ( ) / #`. Unique among stations. An empty string clears it. Needs `sig`. Generating again with a new name renames the station, and tokens already issued keep working."
+                    "description": "The station's public name, up to 40 characters of letters, digits, spaces, and `. , ' - & ( ) / #`. Unique among stations. An empty string clears it. Generating again with a new name renames the station, and tokens already issued keep working."
                   },
                   "vessel_name": {
                     "type": "string",
-                    "description": "The name of the boat the station is on, from a client that knows it, such as the Signal K plugin. Same rules as `name`, except that two stations may share it. Shown when there is no `name`. Needs `sig`."
+                    "description": "The name of the boat the station is on, from a client that knows it, such as the Signal K plugin. Same rules as `name`, except that two stations may share it. Shown when there is no `name`."
                   },
-                  "ts": { "type": "integer", "description": "Unix seconds, within 5 minutes of the server clock and later than the last signed request for this key." },
-                  "sig": { "type": "string", "description": "Ed25519 signature by `pubkey` over the signed lines, base64url without padding." }
+                  "ttl": { "type": "integer", "minimum": 300, "maximum": 2592000, "description": "Ask for a token that expires this many seconds after it is minted, from 5 minutes to 30 days. The token carries the time in its `exp` claim. Leave it out for a token that never expires. The signature covers it. Expiry is checked when a connection opens or a request arrives, so a stream opened before it stays open." },
+                  "ts": { "type": "integer", "description": "Unix seconds, within 5 minutes of the server clock and later than the last request accepted for this key. Sign each retry with a fresh `ts`." },
+                  "sig": { "type": "string", "description": "Signature by `pubkey` over the signed lines, base64url without padding: 64 bytes for Ed25519, 2,420 for ML-DSA-44." }
                 }
               },
               "example": { "pubkey": "9BEqQjPRE0sZse-EbW1xUJa0K2iTBTV3TCqz1sPS7Fk", "bind_ip": false, "name": "Quissett Harbor", "ts": 1790000000, "sig": "2Wq…" }
@@ -568,8 +665,8 @@
                       "description": "Ed25519-signed claim token, `ak1.<base64url claims>.<base64url signature>`, about 200 characters."
                     },
                     "claims": { "$ref": "#/components/schemas/Claims" },
-                    "signed": { "type": "boolean", "description": "`true` when the request's signature was checked and accepted. A client can wait for it before treating its key as locked to signed requests." },
-                    "name_error": { "type": "string", "description": "Why a requested name was not stored. The token is issued anyway." }
+                    "signed": { "type": "boolean", "description": "Always `true`: the request's signature was checked and accepted. A server that ignored `sig` would leave it out." },
+                    "name_error": { "type": "string", "description": "Why a requested name was not stored. The token is issued anyway. A name with a line break is the exception: the request is refused with a 400." }
                   }
                 },
                 "example": {
@@ -580,11 +677,11 @@
             }
           },
           "400": {
-            "description": "Malformed JSON, or `pubkey` is not a base64url Ed25519 public key.",
+            "description": "Malformed JSON; `pubkey` is not a public key for `alg`; `ts` or `sig` is missing; `ttl` is out of range; or a name has a line break. The body says which.",
             "content": { "text/plain": { "schema": { "type": "string" } } }
           },
           "429": { "$ref": "#/components/responses/RateLimited" },
-          "403": { "description": "The request is not signed and must be, or its signature, `ts`, or key does not check out. The body says which." },
+          "403": { "description": "The signature or `ts` does not check out, or the key is reserved. The body says which." },
           "501": {
             "description": "This server has no personal-token issuer configured.",
             "content": { "text/plain": { "schema": { "type": "string" } } }
@@ -607,6 +704,13 @@
                 "type": "object",
                 "description": "AIS-catcher `jsonaiscatcher` envelope.",
                 "properties": {
+                  "receiver": {
+                    "type": "object",
+                    "description": "The software that sent the envelope. Optional.",
+                    "properties": {
+                      "description": { "type": "string", "description": "Its name and version, as AIS-catcher writes them: `AIS-catcher v0.71`. Names the station's `client` when the request's `User-Agent` names nothing." }
+                    }
+                  },
                   "msgs": {
                     "type": "array",
                     "items": {
@@ -645,7 +749,7 @@
         "operationId": "nmeaStream",
         "tags": ["Contributing"],
         "summary": "Deduplicated NMEA feed",
-        "description": "The raw NMEA WebSocket, documented at [openwaters.io/api/ais](https://openwaters.io/api/ais/). It needs the feeder tier: a token that has it, or a connection from a network that feeds by UDP. The responses below are what a request receives when it is refused before the WebSocket upgrade.",
+        "description": "The raw NMEA WebSocket, documented at [openwaters.io/api/ais](https://openwaters.io/api/ais/). It needs the feeder tier: a token that has it, a token whose account qualifies as a feeder or has a plan, or a connection from a network that feeds by UDP. The responses below are what a request receives when it is refused before the WebSocket upgrade.",
         "security": [{ "token": [] }, {}],
         "parameters": [
           {
@@ -706,6 +810,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "An aiscast claim token (`ak1....`), created by `POST /v1/keys` or issued by the operator. Besides `Authorization: Bearer`, the token is accepted as an HTTP Basic password (`anything:<token>`, which is what AIS-catcher's USERPWD sends) or as `?key=<token>` on the URL. A token that is present but invalid, expired, revoked, used outside its `cidr`, or lacking the role for the action is refused; it never degrades to anonymous access."
+      },
+      "stationRenameSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "AIScast-Station-Name followed by an unpadded base64url Ed25519 signature. Sign five UTF-8 lines joined with LF, with no trailing LF: aiscast-station-name-v1, PATCH, decoded station id, the exact X-AIScast-Timestamp header, and the lowercase hex SHA-256 of the request body."
       }
     },
     "parameters": {
@@ -733,6 +843,14 @@
         "schema": { "type": "string" },
         "example": "9241061"
       },
+      "eni": {
+        "name": "eni",
+        "in": "query",
+        "required": false,
+        "description": "Comma-separated ENIs, the eight-digit European numbers of inland vessels, open to every caller with or without a token. Each names every vessel whose Inland AIS static message reported it, up to 10, most recently heard first. ORed with `bbox`, `mmsi`, and `imo`. An ENI counts once against the same cap as an MMSI. An ENI is eight digits, not all zeros, and leading zeros count. Every `eni` parameter counts, and an empty one is a `400`. Only sources that deliver a message's binary payload carry the message (such as volunteer stations and Kystverket, where a vessel sends it), so a vessel heard only through AISHub, Digitraffic, or BarentsWatch has no ENI.",
+        "schema": { "type": "string" },
+        "example": "02103547"
+      },
       "tileIMO": { "name": "imo", "in": "query", "required": false, "description": "Comma-separated IMO numbers, for feeder and partner tokens: only the vessels reporting them, up to 10 for each. The cap on `mmsi` counts them too.", "schema": { "type": "string" }, "example": "9241061" },
       "tileMMSI": { "name": "mmsi", "in": "query", "required": false, "description": "Comma-separated MMSIs: only these vessels. The MMSI cap applies, as on `/v1/vessels`.", "schema": { "type": "string" }, "example": "368168720,257090090" },
       "kind": { "name": "kind", "in": "query", "required": false, "description": "Comma-separated: `vessel`, `aton` (aids to navigation), `base` (base stations), `sar` (search and rescue aircraft and distress beacons), `gear` (fishing gear). `vessel` leaves out gear and beacons. A station's kind comes from its message types (aid, base station, and SAR aircraft reports), and otherwise from what it reports about itself. A `970…`, `972…`, or `974…` MMSI sending navigational status 14, AIS-SART active, is a distress beacon (`sar`). A `979…` MMSI or a name ending in a battery level is `gear`, in practice a fishing-net buoy, and so is a voltage in the name, a buoy's name, or a 10 m square hull from a station that reports no ship type.", "schema": { "type": "string" }, "example": "vessel,sar" },
@@ -740,7 +858,7 @@
       "type": { "name": "type", "in": "query", "required": false, "description": "Comma-separated ITU ship and cargo type codes or ranges, such as `70-89` for cargo and tankers or `36,37` for sailing and pleasure craft. For an aid to navigation, the AtoN type. A vessel whose type is not yet known is type 0.", "schema": { "type": "string" }, "example": "70-89" },
       "min_sog": { "name": "min_sog", "in": "query", "required": false, "description": "Only vessels at least this fast, in knots. A vessel with no known speed is left out.", "schema": { "type": "number", "minimum": 0 }, "example": 0.5 },
       "tileMaxAge": { "name": "max_age", "in": "query", "required": false, "description": "Oldest last report to include: whole seconds, a duration such as `24h`, or `all`. Defaults to 7 days, or to `all` when `mmsi` or `imo` is given.", "schema": { "type": "string" }, "example": "24h" },
-      "max_age_moving": { "name": "max_age_moving", "in": "query", "required": false, "description": "Oldest last report to include for a vessel whose last report was under way, that is, not stationary as `/v1/vessels` defines it: whole seconds, a duration such as `2h`, or `all`. Defaults to 30 minutes for an area and to `all` for vessels named in `mmsi` or `imo`.", "schema": { "type": "string" }, "example": "all" }
+      "max_age_moving": { "name": "max_age_moving", "in": "query", "required": false, "description": "Oldest last report to include for a vessel whose last report was under way, that is, not stationary as `/v1/vessels` defines it: whole seconds, a duration such as `2h`, or `all`. Defaults to 30 minutes for an area and to `all` for vessels the request names by identifier.", "schema": { "type": "string" }, "example": "all" }
     },
     "headers": {
       "ContentLocation": { "description": "Present when the vessel was asked for by IMO: the same answer's address by MMSI, with the request's parameters other than `key`.", "schema": { "type": "string" }, "example": "/v1/vessels/538001234" }
@@ -780,8 +898,9 @@
         "content": { "text/plain": { "schema": { "type": "string" } } }
       },
       "RateLimited": {
-        "description": "Over the per-address or per-station request limit.",
-        "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited" } }
+        "description": "Over the per-address or per-station request limit, or held by a penalty. The body names the limit or the penalty and says what to do instead. Everywhere but `/v1/receive`, a caller that keeps sending after its 429s earns strikes, and each strike holds every request from it for longer: 1 minute, 5 minutes, 30 minutes, 6 hours, then 24 hours. A held request's body starts with `held:`. A client that waits for `Retry-After`, and never has more than its limit in flight at once, gets one penalty at most.",
+        "headers": { "Retry-After": { "description": "Seconds until the limit's window or the penalty ends.", "schema": { "type": "integer" } } },
+        "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited: 20 area and list queries on /v1/vessels a minute without a token. Retry in 41 s. For continuous updates subscribe to /v1/stream instead of polling. Limits and plans: https://github.com/openwatersio/aiscast/blob/main/docs/limits.md" } }
       }
     },
     "schemas": {
@@ -797,7 +916,7 @@
             "description": "Credit lines to display, one per source kind present in the features. The key is a feature's `source` value up to the first `:`. Every credit opens with \"Open Waters AIS (https://openwaters.io/ais/)\"; sources with their own terms add their credit after it.",
             "additionalProperties": { "type": "string" }
           },
-          "truncated": { "type": "boolean", "const": true, "description": "Present when a cap cut the list: a search past 50 matches, an area past 500 vessels older than 30 minutes, or an IMO number reported by more than 10 vessels." }
+          "truncated": { "type": "boolean", "const": true, "description": "Present when a cap cut the list: a search past 50 matches, an area past 500 vessels older than 30 minutes, an IMO number reported by more than 10 vessels, or an ENI reported by more than 10 vessels." }
         }
       },
       "VesselFeature": {
@@ -838,6 +957,7 @@
               "flag": { "type": "string", "description": "ISO 3166-1 alpha-2 code of the flag state, from the MMSI's maritime identification digits. Present only when the MID is known, and never for `gear`, whose MMSI no flag state assigned." },
               "imo": { "type": "integer", "description": "IMO number from the vessel's static data. Present only when sent." },
               "callsign": { "type": "string", "description": "Radio call sign. Present only when sent." },
+              "eni": { "type": "string", "description": "The eight-digit ENI, the European number of an inland vessel, from its Inland AIS static message, as broadcast and unverified. Present only when sent. A vessel has an ENI only when a source that delivers binary messages has heard its Inland AIS static message, such as volunteer stations and Kystverket; a vessel heard only through AISHub, Digitraffic or BarentsWatch has none." },
               "destination": { "type": "string", "description": "Destination as typed by the crew: a port name, a UN/LOCODE, or nothing useful. Present only when sent." },
               "eta": { "type": "string", "description": "Estimated arrival as sent, `MM-DD HH:MM` UTC, or `MM-DD` when the time is not available. AIS carries no year. Present only when sent." },
               "draught": { "type": "number", "description": "Maximum static draught, metres. Present only when sent, and never for `gear`." },
@@ -858,7 +978,7 @@
       },
       "Particulars": {
         "type": "object",
-        "description": "Particulars as registered, merged from the enrichment sources into one vocabulary. Present on `/v1/vessels/{mmsi}` when a source knows the vessel: Wikidata by the IMO from its static data, when the IMO has a valid check digit and an item; the US Coast Guard's PSIX for a US-flag vessel whose call sign and name both match a vessel it lists; the Norwegian Directorate of Fisheries' fishing vessel register (NLOD 2.0), matched the same way for a Norwegian vessel; the FCC's ship station licenses, keyed by the MMSI itself for a US vessel; Transport Canada's vessel register (Open Government Licence - Canada), by IMO for a CA-flag vessel; AMSA's list of registered Australian ships (CC BY 4.0), by IMO for an AU-flag vessel; and ISED's Canadian MMSI registry, asked on demand for heard CA-flag vessels. Merging is per field: a flag state outranks Wikidata for registered facts, except that AMSA's free-text ship type yields to Wikidata's; an empty value never wins; and `provenance` beside this object names each field's source. Registered dimensions can differ from the ones AIS reports. Every field is present only when a source has it.",
+        "description": "Particulars as registered, merged from the enrichment sources into one vocabulary. Present on `/v1/vessels/{mmsi}` when a source knows the vessel: Wikidata by the IMO from its static data, when the IMO has a valid check digit and an item; the US Coast Guard's PSIX for a US-flag vessel whose call sign and name both match a vessel it lists; the Norwegian Directorate of Fisheries' fishing vessel register (NLOD 2.0), matched the same way for a Norwegian vessel; the FCC's ship station licenses, keyed by the MMSI itself for a US vessel; Transport Canada's vessel register (Open Government Licence - Canada), by IMO for a CA-flag vessel; AMSA's list of registered Australian ships (CC BY 4.0), by IMO for an AU-flag vessel; and ISED's Canadian MMSI registry, asked on demand for heard nine-digit Canadian ship MMSIs. Merging is per field: a flag state outranks Wikidata for registered facts, except that AMSA's free-text ship type yields to Wikidata's; an empty value never wins; and `provenance` beside this object names each field's source. Registered dimensions can differ from the ones AIS reports. Every field is present only when a source has it.",
         "properties": {
           "registered_name": { "type": "string", "description": "Name as documented with the flag state, which can differ from the AIS name." },
           "identification": { "type": "string", "description": "The flag state's number for the vessel: the official number of a documented vessel, else its state registration." },
@@ -907,12 +1027,26 @@
           "duplicates": { "type": "integer", "description": "Position messages another station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },
           "vessels": { "type": "integer", "description": "Distinct MMSIs whose positions the station heard in the last 30 minutes, its own vessel left out. Counts what is binned, up to about 7 minutes behind. 0 without ClickHouse or after 10 minutes of failed reads, when `uptime_7d` is null too." },
           "vessels_24h": { "type": "integer", "description": "Distinct MMSIs whose positions the station heard in the last 24 hours, its own vessel left out. Up to about 7 minutes behind." },
+          "state": { "type": "string", "enum": ["ok", "new", "flagged"], "description": "What `flagged_24h` says of the station. `flagged`: the vessels it sent jumps for are at least 5 and at least 5% of `vessels_24h`. `disputed_vessels` does not count toward it. `new`: first heard within 7 days. A flagged station is up for review by the operator; nothing is withheld from it or its data because of the state. Absent with `flagged_24h`. Before the station's first hour is read, present only when `flagged`." },
+          "flagged_24h": {
+            "type": "object",
+            "description": "Position reports from the station that the server kept back in the current clock hour and the 23 before it, up to about 7 minutes behind, leaving out the station's own vessel as `vessels_24h` does. Absent without ClickHouse, before the station's history is read, and when the server could not read them. A few flagged vessels are normal: two vessels sharing an MMSI, or a GPS fault on one vessel, flag every report of that vessel. Compare `jump_vessels` and `disputed_vessels` with `vessels_24h`, not `jumps` with the station's messages.",
+            "required": ["late", "jumps", "jump_vessels", "disputed_vessels"],
+            "properties": {
+              "late": { "type": "integer", "description": "Reports stamped before a report the vessel had already sent, which this station delivered first. They stay out of the stream." },
+              "jumps": { "type": "integer", "description": "Positions more than 10 NM from the vessel's last at more than 120 kn. They stay out of the stream and out of tracks." },
+              "jump_vessels": { "type": "integer", "description": "Distinct vessels with a jump." },
+              "disputed_vessels": { "type": "integer", "description": "Distinct vessels this station and another station placed too far apart, whichever of the two was heard first. A station that repeats another station's report of its own vessel's jump agrees with it and is not counted. The server keeps the first position it hears, so a dispute does not say which station is right. A jump from a position the server restored at its last start names no station and is not counted." }
+            }
+          },
           "vessels_exclusive_24h": { "type": "integer", "description": "Of `vessels_24h`, the vessels no other station heard. A vessel counts whether this station delivered a message first or as a duplicate, and an aggregator's late copy of a report another station already delivered does not count as hearing it." },
           "uptime_7d": { "type": ["number", "null"], "description": "Share of hours with a position reception, from 0 to 1, over the last 7 days or since the station's first hour if later. The current hour counts once it has one. Null without ClickHouse, until the series' hourly totals have the station, while the totals are over 3 hours old, and while ClickHouse has not answered for 10 minutes." },
-          "name": { "type": "string", "description": "What to call the station: the name its operator chose when minting its token, else the name of the boat it is on. Absent when it has neither, or when moderation has locked it." },
-          "name_from": { "type": "string", "enum": ["operator", "vessel"], "description": "Where `name` came from." },
+          "name": { "type": "string", "description": "The staff-applied name, the name its operator chose, or the name of the boat it is on, in that order. Absent when none is set or when moderation has locked it." },
+          "name_from": { "type": "string", "enum": ["staff", "operator", "vessel"], "description": "Where `name` came from." },
           "mmsi": { "type": "integer", "description": "The station's own vessel, from the `!AIVDO` sentences it sends." },
           "near": { "type": "string", "description": "The town or region nearest the traffic the station hears, such as `Santa Monica, CA` or `Munster, Ireland`. Volunteer stations only. Place names from GeoNames, CC BY 4.0." },
+          "via": { "type": "string", "enum": ["mqtt", "http", "ws", "udp"], "description": "How a volunteer's station last fed: `mqtt` and `ws` over `/v1/stream`, `http` over `/v1/receive`, or `udp`. A node's stations show how the node feeds. Absent for a feed's station and for a token's station that has not fed since the server began recording it." },
+          "client": { "type": "string", "description": "The software the station last fed with, such as `AIS-catcher/0.61` or `signalk-aiscast/1.4.0`: the product and version that open the `User-Agent` of its last accepted feed request, and nothing else of that header. A `/v1/receive` post whose `User-Agent` names nothing is named by the software and version in its AIS-catcher envelope's `receiver.description`, and an MQTT connection by a client id of the form `name/version`; both count only for feeder software this server knows by name. Reported by the client and not verified. Absent when the client named itself in none of these, as AIS-catcher's MQTT feed does not by default, when moderation has locked the station's name, and always for `udp`." },
           "positions": { "type": "integer", "description": "Position messages the station delivered first, over the station's history, up to an hour behind; since the last restart while `uptime_7d` is null." },
           "first_seen": { "type": "string", "format": "date-time", "description": "The station's first hour in its history, or when this server first heard it if earlier, or while `uptime_7d` is null; for a station not heard since the server started, its first hour in the last 30 days until its history is read. During the first backfill the history is partial, so the first hour can read later than it was." },
           "last_seen": { "type": "string", "format": "date-time", "description": "The last message. For a station not heard since the server started, its last position reception the history holds, up to about 7 minutes behind, or the start of its last hour when that hour held only stale copies or the read of its last reception failed." },
@@ -964,9 +1098,26 @@
             "properties": {
               "total": { "type": "integer", "description": "Stations heard in the last 30 days; only those heard since the server started in the first minute after a start, or while the history is unavailable." },
               "active": { "type": "integer", "description": "Stations heard in the last 5 minutes." },
+              "volunteer_total": { "type": "integer", "description": "Volunteer receiver stations heard in the last 30 days, excluding government feeds and partner networks." },
+              "volunteer_active": { "type": "integer", "description": "Volunteer receiver stations heard in the last 5 minutes, excluding government feeds and partner networks." },
               "by_source": {
                 "type": "object",
                 "description": "Station counts grouped by source kind: `station` (authenticated contributors), `udp`, `mmsi`, or the upstream name.",
+                "additionalProperties": { "type": "integer" }
+              },
+              "by_via": {
+                "type": "object",
+                "description": "Volunteer station counts by `via`, how each last fed: `mqtt`, `http`, `ws`, or `udp`. Counts the same 30 days of stations as `volunteer_total`, leaving out any with no `via`, and a node's stations once together.",
+                "additionalProperties": { "type": "integer" }
+              },
+              "by_client": {
+                "type": "object",
+                "description": "Volunteer station counts by `client`, the software each last fed with, such as `AIS-catcher/0.61`, as the clients report it. A station whose client named nothing, every `udp` station and AIS-catcher's MQTT feed as it ships among them, is in `by_via` only.",
+                "additionalProperties": { "type": "integer" }
+              },
+              "by_mint": {
+                "type": "object",
+                "description": "Volunteer station counts by what asked for each station's last token: `web` for a browser page, such as the token page, or else the product and version that open the `User-Agent` of the `POST /v1/keys` or `register` request, as the request reports it. Counts stations heard in the same 30 days, a node's stations once together. A station is left out when its token request is not on record or named nothing, and when it feeds over `udp` with no token claiming it or is identified by its own vessel. The counts are of what requests report and are not checked.",
                 "additionalProperties": { "type": "integer" }
               }
             }
@@ -1040,10 +1191,10 @@
         "description": "The claims a token carries. Absent limits mean unlimited.",
         "properties": {
           "kid": { "type": "string", "description": "Issuer key id." },
-          "sub": { "type": "string", "description": "Who: a station name, partner name, or `ed25519:<pubkey>` / `mmsi:<n>` for a device." },
+          "sub": { "type": "string", "description": "Who: a station name, partner name, `ed25519:<pubkey>` or `mldsa44:<key hash>` for a key, or `mmsi:<n>` for a device." },
           "role": { "type": "string", "enum": ["personal", "feeder", "peer", "partner", "admin"] },
           "iat": { "type": "integer", "description": "Issued at, unix seconds." },
-          "exp": { "type": "integer", "description": "Expiry, unix seconds. Absent on personal tokens, which never expire." },
+          "exp": { "type": "integer", "description": "Expiry, unix seconds, or 0 for a token that never expires. A personal token has one only when the request that minted it gave a `ttl`." },
           "bbox": {
             "type": "array",
             "description": "Boxes every subscription must fit inside, each `[minLat, minLon, maxLat, maxLon]`.",
@@ -1051,6 +1202,7 @@
           },
           "cidr": { "type": "array", "description": "Source CIDRs/IPs the token may be used from. On a personal token signed with the personal issuer's key (one minted by `POST /v1/keys`), a single address is a UDP station claim like `udp` and does not limit where the token is used. An operator-minted personal token with `cidr` is still limited to it.", "items": { "type": "string" } },
           "udp": { "type": "array", "description": "Addresses whose UDP stations the token owns, set by `bind_ip`. Not a limit on where the token is used from.", "items": { "type": "string" } },
+          "udp_ids": { "type": "array", "description": "The station ids of the addresses in `udp`, as `udp:<id>`, set by `bind_ip`. The accounts service links these stations to the key's account without learning an address.", "items": { "type": "string" } },
           "conns": { "type": "integer", "description": "Concurrent WebSocket cap for this `sub`." },
           "rate": { "type": "integer", "description": "Messages per second per connection; excess is thinned." },
           "area": { "type": "integer", "description": "Total subscribed bounding-box area in square degrees. Negative means MMSI-only subscriptions." },

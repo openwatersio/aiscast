@@ -8,19 +8,33 @@ groups:
   - name: aiscast
     interval: 1m
     rules:
-      # Capacity. Plan on 4 vCPU of sustained use on the shared 8 vCPU box.
+      # Capacity on the shared 8 vCPU box. Host saturation, route latency, health and CPU steal
+      # alert separately if contention hurts the service before these sustained process-CPU thresholds.
       - alert: AiscastCPUHigh
-        expr: sum(rate(process_cpu_seconds_total{job="aiscast"}[30m])) > 2
+        expr: sum by (host) (rate(process_cpu_seconds_total{job="aiscast"}[30m])) > 4
+        keep_firing_for: 15m
         labels: {severity: warning}
         annotations:
           summary: aiscast is using {{ $value | printf "%.1f" }} vCPU over 30 minutes
-          description: Capacity is getting tight. Start planning a bigger box.
+          description: aiscast is sustaining half the host's CPU. Review load and plan capacity if the trend continues.
       - alert: AiscastCPUCritical
-        expr: sum(rate(process_cpu_seconds_total{job="aiscast"}[30m])) > 4
+        expr: sum by (host) (rate(process_cpu_seconds_total{job="aiscast"}[30m])) > 6
         labels: {severity: critical}
         annotations:
           summary: aiscast is using {{ $value | printf "%.1f" }} vCPU over 30 minutes
-          description: The box is at its sustained CPU line. Resize this week or shed load.
+          description: aiscast is sustaining three quarters of the host's CPU, leaving little headroom for ClickHouse and the system. Resize or shed load.
+      - alert: HostCPUHigh
+        expr: sum by (host) (rate(node_cpu_seconds_total{mode=~"user|system|nice|irq|softirq"}[30m])) > 6
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.host }} is using {{ $value | printf "%.1f" }} vCPU over 30 minutes'
+          description: The host is above 75% sustained CPU across aiscast, ClickHouse and the system. Check latency and the per-process panels.
+      - alert: HostCPUCritical
+        expr: sum by (host) (rate(node_cpu_seconds_total{mode=~"user|system|nice|irq|softirq"}[30m])) > 7
+        labels: {severity: critical}
+        annotations:
+          summary: '{{ $labels.host }} is using {{ $value | printf "%.1f" }} vCPU over 30 minutes'
+          description: The host is above 87.5% sustained CPU with little burst headroom. Resize or shed load now.
 
       # A deploy that regresses fan-out cost shows up as more CPU per open stream than yesterday's average.
       # The baseline spans all of yesterday so one quiet hour (restarts, a lull in ingest) cannot trip it.
@@ -81,22 +95,6 @@ groups:
           summary: '{{ $value | humanize1024 }}B of memory available on {{ $labels.host }}'
           description: The OOM killer is next. Stop any replay, then restart whichever of aiscast or ClickHouse has grown.
 
-      # MQTT sockets only publish, so they carry no fan-out cost.
-      - alert: AiscastStreamsHigh
-        expr: sum(aiscast_streams{protocol!="mqtt"}) > 600
-        for: 10m
-        labels: {severity: warning}
-        annotations:
-          summary: '{{ $value }} open streams'
-          description: Approaching the fan-out CPU ceiling for this box.
-      - alert: AiscastStreamsCritical
-        expr: sum(aiscast_streams{protocol!="mqtt"}) > 900
-        for: 10m
-        labels: {severity: critical}
-        annotations:
-          summary: '{{ $value }} open streams'
-          description: At the fan-out CPU ceiling for this box.
-
       - alert: VesselsLatencyHigh
         expr: histogram_quantile(0.99, sum by (le) (rate(aiscast_http_request_duration_seconds_bucket{route="/v1/vessels"}[5m]))) > 0.1
         for: 10m
@@ -127,20 +125,20 @@ groups:
           description: Low-zoom tiles reading the vessel record, or builds queued behind the build limit. Tile builds share the record with /v1/vessels, so its latency follows. The access log in R2 names the tiles and clients.
 
       - alert: VesselsRequestRateHigh
-        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels"}[5m])) > 30
+        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels"}[5m])) > 60
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: /v1/vessels is serving {{ $value | printf "%.0f" }} requests per second
-          description: Pollers. Identify the addresses in the Caddy log. A customer belongs on a stream; an abuser gets revoked.
+          description: Sustained request load above the normal distributed polling baseline. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
-        expr: sum(rate(aiscast_ratelimited_total[5m])) > 5
+        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track"}[5m])) > 5
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: '{{ $value | printf "%.1f" }} rate-limited requests per second'
-          description: Someone is hammering the API. Identify the addresses in the Caddy log.
+          description: Someone is hammering the API. The limit and tier labels say where; identify the addresses in the access log. Area and track refusals are left out, since pollers past those budgets are refused all day.
 
       # /health and Upptime cover total silence; these catch the big sources going away.
       - alert: EventRateLow
@@ -197,19 +195,22 @@ groups:
           summary: '{{ $value | printf "%.1f" }} ping timeouts per second'
           description: Network trouble, or a client library that never answers pings.
 
-      # 20 TB a month is included; each TB over costs €1.
+      # A 31-day month at 7 MB/s is 18.75 TB, below the included 20 TB. Overage costs €1/TB,
+      # so critical is a €10 overage budget (30 TB/month), not a capacity or relay trigger. Evaluate
+      # each host against its own allowance. The host counter is conservative: Hetzner does not bill
+      # same-zone or private-network traffic.
       - alert: EgressHigh
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 4e6
+        expr: sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
         labels: {severity: warning}
         annotations:
-          summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: A 10 TB a month pace.
+          summary: '{{ $labels.host }} egress averaged {{ $value | humanize }}B/s over 24 hours'
+          description: Above the per-server 7 MB/s warning threshold, which is 18.75 TB in a 31-day month if sustained. Check Hetzner usage and the route/client mix; same-zone and private-network traffic may be free.
       - alert: EgressCritical
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
+        expr: sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 11.2e6
         labels: {severity: critical}
         annotations:
-          summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: The pace of the 20 TB a month included traffic. Time to add relays.
+          summary: '{{ $labels.host }} egress averaged {{ $value | humanize }}B/s over 24 hours'
+          description: Above the per-server 11.2 MB/s cost threshold, which is 30 TB in a 31-day month if sustained and fully billable. Check Hetzner usage and high-egress clients; a relay is not automatic.
 
       - alert: ArchiveStagedHigh
         expr: aiscast_archive_staged_bytes > 5e9
@@ -272,12 +273,12 @@ groups:
           description: New history is not reaching vessel lookups or first_seen. Check the import lines in journalctl -u aiscast and that ClickHouse is up.
       # increase() extrapolates a whole count a little past itself, so thresholds sit halfway between counts.
       - alert: HistoryArchiveStale
-        expr: time() - aiscast_history_latest_day_timestamp_seconds{source="marinecadastre"} > 150 * 86400 or time() - aiscast_history_latest_day_timestamp_seconds{source="dma"} > 7 * 86400 or increase(aiscast_history_files_total{result="failed"}[1d]) > 3.5 or increase(aiscast_history_check_failures_total[1d]) > 2.5
+        expr: time() - aiscast_history_latest_day_timestamp_seconds{source="marinecadastre"} > 200 * 86400 or time() - aiscast_history_latest_day_timestamp_seconds{source="dma"} > 7 * 86400 or increase(aiscast_history_files_total{result="failed"}[1d]) > 3.5 or increase(aiscast_history_check_failures_total[1d]) > 2.5
         for: 6h
         labels: {severity: warning}
         annotations:
           summary: '{{ $labels.source }} history is behind or failing to load'
-          description: MarineCadastre publishes a quarter about two months after it closes, so its newest day loaded should never be five months old. DMA publishes a day three days after it ends, so its newest should never be a week old. Neither files nor the checks every six hours, which list the archive, should keep failing. The newest day reads 0 until one loads. Check the history lines in journalctl -u aiscast and history_loads in ClickHouse.
+          description: MarineCadastre publishes a quarter two to three months after it closes, so its newest day loaded can be nearly six months old in a normal cycle but should never pass 200 days. DMA publishes a day three days after it ends, so its newest should never be a week old. Neither files nor the checks every six hours, which list the archive, should keep failing. The newest day reads 0 until one loads. Check the history lines in journalctl -u aiscast and history_loads in ClickHouse.
       - alert: ClickHouseBackupStale
         # The backup's timestamp exists only on a box with the R2 keys. apply.sh sets it when backups are first on, so
         # a box whose backups never succeed alerts two days later.
@@ -478,7 +479,18 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: ISED rounds are failing and no vessel has been checked in two days
-          description: The registry endpoint is refusing every ask. journalctl -u aiscast | grep 'ised:' on the box for the error, and mind the pending bulk-access request before raising the rate.
+          description: The registry has not produced a successful answer while asks are failing. journalctl -u aiscast | grep 'ised:' on the box for the error, and mind the pending bulk-access request before raising the rate.
+
+      # A station is flagged when its impossible jumps cover at least 5 vessels and 5% of what it heard in a day.
+      # Nothing acts on that but this alert. The gauge is absent while the station figures are stale, and a
+      # station heard first for a vessel makes another's honest reports jumps, so read both stations before acting.
+      - alert: StationFlagged
+        expr: max(aiscast_stations_flagged) > 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} stations are flagged for sending impossible jumps for many vessels'
+          description: Find them with state flagged in https://ais.openwaters.io/v1/stations and compare jump_vessels with vessels_24h. Revoke a token station with REVOKED_SUBS or block a UDP station with BLOCKED_STATIONS in /etc/aiscast.env, then restart.
 
       # Every rule above reads nothing when the samples stop, so their silence needs its own alert.
       - alert: MetricsMissing

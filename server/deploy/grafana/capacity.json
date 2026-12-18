@@ -70,7 +70,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "CPU",
-      "description": "vCPU in use. The alerts fire at 2 and 4 vCPU as 30-minute means.",
+      "description": "Live process vCPU. The 4 and 6 vCPU lines are references; alerts evaluate 30-minute means.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -112,11 +112,11 @@
               },
               {
                 "color": "orange",
-                "value": 2
+                "value": 4
               },
               {
                 "color": "red",
-                "value": 4
+                "value": 6
               }
             ]
           }
@@ -422,7 +422,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Network",
-      "description": "Bytes per second on the public interface. Sent is what Hetzner bills: 20 TB a month is included. An archive backfill shows as paired sent and received spikes, since it downloads hours from R2 and uploads results. The threshold lines at 4 MB/s and 7 MB/s are the EgressHigh alert's, and they apply to the 24-hour mean.",
+      "description": "Bytes per second on non-loopback interfaces, split by host because each server has its own allowance. Sent is a conservative upper bound on billable egress: Hetzner includes 20 TB a month, then charges \u20ac1/TB, but does not bill same-zone or private-network traffic. An archive backfill shows as paired sent and received spikes. EgressHigh warns at 7 MB/s (18.75 TB in a 31-day month); EgressCritical marks a fully billable 30 TB/month, \u20ac10 overage budget at 11.2 MB/s. Both apply to each host's 24-hour mean.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -440,8 +440,8 @@
             "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(rate(node_network_transmit_bytes_total{device!=\"lo\"}[$__rate_interval]))",
-          "legendFormat": "sent"
+          "expr": "sum by (host) (rate(node_network_transmit_bytes_total{device!=\"lo\"}[$__rate_interval]))",
+          "legendFormat": "{{host}} sent"
         },
         {
           "datasource": {
@@ -449,8 +449,8 @@
             "uid": "${datasource}"
           },
           "refId": "B",
-          "expr": "sum(rate(node_network_receive_bytes_total{device!=\"lo\"}[$__rate_interval]))",
-          "legendFormat": "received"
+          "expr": "sum by (host) (rate(node_network_receive_bytes_total{device!=\"lo\"}[$__rate_interval]))",
+          "legendFormat": "{{host}} received"
         },
         {
           "datasource": {
@@ -458,8 +458,8 @@
             "uid": "${datasource}"
           },
           "refId": "C",
-          "expr": "sum(rate(node_network_transmit_bytes_total{device!=\"lo\"}[24h]))",
-          "legendFormat": "sent, 24 h mean"
+          "expr": "sum by (host) (rate(node_network_transmit_bytes_total{device!=\"lo\"}[24h]))",
+          "legendFormat": "{{host}} sent, 24 h mean"
         }
       ],
       "fieldConfig": {
@@ -486,8 +486,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "sent, 24 h mean"
+              "id": "byRegexp",
+              "options": "/.* sent, 24 h mean/"
             },
             "properties": [
               {
@@ -509,11 +509,11 @@
                     },
                     {
                       "color": "orange",
-                      "value": 4000000.0
+                      "value": 7000000.0
                     },
                     {
                       "color": "red",
-                      "value": 7000000.0
+                      "value": 11200000.0
                     }
                   ]
                 }
@@ -528,8 +528,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "received"
+              "id": "byRegexp",
+              "options": "/.* received/"
             },
             "properties": [
               {
@@ -666,8 +666,8 @@
             "uid": "${datasource}"
           },
           "refId": "D",
-          "expr": "sum(rate(aiscast_ratelimited_total[$__rate_interval]))",
-          "legendFormat": "rate limited"
+          "expr": "sum by (limit) (rate(aiscast_limit_refusals_total[$__rate_interval]))",
+          "legendFormat": "refused: {{limit}}"
         }
       ],
       "fieldConfig": {
@@ -1212,8 +1212,8 @@
     {
       "id": 18,
       "type": "timeseries",
-      "title": "Slow clients",
-      "description": "Streams closed because the client fell behind the fan-out, in the trailing 10 minutes, as SlowClientsHigh counts them. A client reconnecting into the same stall once a minute makes about 10.",
+      "title": "Stations by client",
+      "description": "Volunteer stations heard in the last 30 days by the software each last fed with, as its User-Agent, AIS-catcher envelope, or MQTT client id names it. A node's stations count once. Stations whose client names nothing, UDP senders and AIS-catcher's MQTT feed as it ships among them, are left out.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1223,6 +1223,339 @@
         "w": 12,
         "x": 12,
         "y": 64
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "aiscast_stations_by_client",
+          "legendFormat": "{{client}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Stations by transport",
+      "description": "Volunteer stations heard in the last 30 days by how each last fed: MQTT, HTTP, WebSocket publish, or UDP. A node's stations count once.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "aiscast_stations_by_via",
+          "legendFormat": "{{via}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Stations by token source",
+      "description": "Volunteer stations heard in the last 30 days by what asked for each one's token: web for a browser page such as the token page, or the software that minted its own, as its User-Agent names it. A node's stations count once. Stations with no token request on record, or whose request named nothing, are left out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "aiscast_stations_by_mint",
+          "legendFormat": "{{by}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Distinct tiles and boxes",
+      "description": "Per hour, not enforced: times an address went past the distinct tile budget (600 vessel tiles in 8 to 10 minutes) or box budget (100 area boxes on /v1/vessels and /mcp in the same window, below the feeder tier), by tier, and addresses dropped from a full table while still counting. An address crosses again only after falling to three quarters of the budget. The access log's distinct field has the count on each request.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 80
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum by (budget, tier) (increase(aiscast_distinct_crossings_total[1h]))",
+          "legendFormat": "crossed {{budget}}: {{tier}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "expr": "sum by (budget) (increase(aiscast_distinct_evicted_total[1h]))",
+          "legendFormat": "dropped from full table: {{budget}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Strikes and penalties",
+      "description": "Strikes given and requests held by escalating penalties (bans.go), and the subjects under penalty now. While aiscast_ban_enforced is 0 (BANS=log), held counts what would have been held.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 80
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum by (subject, reason) (increase(aiscast_ban_strikes_total[$__rate_interval]))",
+          "legendFormat": "strikes: {{subject}} {{reason}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "expr": "sum by (subject, mode) (increase(aiscast_ban_held_total[$__rate_interval]))",
+          "legendFormat": "held: {{subject}} ({{mode}})"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "C",
+          "expr": "sum by (subject) (aiscast_ban_penalized)",
+          "legendFormat": "under penalty: {{subject}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "^under penalty.*"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "WebSocket compression adoption",
+      "description": "Percent of open external subscribing WebSocket streams that negotiated permessage-deflate, split by host and protocol. The loopback health probe is excluded; MQTT only publishes and SSE compression happens in Caddy, so neither is included. An idle protocol is left blank. Hosts running a version without this metric are omitted rather than treated as zero adoption.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 88
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "100 * sum by (host, protocol) (aiscast_websocket_streams{compression=\"enabled\"}) / sum by (host, protocol) (aiscast_websocket_streams)",
+          "legendFormat": "{{host}} {{protocol}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": {
+            "fillOpacity": 20,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Slow clients",
+      "description": "Streams closed because the client fell behind the fan-out, in the trailing 10 minutes, as SlowClientsHigh counts them. A client reconnecting into the same stall once a minute makes about 10.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 96
       },
       "targets": [
         {

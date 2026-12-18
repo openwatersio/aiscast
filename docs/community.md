@@ -19,7 +19,9 @@ and identity.
 - **The feeder tier, automatically.** 1,000 messages in 24 hours and the token
   is a feeder token: five streams, 200 messages a second, any area, history.
   There is no application, no uptime gate, and nobody to email. Stop feeding and
-  it lapses after a day; start again and it returns.
+  it lapses after a day; start again and it returns. Stations that an
+  entitlement feed lists under one owner count together, and every token of
+  that owner gets feeder limits too.
 - **A named station** with a public page: its uptime, messages per hour, the
   vessels it hears by type and how many of them no other station heard, and
   where it hears them.
@@ -80,10 +82,7 @@ already lost the argument about whose data it is.
   consent, and own-ship position has its own separate switch.
 - **A relicensed aggregate.** Licences are per source and are never merged,
   which is why `source` is on every event. See [policy.md](policy.md).
-- **Data sold out from under contributors.** What is sold is the hosted service:
-  fan-out, history, an SLA, and permission to use it commercially. Feeders get
-  the commercial tier free, because growing the network is the coverage problem
-  anyway.
+- **Data sold out from under contributors.** Qualifying receiver contributors can use the hosted service commercially at no cost within contributor limits. [Paid plans](https://openwaters.io/ais/pricing/) cover other commercial access to the hosted service.
 
 ## Where to talk about it
 

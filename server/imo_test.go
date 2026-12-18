@@ -29,7 +29,7 @@ func heardIMO(p *Pipeline, mmsi, imo uint32, name string, age time.Duration) {
 func imoScene(t *testing.T) *Pipeline {
 	t.Helper()
 	p, _ := trackPipeline(t)
-	httpLimit = newLimiter(httpLimit.max) // package-level, so requests otherwise accumulate across tests
+	httpLimit = newLimiter("http", httpLimit.max) // package-level, so requests otherwise accumulate across tests
 	heardIMO(p, 257000001, 9241061, "OLD FLAG", 40*24*time.Hour)
 	for i := range uint32(12) {
 		heardIMO(p, 230000100+i, 1234567, fmt.Sprintf("PLACEHOLDER %d", i), time.Duration(12-i)*time.Hour)
@@ -67,8 +67,8 @@ func withKey(target, tok string) string {
 
 func TestIMOLookupNeedsTheRawFeedTier(t *testing.T) {
 	p := imoScene(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	personal, feeder, partner := imoTokens(t, p)
 	targets := []string{
 		"/v1/vessels?imo=9241061",
@@ -270,8 +270,8 @@ func TestIMOResolution(t *testing.T) {
 
 func TestIMOCountsAgainstTheMMSICap(t *testing.T) {
 	p := imoScene(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	_, _, partner := imoTokens(t, p)
 	tok := partner(3)
 	if w := get(t, p, withKey("/v1/vessels?mmsi=1,2&imo=9241061", tok)); w.Code != 200 {
@@ -602,8 +602,8 @@ func TestVesselPath(t *testing.T) {
 
 func TestCoastStationPath(t *testing.T) {
 	p := imoScene(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	heardIMO(p, 2573104, 0, "", time.Minute) // Oslo's base station, MMSI 002573104
 	if w := get(t, p, "/v1/vessels/002573104"); w.Code != 200 || !strings.Contains(w.Body.String(), `"id":2573104`) {
 		t.Errorf("padded: %d %s", w.Code, w.Body)

@@ -19,9 +19,15 @@ import (
 )
 
 func testPipeline(t *testing.T) *Pipeline {
-	allowAnon = true
-	wsConnectLimit = newLimiter(wsConnectLimit.max) // package-level, so connects otherwise accumulate across tests
-	httpLimit = newLimiter(httpLimit.max)           // and requests
+	noAuth, anonymousAccess = true, true                       // whatever the shell that runs the tests exports
+	wsConnectLimit = newLimiter("connect", wsConnectLimit.max) // package-level, so connects otherwise accumulate across tests
+	anonConnectLimit = newLimiter("connect", anonConnectLimit.max)
+	httpLimit = newLimiter("http", httpLimit.max) // and requests
+	anonAreaLimit, personalAreaLimit = newLimiter("area", anonAreaLimit.max), newLimiter("area", personalAreaLimit.max)
+	tokenAreaLimit = newLimiter("area", tokenAreaLimit.max)
+	anonTrackLimit = newLimiter("track", anonTrackLimit.max)
+	tileLimit = newLimiter("tiles", tileLimit.max)
+	distinctTiles, distinctBoxes = newDistinctBudget("tiles", distinctTiles.max), newDistinctBudget("boxes", distinctBoxes.max)
 	return newPipeline(newArchive("", nil))
 }
 
@@ -146,7 +152,7 @@ func TestReceiveHTTP(t *testing.T) {
 	}
 	select {
 	case ev := <-sub.ch:
-		if ev.Source != "station:anon" || ev.MMSI != 227006760 { // ALLOW_ANON identity
+		if ev.Source != "station:anon" || ev.MMSI != 227006760 { // INSECURE_NO_AUTH identity
 			t.Errorf("unexpected event %+v", ev)
 		}
 	case <-time.After(time.Second):
@@ -173,13 +179,18 @@ func TestV0WebSocket(t *testing.T) {
 	}
 	c.CloseNow()
 
-	c, _, err = websocket.Dial(ctx, url, nil)
+	c, _, err = websocket.Dial(ctx, url, &websocket.DialOptions{CompressionMode: websocket.CompressionContextTakeover})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.CloseNow()
-	c.Write(ctx, websocket.MessageText, []byte(`{"APIKey":"k","BoundingBoxes":[[[49,0],[50,1]]],"FilterMessageTypes":["PositionReport"]}`))
-	time.Sleep(50 * time.Millisecond) // let the server register the subscriber
+	sub := []byte(`{"APIKey":"k","BoundingBoxes":[[[49,0],[50,1]]],"FilterMessageTypes":["PositionReport"]}`)
+	const confirmed = `{"Message":{"CompressionEnabled":true},"MessageType":"SubscriptionConfirmation"}`
+	c.Write(ctx, websocket.MessageText, sub)
+	if _, msg, err = c.Read(ctx); err != nil || string(msg) != confirmed {
+		t.Fatalf("subscribe: %s %v", msg, err)
+	}
+	// no wait: the confirmation promises the subscriber is registered
 	p.Ingest(Reception{Source: "t", Station: "t", RecvTime: time.Now(), Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})
 	_, msg, err = c.Read(ctx)
 	if err != nil {
@@ -192,6 +203,10 @@ func TestV0WebSocket(t *testing.T) {
 	json.Unmarshal(msg, &env)
 	if env.MessageType != "PositionReport" || env.MetaData["MMSI"] != float64(227006760) {
 		t.Errorf("unexpected frame: %s", msg)
+	}
+	c.Write(ctx, websocket.MessageText, sub) // a resend replaces the subscription and is confirmed again
+	if _, msg, err = c.Read(ctx); err != nil || string(msg) != confirmed {
+		t.Fatalf("resubscribe: %s %v", msg, err)
 	}
 }
 
@@ -243,8 +258,8 @@ func TestVesselsSnapshot(t *testing.T) {
 }
 
 func TestUDPStationHidesIP(t *testing.T) {
-	// A fixed salt keeps the digest deterministic. With the random one an unset STATION_SALT
-	// generates, a hex digest containing "203" fails the leak check by luck about once in 350 runs.
+	// A fixed salt keeps the digest deterministic. With the random one tests
+	// start with, a hex digest containing "203" fails the leak check by luck about once in 350 runs.
 	defer func(old []byte) { stationSalt = old }(stationSalt)
 	stationSalt = []byte("aiscast-test")
 	a, b := udpStation("203.0.113.5"), udpStation("203.0.113.6")
@@ -596,8 +611,8 @@ func TestStationDetail(t *testing.T) {
 
 func TestNMEAFeed(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	kid, priv := testIssuer(t, p)
 	feeder, _ := signToken(priv, Claims{Kid: kid, Sub: "st1", Role: "feeder", Exp: time.Now().Add(time.Hour).Unix()})
 	personal, _ := signToken(priv, Claims{Kid: kid, Sub: "p", Role: "personal", Exp: time.Now().Add(time.Hour).Unix()})
@@ -739,8 +754,8 @@ func TestV1SSE(t *testing.T) {
 
 func TestV1SSERejections(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false // exercise the anonymous tier's caps rather than ALLOW_ANON's admin claims
-	defer func() { allowAnon = true }()
+	noAuth = false // exercise the anonymous tier's caps rather than INSECURE_NO_AUTH's admin claims
+	defer func() { noAuth = true }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 
@@ -781,10 +796,10 @@ func TestV1SSERejections(t *testing.T) {
 // allowance by alternating transports.
 func TestV1ConnectLimitSharedAcrossTransports(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
-	wsConnectLimit = newLimiter(1)
-	defer func() { wsConnectLimit = newLimiter(20) }()
+	noAuth = false
+	defer func() { noAuth = true }()
+	anonConnectLimit = newLimiter("connect", 1)
+	defer func() { anonConnectLimit = newLimiter("connect", anonConnectsPerMinute) }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 
@@ -806,8 +821,8 @@ func TestV1ConnectLimitSharedAcrossTransports(t *testing.T) {
 // dropped reader.
 func TestV1SSEReleasesSlots(t *testing.T) {
 	p := testPipeline(t)
-	allowAnon = false
-	defer func() { allowAnon = true }()
+	noAuth = false
+	defer func() { noAuth = true }()
 	srv := httptest.NewServer(httpHandler(p))
 	defer srv.Close()
 
@@ -1011,6 +1026,9 @@ func TestV0SlowClientCounted(t *testing.T) {
 	}
 	defer c.CloseNow()
 	c.Write(ctx, websocket.MessageText, []byte(`{"APIKey":"k","BoundingBoxes":[[[-90,-180],[90,180]]]}`))
+	if _, msg, err := c.Read(ctx); err != nil || string(msg) != `{"Message":{"CompressionEnabled":false},"MessageType":"SubscriptionConfirmation"}` {
+		t.Fatalf("subscribe without compression: %s %v", msg, err)
+	}
 
 	var sub *subscriber
 	for sub == nil && ctx.Err() == nil {

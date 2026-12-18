@@ -25,27 +25,31 @@ import (
 
 // accessLine is one request. Stream routes log once, when the stream closes, so ms is how long it stayed open.
 type accessLine struct {
-	T       string  `json:"t"`            // when the response finished, UTC
-	ID      string  `json:"id,omitempty"` // Caddy's request id, also in its access log
-	Method  string  `json:"method"`
-	Route   string  `json:"route"`           // the mux pattern; "other" when none matched
-	Path    string  `json:"path"`            // canonical: the route with numeric path values, a deep tile as its z12 ancestor
-	Z       int     `json:"z,omitempty"`     // the zoom of a tile request
-	Query   string  `json:"query,omitempty"` // without key, coordinates rounded to 0.1°
-	Status  int     `json:"status"`
-	Ms      float64 `json:"ms"`
-	Bytes   int64   `json:"bytes"`             // body bytes written; a WebSocket's frames bypass the writer
-	Net     string  `json:"net,omitempty"`     // the client's /24 or /48
-	Client  string  `json:"client,omitempty"`  // keyed hash of the client's address
-	Sub     string  `json:"sub,omitempty"`     // the verified token's subject
-	Role    string  `json:"role,omitempty"`    // and its role
-	UA      string  `json:"ua,omitempty"`      // User-Agent
-	Origin  string  `json:"origin,omitempty"`  // Origin, for browser clients
-	Referer string  `json:"referer,omitempty"` // Referer without its query, which can carry a token
+	T        string  `json:"t"`            // when the response finished, UTC
+	ID       string  `json:"id,omitempty"` // Caddy's request id, also in its access log
+	Method   string  `json:"method"`
+	Route    string  `json:"route"`           // the mux pattern; "other" when none matched
+	Path     string  `json:"path"`            // canonical: the route with numeric path values, a deep tile as its z12 ancestor
+	Z        int     `json:"z,omitempty"`     // the zoom of a tile request
+	Query    string  `json:"query,omitempty"` // without key, coordinates rounded to 0.1°
+	Status   int     `json:"status"`
+	Ms       float64 `json:"ms"`
+	Bytes    int64   `json:"bytes"`              // body bytes written; a WebSocket's frames bypass the writer
+	Net      string  `json:"net,omitempty"`      // the client's /24 or /48
+	Client   string  `json:"client,omitempty"`   // keyed hash of the client's address
+	Sub      string  `json:"sub,omitempty"`      // the verified token's subject
+	Role     string  `json:"role,omitempty"`     // and its role
+	UA       string  `json:"ua,omitempty"`       // User-Agent
+	Origin   string  `json:"origin,omitempty"`   // Origin, for browser clients
+	Referer  string  `json:"referer,omitempty"`  // Referer without its query, which can carry a token
+	Distinct int     `json:"distinct,omitempty"` // the address's distinct tiles, or area boxes, in the last 8 to 10 minutes (distinct.go)
 }
 
 // accessNote collects what the handler learns about a request's caller, for its access line.
-type accessNote struct{ sub, role string }
+type accessNote struct {
+	sub, role string
+	distinct  int
+}
 
 type accessNoteKey struct{}
 
@@ -56,6 +60,13 @@ func noteClaims(r *http.Request, c *Claims) {
 	}
 	if n, ok := r.Context().Value(accessNoteKey{}).(*accessNote); ok {
 		n.sub, n.role = c.Sub, c.Role
+	}
+}
+
+// noteDistinct notes the address's count on the distinct budget the request counted against.
+func noteDistinct(ctx context.Context, n int) {
+	if note, ok := ctx.Value(accessNoteKey{}).(*accessNote); ok {
+		note.distinct = n
 	}
 }
 
@@ -83,6 +94,7 @@ func accessLineFor(r *http.Request, n *accessNote, route string, status int, byt
 		T: end.UTC().Format(time.RFC3339Nano), Method: r.Method, Route: route, Path: r.URL.Path, Query: vals.Encode(),
 		Status: status, Ms: float64(end.Sub(start).Microseconds()) / 1000, Bytes: bytes, Sub: n.sub, Role: n.role,
 		UA: r.Header.Get("User-Agent"), Origin: r.Header.Get("Origin"), Referer: stripQuery(r.Header.Get("Referer")),
+		Distinct: n.distinct,
 	}
 	l.Path, l.Z = canonicalPath(r, route)
 	for _, s := range []*string{&l.Path, &l.Query, &l.UA, &l.Origin, &l.Referer} {
@@ -116,7 +128,7 @@ func clientNet(ip string) (network, hash string) {
 // accessParams are the query parameters the access log keeps: those the server reads, less key.
 var accessParams = map[string]bool{"around": true, "bbox": true, "class": true, "format": true, "from": true,
 	"interval": true, "kind": true, "limit": true, "max_age": true, "max_age_moving": true, "min_sog": true,
-	"imo": true, "mmsi": true, "q": true, "snapshot": true, "to": true, "type": true}
+	"eni": true, "imo": true, "mmsi": true, "q": true, "snapshot": true, "to": true, "type": true}
 
 // tokenPattern is an access token wherever it turns up: a path segment, a pasted URL, a user agent.
 var tokenPattern = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(tokenPrefix) + `[^\s/?&#"]*`)
@@ -215,10 +227,16 @@ func viaProxy(r *http.Request) bool {
 	return err == nil && net.ParseIP(host).IsLoopback()
 }
 
-// accessDir is ACCESS_DIR, local staging that mirrors the bucket's layout; "off" turns the log off.
+// accessDir is ACCESS_DIR, local staging that mirrors the bucket's layout, or "" when the server keeps no access
+// log: "off", or unset with no ACCESS_BUCKET to upload it to.
 func accessDir() string {
-	if d := env("ACCESS_DIR", "access"); d != "off" {
+	switch d := os.Getenv("ACCESS_DIR"); {
+	case d == "off":
+		return ""
+	case d != "":
 		return d
+	case os.Getenv("ACCESS_BUCKET") != "":
+		return "access"
 	}
 	return ""
 }

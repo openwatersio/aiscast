@@ -1,7 +1,7 @@
 #!/bin/sh
 # Nightly backup of the aiscast database to the backups disk on R2. The first backup of a month is full;
 # every other night is incremental against that month's full backup, so a restore needs two backups at most.
-# The bucket's lifecycle rule deletes objects after 70 days, which always leaves the current month's chain whole.
+# The bucket deletes incr- backups after 14 days and everything after 40: the full one must outlive its month.
 set -eu
 month=$(date -u +%Y-%m)
 day=$(date -u +%Y-%m-%dT%H%M)

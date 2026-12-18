@@ -124,6 +124,11 @@ func TestIndexNowRounds(t *testing.T) {
 	heardAgo(p, 257000003, "NEWEST", 60, 5, time.Hour)
 	// Not listed in the sitemap, so not submitted: an aid to navigation's MMSI.
 	heardAgo(p, 994257001, "NET 1", 60, 5, time.Minute)
+	// Listed in the sitemap, but last placed before indexNowAge: old news, so not submitted.
+	heardAgo(p, 257000004, "QUIET", 60, 5, time.Minute)
+	if _, err := p.store.db.Exec("UPDATE vessels SET pos_at = ? WHERE mmsi = 257000004", unixMs(time.Now().Add(-indexNowAge-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 
 	// A daily budget of 48 is two URLs a round: the two newest to the record go first.

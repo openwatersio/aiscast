@@ -2,8 +2,8 @@ import { createPrivateKey, generateKeyPairSync, randomUUID, sign } from "node:cr
 
 /**
  * The tests' token and the issuer that signs it, minted once per run. Every browser, render
- * and test request comes from 127.0.0.1, and the server's per-address limit of 120 requests a
- * minute would start refusing them part way through the suite. A partner token with `rpm: 0`
+ * and test request comes from 127.0.0.1, and the server's per-address request limits
+ * would start refusing them part way through the suite. A partner token with `rpm: 0`
  * has no request limit. The config runs in the runner and again in each worker, and the
  * workers inherit the runner's environment, so all of them share the one set in the runner.
  */
@@ -24,6 +24,11 @@ export function e2eAuth(): { token: string; issuer: string } {
 export function oneStreamToken(): string {
   e2eAuth();
   return mint({ sub: `e2e-one-stream-${randomUUID()}`, conns: 1 });
+}
+
+export function stationToken(sub: string): string {
+  e2eAuth();
+  return mint({ sub, role: "personal" });
 }
 
 function mint(claims: object): string {

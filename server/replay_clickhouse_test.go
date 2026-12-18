@@ -147,7 +147,7 @@ func TestReplayReplacesTheNetworksDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := all()
-	warmup := corroborationWindow + vesselTTL
+	warmup := vesselTTL
 	if err := c.replayDay(ctx, dir, day, warmup, true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestReplayKeepsUpWithSnapshots(t *testing.T) {
 	gz.Write([]byte(b.String()))
 	gz.Close()
 	f.Close()
-	if err := c.replayDay(ctx, dir, day, corroborationWindow+vesselTTL, false, true); err != nil {
+	if err := c.replayDay(ctx, dir, day, vesselTTL, false, true); err != nil {
 		t.Fatalf("replaying snapshots: %v", err)
 	}
 	if n, err := chColumn[uint64](ctx, c.conn, "SELECT count() FROM "+db+".receptions"); err != nil || n[0] < vessels*snapshots*9/10 {
@@ -455,20 +455,20 @@ func TestReplaySeedsWhatLiveHeldBeforeTheLeadIn(t *testing.T) {
 	t.Cleanup(func() { c.conn.Exec(context.Background(), "DROP DATABASE "+db); c.conn.Close() })
 
 	day := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
-	warmup := corroborationWindow + vesselTTL
+	warmup := vesselTTL
 	const mmsi = 257000001
 	// What live held: the vessel off Sicily, 5 minutes before the lead-in starts.
 	before := day.Add(-warmup - 5*time.Minute)
 	if err := c.conn.Exec(ctx, "INSERT INTO "+db+".positions_1m (mmsi, slot, cell, ts, lat6, lon6, sog10, cog10, heading, navstat, source)"+
 		" VALUES (?, ?, 0, ?, ?, ?, 0, 3600, 511, 15, 'kystverket')", mmsi, before.Truncate(time.Minute), before,
-		int32(36.74*600000), int32(14.21*600000)); err != nil {
+		int32(36.7401*600000), int32(14.2101*600000)); err != nil {
 		t.Fatal(err)
 	}
 	// An archive's later row off Gibraltar, which never passed through live's cache, so it seeds nothing.
 	archived := before.Add(2 * time.Minute)
 	if err := c.conn.Exec(ctx, "INSERT INTO "+db+".positions_1m (mmsi, slot, cell, ts, lat6, lon6, sog10, cog10, heading, navstat, source)"+
 		" VALUES (?, ?, 0, ?, ?, ?, 0, 3600, 511, 15, 'marinecadastre')", mmsi, archived.Truncate(time.Minute), archived,
-		int32(35.96*600000), int32(-5.80*600000)); err != nil {
+		int32(35.9601*600000), int32(-5.8001*600000)); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.conn.Exec(ctx, "INSERT INTO "+db+".history_loads (source, file, day, etag, complete, loaded) VALUES ('marinecadastre', 'f', ?, 'e', true, now64(3))", day); err != nil {

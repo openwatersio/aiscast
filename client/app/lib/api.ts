@@ -53,6 +53,7 @@ export interface VesselProps {
   nav_status?: number;
   flag?: string;
   imo?: number;
+  eni?: string;
   callsign?: string;
   destination?: string;
   eta?: string;
@@ -147,15 +148,20 @@ export interface Station {
   vessels: number; // last 30 minutes
   vessels_24h?: number; // optional while a server without them is still deployed
   vessels_exclusive_24h?: number; // of vessels_24h, heard by no other station
+  // position reports the server kept back in the current clock hour and the 23 before it; absent before the station's history is read and when the server could not read them
+  flagged_24h?: { late: number; jumps: number; jump_vessels: number; disputed_vessels: number };
+  state?: "ok" | "new" | "flagged"; // what flagged_24h says of the station; absent with it
   positions: number;
   first_seen: string;
   last_seen: string;
   last_age_s: number;
   bbox?: [number, number, number, number];
   name?: string;
-  name_from?: "operator" | "vessel";
+  name_from?: "staff" | "operator" | "vessel";
   mmsi?: number; // the station's own vessel
   near?: string; // the town or region nearest the traffic it hears
+  via?: "mqtt" | "http" | "ws" | "udp"; // how a volunteer's station last fed
+  client?: string; // the software it last fed with, such as "AIS-catcher/0.61"
   uptime_7d?: number | null; // share of the last 7 days' hours it sent in, 0 to 1; null while unknown
   hours?: number[]; // a station's own page only: messages in each hour of 7 days, oldest first
   hours_from?: string; // a station's own page only: the UTC hour hours starts at
@@ -281,29 +287,39 @@ export async function getStations(auth: ApiAuth): Promise<Station[] | undefined>
   return soft(get<Station[]>(auth, "/v1/stations"));
 }
 
-/** The pages of vessels the sitemap lists, each up to the 50,000 URLs a sitemap holds. */
+/**
+ * The pages of vessels the sitemap lists, each the vessels whose MMSI starts with its prefix,
+ * up to the 50,000 URLs a sitemap holds.
+ */
 export interface SitemapPages {
   page_size: number;
-  max_age_s: number;
-  pages: Array<{ vessels: number; lastmod: string }>;
+  pages: Array<{ prefix: string; vessels: number; lastmod: string }>;
 }
 
 /**
  * The list of pages has no "not found", so a 404 is unexpected and counts as an outage. Taken
- * for an empty index, it would tell crawlers there are no vessels.
+ * for an empty index, it would tell crawlers there are no vessels. So is a page without a
+ * prefix, which a server from before the prefixes would send.
  */
 export async function getSitemapPages(auth: ApiAuth): Promise<SitemapPages> {
   const pages = await get<SitemapPages>(auth, "/sitemap/vessels");
   if (!pages) throw new ApiUnavailable("/sitemap/vessels: 404");
+  if (!pages.pages.every((p) => typeof p.prefix === "string")) throw new ApiUnavailable("/sitemap/vessels: pages without a prefix");
   return pages;
 }
 
-/** One page of the sitemap's vessels, from 1. Undefined past the last page. */
+/**
+ * The sitemap's page of vessels whose MMSI starts with prefix. Undefined if no page has it. An
+ * answer without vessels is an outage: a server from before the prefixes ignores prefix and
+ * sends the list of pages, which read as no such page would be kept as a 404.
+ */
 export async function getSitemapVessels(
   auth: ApiAuth,
-  page: number,
+  prefix: string,
 ): Promise<Array<{ mmsi: number; name: string; lastmod: string }> | undefined> {
-  return (await get<{ vessels: Array<{ mmsi: number; name: string; lastmod: string }> }>(auth, `/sitemap/vessels?page=${page}`))?.vessels;
+  const page = await get<{ vessels?: Array<{ mmsi: number; name: string; lastmod: string }> }>(auth, `/sitemap/vessels?prefix=${prefix}`);
+  if (page && !Array.isArray(page.vessels)) throw new ApiUnavailable(`/sitemap/vessels?prefix=${prefix}: no vessels`);
+  return page?.vessels;
 }
 
 export async function getStation(
@@ -319,7 +335,16 @@ export async function getStation(
 
 export interface Stats {
   time: string;
-  stations: { total: number; active: number; by_source: Record<string, number> };
+  stations: {
+    total: number;
+    active: number;
+    volunteer_total: number;
+    volunteer_active: number;
+    by_source: Record<string, number>;
+    by_via: Record<string, number>; // volunteer stations by how each last fed
+    by_client: Record<string, number>; // and by the software each last fed with
+    by_mint: Record<string, number>; // and by what asked for each one's token
+  };
   vessels: {
     total: number; // every vessel the network has heard
     active: number; // heard in the last 30 minutes; with_position and by_kind describe these

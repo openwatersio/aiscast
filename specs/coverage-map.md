@@ -57,9 +57,9 @@ The map reads `station_coverage`, the same cells keyed by station as well, so th
 ### Server: `/v1/coverage/tiles`
 
 - **Loading.** Once ClickHouse connects and the backfill is done, and every hour after that, the server reads the 7 complete UTC days before today at resolutions 3 through 6. For each cell it keeps vessels a day (the window's sum of each day's distinct vessels, over the days with coverage) and days heard. Each cell's outline comes from `h3ToGeoBoundary` in the same query, so the server has no H3 code of its own. About 3 km edges at resolution 6 is finer than any receiver's range is known, and it keeps the server's copy small.
-- **Tiles.** `GET /v1/coverage/tiles/{z}/{x}/{y}` answers a Mapbox Vector Tile with one polygon layer, `coverage`: a feature per cell with `vessels` (a day, one decimal) and `days` (1 to 7). The resolution follows the zoom band: resolution 3 below z5, 4 to z6, 5 to z8, 6 above. Tiles are built on demand from the in-memory cells and cached until the next load. The response carries `Cache-Control: public, max-age=3600`.
+- **Tiles.** `GET /v1/coverage/tiles/{z}/{x}/{y}` answers a Mapbox Vector Tile with one polygon layer, `coverage`: a feature per cell with `vessels` (a day, one decimal) and `days` (1 to 7). The resolution follows the zoom band: resolution 3 below z5, 4 to z6, 5 to z8, 6 above. Tiles are built on demand from the in-memory cells and cached until the next load. The response carries `Cache-Control: public, max-age=3600`, or `private` while `ANONYMOUS_ACCESS` is off.
 - **TileJSON.** `GET /v1/coverage/tiles.json` also carries `window`, with `from`, `to`, and `days`, which the key shows.
-- **Limits.** The same tile rate limit as vessel tiles. The data is an aggregate with no vessel identity, so it needs no token and no area cap.
+- **Limits.** The same tile rate limit as vessel tiles. The data is an aggregate with no vessel identity, so it needs no token and no area cap. A server with `ANONYMOUS_ACCESS=off` asks for a token here as everywhere.
 - **Without ClickHouse** the TileJSON answers 503, and the network page leaves the map showing vessels.
 
 ### Client: `/ais/network`

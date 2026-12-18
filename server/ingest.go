@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,8 +23,39 @@ import (
 
 const maxBody = 1 << 20
 
-// allowAnon (ALLOW_ANON=1) accepts any feeder id and any v0 API key. Local development only; never set it on a public host.
-var allowAnon = os.Getenv("ALLOW_ANON") == "1"
+// noAuth (INSECURE_NO_AUTH=1) turns authentication off: a caller with no token, or with one that does not verify,
+// is an admin, and any feeder id and v0 API key is accepted. A token that verifies keeps its own role and restrictions. Local development only; never set it on a public host.
+var noAuth = os.Getenv("INSECURE_NO_AUTH") == "1"
+
+// anonymousAccess (ANONYMOUS_ACCESS: on when unset or "on", off when "off") is whether a request with no token
+// gets the anonymous tier. Off, it is refused, for a server whose data may go only to the clients its operator
+// gave a token: one that pulls a source its terms keep to the operator's own product.
+var anonymousAccess, anonymousAccessErr = parseAnonymousAccess(os.LookupEnv("ANONYMOUS_ACCESS"))
+
+// parseAnonymousAccess reads ANONYMOUS_ACCESS, as os.LookupEnv gives it. Any value but "on" or "off" is an error
+// and counts as off, so neither a misspelled "off" nor a line left empty leaves the server open; main refuses to
+// start on the error.
+func parseAnonymousAccess(s string, set bool) (bool, error) {
+	switch {
+	case !set, s == "on":
+		return true, nil
+	case s == "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("ANONYMOUS_ACCESS=%q: want on or off", s)
+}
+
+// accessConflict is why the access settings as read cannot run: an unreadable ANONYMOUS_ACCESS, or anonymous
+// access turned off on a server that INSECURE_NO_AUTH opens to everyone.
+func accessConflict() error {
+	if anonymousAccessErr != nil {
+		return anonymousAccessErr
+	}
+	if !anonymousAccess && noAuth {
+		return errors.New("ANONYMOUS_ACCESS=off with INSECURE_NO_AUTH=1: the second admits every caller as an admin")
+	}
+	return nil
+}
 
 // jsonaiscatcher is AIS-catcher's -H envelope; only the fields we use.
 type jsonaiscatcher struct {
@@ -31,6 +63,19 @@ type jsonaiscatcher struct {
 		NMEA   []string `json:"nmea"`
 		RxTime string   `json:"rxtime"` // YYYYMMDDHHMMSS UTC
 	} `json:"msgs"`
+	Receiver json.RawMessage `json:"receiver"` // read by receiverDescription, so its shape cannot refuse a post
+}
+
+// receiverDescription is the description in an envelope's receiver block, the software and its version as
+// "AIS-catcher v0.71", or "" when the block is absent or shaped otherwise.
+func receiverDescription(raw json.RawMessage) string {
+	var r struct {
+		Description string `json:"description"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return ""
+	}
+	return r.Description
 }
 
 // serveReceive accepts AIS-catcher HTTP output (jsonaiscatcher JSON, or plain NMEA lines), optionally gzip'd.
@@ -50,7 +95,7 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := c.Sub
-	if p.limited(w, receiveLimit, id) {
+	if p.limited(w, receiveLimit, id, banWho{}) { // ingest, like UDP and publish, is never struck: a feeder past its limit loses posts
 		return
 	}
 	var rd io.Reader = http.MaxBytesReader(w, r.Body, maxBody)
@@ -69,16 +114,29 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	src := stationSource(id)
+	lines := 0 // sentences handed to ingest: a post with none says nothing about how the station feeds
+	client := clientProduct(r.Header.Get("User-Agent"))
 	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
-		if !p.ingestCatcher(src, body, now) {
+		n, receiver, ok := p.ingestCatcherLines(src, body, now)
+		if !ok {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
+		}
+		lines = n
+		if client == "" { // AIS-catcher sends no User-Agent and names itself in the envelope
+			client = receiverProduct(receiver)
 		}
 	} else {
 		sc := bufio.NewScanner(bytes.NewReader(body))
 		for sc.Scan() {
 			p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: sc.Text()})
+			if strings.TrimSpace(sc.Text()) != "" {
+				lines++
+			}
 		}
+	}
+	if lines > 0 {
+		p.names.noteFeed(src, "http", client)
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -89,13 +147,21 @@ func stationSource(sub string) string { return "station:" + sub }
 
 // ingestCatcher archives and ingests one jsonaiscatcher envelope; replay feeds archived envelopes back here.
 func (p *Pipeline) ingestCatcher(src string, body []byte, now time.Time) bool {
+	_, _, ok := p.ingestCatcherLines(src, body, now)
+	return ok
+}
+
+// ingestCatcherLines is ingestCatcher that also counts the sentences the envelope carried and returns its
+// receiver description.
+func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (lines int, receiver string, ok bool) {
 	var env jsonaiscatcher
 	if err := json.Unmarshal(body, &env); err != nil {
-		return false
+		return 0, "", false
 	}
-	now, ok := p.admit(now)
+	receiver = receiverDescription(env.Receiver)
+	now, ok = p.admit(now)
 	if !ok {
-		return true // shutting down: dropped from both archives, never half recorded
+		return 0, receiver, true // shutting down: dropped from both archives, never half recorded
 	}
 	defer p.release()
 	if shadowSample("catcher") {
@@ -106,21 +172,41 @@ func (p *Pipeline) ingestCatcher(src string, body []byte, now time.Time) bool {
 		st, _ := time.Parse("20060102150405", m.RxTime)
 		for _, line := range m.NMEA {
 			p.ingestLine(Reception{Source: src, Station: src, RecvTime: now, SourceTime: st, Body: line})
+			if strings.TrimSpace(line) != "" {
+				lines++
+			}
 		}
 	}
-	return true
+	return lines, receiver, true
 }
 
-// stationSalt keys the UDP station ids. STATION_SALT keeps them stable across restarts; unset = per-boot random.
+// stationSalt keys the UDP station ids and the access log's client hashes. main replaces this random one with
+// STATION_SALT, or with the salt kept in a file, so the ids stay the same across restarts.
 var stationSalt = func() []byte {
-	if s := os.Getenv("STATION_SALT"); s != "" {
-		return []byte(s)
-	}
 	b := make([]byte, 16)
 	rand.Read(b)
-	log.Printf("STATION_SALT unset: UDP station ids change on restart")
 	return b
 }()
+
+// loadStationSalt reads the salt kept at path, making one on first start.
+func loadStationSalt(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		raw := make([]byte, 16)
+		rand.Read(raw)
+		b = []byte(hex.EncodeToString(raw))
+		if err = writeSynced(path+".tmp", b); err == nil {
+			err = os.Rename(path+".tmp", path) // whole or absent, as the node key is
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if b = bytes.TrimSpace(b); len(b) < 16 {
+		return nil, fmt.Errorf("%s: too short to be a station salt", path)
+	}
+	return b, nil
+}
 
 // udpStation names a UDP sender without exposing its address: station ids appear in public responses.
 func udpStation(ip string) string {
@@ -197,7 +283,7 @@ func serveUDP(p *Pipeline, l *udpListener, pc net.PacketConn) {
 		now := time.Now()
 		for _, line := range strings.Split(string(buf[:n]), "\n") {
 			if !udpLimit.allow(ip) {
-				p.stats.rateLimited.Add(1)
+				p.refuse("udp", "")
 				break
 			}
 			p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line})
