@@ -7,14 +7,17 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,17 +27,69 @@ var (
 	aishubHistoryAPI      = "https://huggingface.co/api/datasets/AISDataPortal/DB/tree/" + aishubHistoryRevision
 	aishubHistoryResolve  = "https://huggingface.co/datasets/AISDataPortal/DB/resolve/" + aishubHistoryRevision
 	aishubHistoryFile     = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})_ais\.parquet$`)
+	aishubHistoryOID      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	aishubHistoryNext     = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="next"`)
-	aishubHistoryExpected = struct {
-		files, before, overlap int
-		first, last            string
-	}{290, 220, 70, "2025-08-21", "2026-10-28"}
 	aishubHistoryKnownBad = map[string]string{
 		"2025-08-22_ais.parquet": "ef49c103bdf91125dc2d3ac41ebcf1c575cfc19962fc34dafd4210acbf76eec8",
 		"2025-08-23_ais.parquet": "39fb300b718f7e38e00268c0096d5d3a5391d9a2c3c5851f79cc14b455394638",
 		"2025-08-24_ais.parquet": "f7841c6401fb5248300e8be440af8ec92802c3a840fab03bbf67604e12534a4c",
 	}
+	// aishubHistoryCatalog is the one source of truth for what the pinned revision lists: each file with its
+	// LFS size and sha256. The listing must match it exactly, so a file added, dropped, or swapped upstream
+	// stops the load instead of being read as the corpus.
+	aishubHistoryCatalog = mustAISHubHistoryCatalog(aishubHistoryCatalogTSV)
 )
+
+// aishubHistoryCatalogTSV was generated from the Hugging Face tree API at aishubHistoryRevision (recursive=false,
+// expand=true, every page) as path, LFS size, LFS oid; regenerate it only with a new revision.
+//
+//go:embed aishub_history_catalog.tsv
+var aishubHistoryCatalogTSV string
+
+type aishubHistoryPin struct {
+	path string
+	size int64
+	oid  string
+}
+
+func mustAISHubHistoryCatalog(tsv string) map[string]aishubHistoryPin {
+	catalog, err := parseAISHubHistoryCatalog(tsv)
+	if err != nil {
+		panic(err)
+	}
+	return catalog
+}
+
+// parseAISHubHistoryCatalog reads tab-separated path, size, and sha256 lines. A repeated path or day is an error,
+// because the catalog has one object per date.
+func parseAISHubHistoryCatalog(tsv string) (map[string]aishubHistoryPin, error) {
+	catalog := map[string]aishubHistoryPin{}
+	days := map[string]bool{}
+	for line := range strings.Lines(tsv) {
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("AISHub history catalog line %q: want path, size, oid", line)
+		}
+		m := aishubHistoryFile.FindStringSubmatch(fields[0])
+		size, err := strconv.ParseInt(fields[1], 10, 64)
+		if m == nil || err != nil || size <= 0 || !aishubHistoryOID.MatchString(fields[2]) {
+			return nil, fmt.Errorf("AISHub history catalog line %q is malformed", line)
+		}
+		if _, dup := catalog[fields[0]]; dup || days[m[1]] {
+			return nil, fmt.Errorf("AISHub history catalog repeats %s", fields[0])
+		}
+		days[m[1]] = true
+		catalog[fields[0]] = aishubHistoryPin{fields[0], size, fields[2]}
+	}
+	if len(catalog) == 0 {
+		return nil, fmt.Errorf("AISHub history catalog is empty")
+	}
+	return catalog, nil
+}
 
 // The corpus has used integers and floats, nanosecond and microsecond timestamps, ordinary and large strings,
 // and nullable provider-error columns. Reading the useful columns into one nullable schema accepts those physical
@@ -48,11 +103,18 @@ func aishubHistory(from time.Time) historySource {
 	return historySource{name: "aishub:history", table: "aishub_history", from: from, read: aishubHistoryRead, list: aishubHistoryList}
 }
 
-func aishubHistoryFrom() time.Time {
-	if t, err := time.Parse("2006-01-02", os.Getenv("AISHUB_HISTORY_FROM")); err == nil {
-		return t
+// aishubHistoryFrom is the first day to load. A blank setting is the corpus start; a value that is not a date is
+// an error, since a mistyped limit must not widen the load to the whole corpus.
+func aishubHistoryFrom() (time.Time, error) {
+	v := os.Getenv("AISHUB_HISTORY_FROM")
+	if v == "" {
+		return time.Date(2025, 8, 21, 0, 0, 0, 0, time.UTC), nil
 	}
-	return time.Date(2025, 8, 21, 0, 0, 0, 0, time.UTC)
+	t, err := time.Parse("2006-01-02", v)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("AISHUB_HISTORY_FROM %q is not a YYYY-MM-DD date", v)
+	}
+	return t, nil
 }
 
 func aishubHistoryRead(f historyFile) string {
@@ -159,22 +221,32 @@ func aishubHistoryList(ctx context.Context) ([]historyFile, error) {
 			next = strings.ReplaceAll(m[1], "&amp;", "&")
 		}
 	}
-	var before, overlap int
+	// The pinned revision never changes, so any difference from the committed catalog is a wrong or tampered
+	// listing: a missing, extra, resized, or re-hashed object. A partial or substituted corpus must not load.
+	var problems []string
 	for _, f := range files {
-		if f.day.Before(time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)) {
-			before++
-		} else {
-			overlap++
+		pin, ok := aishubHistoryCatalog[f.name]
+		switch {
+		case !ok:
+			problems = append(problems, "unexpected "+f.name)
+		case pin.size != f.size || pin.oid != f.etag:
+			problems = append(problems, fmt.Sprintf("%s is %d bytes %s, want %d bytes %s", f.name, f.size, f.etag, pin.size, pin.oid))
 		}
 	}
-	if len(files) != aishubHistoryExpected.files || before != aishubHistoryExpected.before || overlap != aishubHistoryExpected.overlap {
-		return nil, fmt.Errorf("AISHub history catalog has %d files (%d before archive, %d overlapping), want %d (%d, %d)",
-			len(files), before, overlap, aishubHistoryExpected.files, aishubHistoryExpected.before, aishubHistoryExpected.overlap)
+	for _, name := range slices.Sorted(maps.Keys(aishubHistoryCatalog)) {
+		if !seenFiles[name] {
+			problems = append(problems, "missing "+name)
+		}
+	}
+	if len(problems) > 0 {
+		more := ""
+		if len(problems) > 5 {
+			more = fmt.Sprintf("; and %d more", len(problems)-5)
+			problems = problems[:5]
+		}
+		return nil, fmt.Errorf("AISHub history listing differs from the pinned catalog at %s (%d listed, %d expected): %s%s",
+			aishubHistoryRevision, len(files), len(aishubHistoryCatalog), strings.Join(problems, "; "), more)
 	}
 	slices.SortFunc(files, func(a, b historyFile) int { return a.day.Compare(b.day) })
-	if files[0].day.Format("2006-01-02") != aishubHistoryExpected.first || files[len(files)-1].day.Format("2006-01-02") != aishubHistoryExpected.last {
-		return nil, fmt.Errorf("AISHub history catalog spans %s through %s, want %s through %s", files[0].day.Format("2006-01-02"),
-			files[len(files)-1].day.Format("2006-01-02"), aishubHistoryExpected.first, aishubHistoryExpected.last)
-	}
 	return files, nil
 }

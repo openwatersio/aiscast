@@ -16,13 +16,65 @@ import (
 func TestAISHubHistoryFrom(t *testing.T) {
 	t.Setenv("AISHUB_HISTORY_FROM", "")
 	want := time.Date(2025, 8, 21, 0, 0, 0, 0, time.UTC)
-	if got := aishubHistoryFrom(); !got.Equal(want) {
-		t.Fatalf("default from = %s, want %s", got, want)
+	if got, err := aishubHistoryFrom(); err != nil || !got.Equal(want) {
+		t.Fatalf("default from = %s, %v, want %s", got, err, want)
 	}
 	t.Setenv("AISHUB_HISTORY_FROM", "2026-01-02")
-	if got := aishubHistoryFrom(); got.Format("2006-01-02") != "2026-01-02" {
-		t.Fatalf("configured from = %s", got)
+	if got, err := aishubHistoryFrom(); err != nil || got.Format("2006-01-02") != "2026-01-02" {
+		t.Fatalf("configured from = %s, %v", got, err)
 	}
+	for _, bad := range []string{"2026-11-31", "yesterday", "2026-1-2", "2026-01-02T00:00:00Z"} {
+		t.Setenv("AISHUB_HISTORY_FROM", bad)
+		if got, err := aishubHistoryFrom(); err == nil {
+			t.Errorf("%q accepted as %s", bad, got)
+		}
+	}
+}
+
+func TestAISHubHistoryNeedsAnExplicitOne(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "0": false, "false": false, "off": false, "1": true} {
+		t.Setenv("AISHUB_HISTORY", value)
+		if got := upstreamOn("AISHUB_HISTORY"); got != want {
+			t.Errorf("AISHUB_HISTORY=%q enabled=%v, want %v", value, got, want)
+		}
+	}
+}
+
+// withAISHubCatalog points the listing at a fake server and a small pinned catalog for one test.
+func withAISHubCatalog(t *testing.T, api, resolve, tsv string) {
+	t.Helper()
+	wasAPI, wasResolve, wasCatalog := aishubHistoryAPI, aishubHistoryResolve, aishubHistoryCatalog
+	catalog, err := parseAISHubHistoryCatalog(tsv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aishubHistoryAPI, aishubHistoryResolve, aishubHistoryCatalog = api, resolve, catalog
+	t.Cleanup(func() { aishubHistoryAPI, aishubHistoryResolve, aishubHistoryCatalog = wasAPI, wasResolve, wasCatalog })
+}
+
+const (
+	sha1ID    = "1111111111111111111111111111111111111111111111111111111111111111"
+	sha2ID    = "2222222222222222222222222222222222222222222222222222222222222222"
+	shaBadID  = "ef49c103bdf91125dc2d3ac41ebcf1c575cfc19962fc34dafd4210acbf76eec8"
+	otherID   = "3333333333333333333333333333333333333333333333333333333333333333"
+	smallPins = "2025-08-21_ais.parquet\t16488512\t" + sha1ID + "\n" +
+		"2025-08-22_ais.parquet\t64487424\t" + shaBadID + "\n" +
+		"2025-08-25_ais.parquet\t1234\t" + sha2ID + "\n"
+)
+
+func lfsEntry(path string, size int64, oid string) string {
+	return fmt.Sprintf(`{"type":"file","path":%q,"oid":"pointer","size":133,"lfs":{"oid":%q,"size":%d}}`, path, oid, size)
+}
+
+// aishubListing serves entries as one page and lists with the small catalog pinned.
+func aishubListing(t *testing.T, tsv string, entries ...string) ([]historyFile, error) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "["+strings.Join(entries, ",")+"]")
+	}))
+	t.Cleanup(srv.Close)
+	withAISHubCatalog(t, srv.URL, srv.URL+"/resolve", tsv)
+	return aishubHistoryList(context.Background())
 }
 
 func TestAISHubHistoryListsEveryPageAndKeepsGaps(t *testing.T) {
@@ -31,29 +83,16 @@ func TestAISHubHistoryListsEveryPageAndKeepsGaps(t *testing.T) {
 		switch r.URL.Query().Get("cursor") {
 		case "":
 			w.Header().Set("Link", "<"+srv.URL+"?cursor=next>; rel=\"next\"")
-			fmt.Fprint(w, `[
-				{"type":"file","path":"2025-08-21_ais.parquet","oid":"pointer-1","size":133,"lfs":{"oid":"sha-1","size":16488512}},
-				{"type":"file","path":"README.md","oid":"readme","size":10}
-			]`)
+			fmt.Fprint(w, "["+lfsEntry("2025-08-21_ais.parquet", 16488512, sha1ID)+`,
+				{"type":"file","path":"README.md","oid":"readme","size":10}]`)
 		case "next":
-			fmt.Fprint(w, `[
-				{"type":"file","path":"2025-08-25_ais.parquet","oid":"pointer-2","size":133,"lfs":{"oid":"sha-2","size":1234}},
-				{"type":"file","path":"2025-08-22_ais.parquet","oid":"pointer-bad","size":64487424,"lfs":{"oid":"sha-bad","size":64487424}}
-			]`)
+			fmt.Fprint(w, "["+lfsEntry("2025-08-25_ais.parquet", 1234, sha2ID)+","+lfsEntry("2025-08-22_ais.parquet", 64487424, shaBadID)+"]")
 		default:
 			http.Error(w, "unexpected cursor", http.StatusBadRequest)
 		}
 	}))
 	defer srv.Close()
-	wasAPI, wasResolve, wasExpected := aishubHistoryAPI, aishubHistoryResolve, aishubHistoryExpected
-	aishubHistoryAPI, aishubHistoryResolve = srv.URL, srv.URL+"/resolve"
-	aishubHistoryExpected = struct {
-		files, before, overlap int
-		first, last            string
-	}{3, 3, 0, "2025-08-21", "2025-08-25"}
-	defer func() {
-		aishubHistoryAPI, aishubHistoryResolve, aishubHistoryExpected = wasAPI, wasResolve, wasExpected
-	}()
+	withAISHubCatalog(t, srv.URL, srv.URL+"/resolve", smallPins)
 
 	files, err := aishubHistoryList(context.Background())
 	if err != nil {
@@ -66,14 +105,17 @@ func TestAISHubHistoryListsEveryPageAndKeepsGaps(t *testing.T) {
 	for _, f := range files {
 		byName[f.name] = f
 	}
-	if f := byName["2025-08-21_ais.parquet"]; f.etag != "sha-1" || f.size != 16488512 || f.url != srv.URL+"/resolve/2025-08-21_ais.parquet" {
+	if f := byName["2025-08-21_ais.parquet"]; f.etag != sha1ID || f.size != 16488512 || f.url != srv.URL+"/resolve/2025-08-21_ais.parquet" {
 		t.Errorf("LFS metadata: %+v", f)
 	}
 	if _, ok := byName["2025-08-23_ais.parquet"]; ok {
 		t.Error("a missing day was fabricated")
 	}
-	if _, ok := byName["2025-08-22_ais.parquet"]; !ok {
-		t.Error("a listed corrupt file was hidden instead of being left to fail visibly")
+	if f, ok := byName["2025-08-22_ais.parquet"]; !ok || !f.knownBad {
+		t.Errorf("a listed corrupt file was hidden or not marked known bad: %+v", f)
+	}
+	if files[0].name != "2025-08-21_ais.parquet" || files[2].name != "2025-08-25_ais.parquet" {
+		t.Errorf("files are not in day order: %+v", files)
 	}
 }
 
@@ -85,30 +127,86 @@ func TestAISHubHistoryListingFailureReturnsNoPartialCatalog(t *testing.T) {
 			return
 		}
 		w.Header().Set("Link", "<"+srv.URL+"?cursor=next>; rel=\"next\"")
-		fmt.Fprint(w, `[{"type":"file","path":"2025-08-21_ais.parquet","oid":"one","size":1}]`)
+		fmt.Fprint(w, "["+lfsEntry("2025-08-21_ais.parquet", 16488512, sha1ID)+"]")
 	}))
 	defer srv.Close()
-	was := aishubHistoryAPI
-	aishubHistoryAPI = srv.URL
-	defer func() { aishubHistoryAPI = was }()
+	withAISHubCatalog(t, srv.URL, srv.URL+"/resolve", smallPins)
 	if files, err := aishubHistoryList(context.Background()); err == nil || len(files) != 0 {
 		t.Fatalf("partial catalog returned: files=%+v err=%v", files, err)
 	}
 }
 
 func TestAISHubHistoryRejectsDuplicateFiles(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[
-			{"type":"file","path":"2025-08-21_ais.parquet","oid":"one","size":1},
-			{"type":"file","path":"2025-08-21_ais.parquet","oid":"one","size":1}
-		]`)
-	}))
-	defer srv.Close()
-	was := aishubHistoryAPI
-	aishubHistoryAPI = srv.URL
-	defer func() { aishubHistoryAPI = was }()
-	if files, err := aishubHistoryList(context.Background()); err == nil || files != nil {
+	one := lfsEntry("2025-08-21_ais.parquet", 16488512, sha1ID)
+	if files, err := aishubListing(t, smallPins, one, one); err == nil || files != nil {
 		t.Fatalf("duplicate catalog returned: files=%+v err=%v", files, err)
+	}
+}
+
+func TestAISHubHistoryRejectsADifferentCatalog(t *testing.T) {
+	a := lfsEntry("2025-08-21_ais.parquet", 16488512, sha1ID)
+	b := lfsEntry("2025-08-22_ais.parquet", 64487424, shaBadID)
+	c := lfsEntry("2025-08-25_ais.parquet", 1234, sha2ID)
+	for _, tc := range []struct {
+		name    string
+		entries []string
+		want    string
+	}{
+		{"missing path", []string{a, b}, "missing 2025-08-25_ais.parquet"},
+		{"extra path", []string{a, b, c, lfsEntry("2025-08-26_ais.parquet", 5, otherID)}, "unexpected 2025-08-26_ais.parquet"},
+		{"second object for a date", []string{a, b, c, lfsEntry("copy/2025-08-21_ais.parquet", 16488512, sha1ID)}, "unexpected copy/2025-08-21_ais.parquet"},
+		{"replaced path", []string{a, b, lfsEntry("2025-08-26_ais.parquet", 1234, sha2ID)}, "missing 2025-08-25_ais.parquet"},
+		{"changed size", []string{a, b, lfsEntry("2025-08-25_ais.parquet", 1235, sha2ID)}, "2025-08-25_ais.parquet is 1235 bytes"},
+		{"changed oid", []string{a, lfsEntry("2025-08-22_ais.parquet", 64487424, otherID), c}, "2025-08-22_ais.parquet is 64487424 bytes " + otherID},
+		{"not an LFS object", []string{a, b, `{"type":"file","path":"2025-08-25_ais.parquet","oid":"pointer","size":1234}`}, "2025-08-25_ais.parquet is 1234 bytes pointer"},
+		{"nothing listed", nil, "missing 2025-08-21_ais.parquet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, err := aishubListing(t, smallPins, tc.entries...)
+			if err == nil || files != nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("different catalog accepted or misreported: files=%+v err=%v, want %q", files, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAISHubHistoryCatalogParsesOnlyWholeLines(t *testing.T) {
+	for name, tsv := range map[string]string{
+		"empty":         "",
+		"short line":    "2025-08-21_ais.parquet\t1\n",
+		"bad name":      "day.parquet\t1\t" + sha1ID + "\n",
+		"bad size":      "2025-08-21_ais.parquet\tx\t" + sha1ID + "\n",
+		"bad oid":       "2025-08-21_ais.parquet\t1\tABC\n",
+		"repeated path": "2025-08-21_ais.parquet\t1\t" + sha1ID + "\n2025-08-21_ais.parquet\t1\t" + sha1ID + "\n",
+	} {
+		if _, err := parseAISHubHistoryCatalog(tsv); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The committed catalog is the pinned revision as listed on 2026-12-18: 290 daily files with published gaps.
+func TestAISHubHistoryPinnedCatalog(t *testing.T) {
+	var total int64
+	var before, overlap int
+	first, last := "9999", ""
+	for name, pin := range aishubHistoryCatalog {
+		total += pin.size
+		day := name[:10]
+		if day < "2026-08-20" {
+			before++
+		} else {
+			overlap++
+		}
+		first, last = min(first, day), max(last, day)
+	}
+	if len(aishubHistoryCatalog) != 290 || total != 65054579550 || before != 220 || overlap != 70 || first != "2025-08-21" || last != "2026-10-28" {
+		t.Errorf("catalog: %d files, %d bytes, %d before, %d overlap, %s through %s", len(aishubHistoryCatalog), total, before, overlap, first, last)
+	}
+	for name, oid := range aishubHistoryKnownBad {
+		if pin, ok := aishubHistoryCatalog[name]; !ok || pin.oid != oid {
+			t.Errorf("known-bad %s is not in the catalog at that hash: %+v", name, pin)
+		}
 	}
 }
 
@@ -369,5 +467,85 @@ func TestAISHubHistoryLoadsDirtyRowsMatchesOverlapAndReruns(t *testing.T) {
 	}
 	if err := conn.conn.QueryRow(ctx, "SELECT count() FROM "+db+".receptions WHERE source = 'aishub:history'").Scan(&count); err != nil || count != 5 {
 		t.Errorf("empty replacement erased the loaded day: count=%d err=%v", count, err)
+	}
+
+	// A file whose rows are all valid vessels without a usable position (not available, (0, 0), or not
+	// finite) has no receptions to give: it is rejected before it deletes the loaded day or its statics.
+	fixture = aishubHistoryFixture(
+		"367567110,2026-08-19 12:00:00.000,91,181,90,5,100,0,8678968,CETACEA,WDG7421,70,100,20,8,7,7.4,BOSTON,08-20 14:30",
+		"367567111,2026-08-19 13:00:00.000,0,0,90,5,100,0,9123456,NULL ISLAND,NOPOS,60,20,5,3,2,3.1,NOWHERE,08-20 10:00",
+	)
+	etag = "unplaced"
+	failures = stats.failed[s.name].Load()
+	if err := conn.loadHistory(ctx, s, stats); err != nil {
+		t.Fatal(err)
+	}
+	if stats.failed[s.name].Load() != failures+1 {
+		t.Errorf("all-unplaced replacement was not reported failed")
+	}
+	if err := conn.conn.QueryRow(ctx, "SELECT count() FROM "+db+".receptions WHERE source = 'aishub:history'").Scan(&count); err != nil || count != 5 {
+		t.Errorf("all-unplaced replacement erased the loaded day: count=%d err=%v", count, err)
+	}
+	if err := conn.conn.QueryRow(ctx, "SELECT count() FROM "+db+".statics FINAL WHERE source = 'aishub:history' AND mmsi = 367567110 AND name = 'CETACEA'").Scan(&count); err != nil || count != 1 {
+		t.Errorf("all-unplaced replacement erased the loaded day's statics: count=%d err=%v", count, err)
+	}
+	var unplacedComplete bool
+	var unplacedRead, unplacedCount uint64
+	if err := conn.conn.QueryRow(ctx, "SELECT complete, read, unplaced FROM "+db+".history_loads FINAL WHERE source = 'aishub:history' AND file = '2026-08-19_ais.parquet'").
+		Scan(&unplacedComplete, &unplacedRead, &unplacedCount); err != nil {
+		t.Fatal(err)
+	}
+	if unplacedComplete || unplacedRead != 2 || unplacedCount != 2 {
+		t.Errorf("all-unplaced attempt: complete=%v read=%d unplaced=%d", unplacedComplete, unplacedRead, unplacedCount)
+	}
+}
+
+// A bad-clock live copy at the same millisecond keeps its byte: the positions view groups a transmission by time
+// and byte before it drops the bad ones, so a historical row that reused the byte would vanish with it.
+func TestAISHubHistoryLeavesTheByteOfABadClockCopy(t *testing.T) {
+	url := os.Getenv("CLICKHOUSE_TEST_URL")
+	if url == "" {
+		t.Skip("CLICKHOUSE_TEST_URL is not set")
+	}
+	ctx := context.Background()
+	db := fmt.Sprintf("aiscast_test_%d", time.Now().UnixNano())
+	conn, err := openClickHouse(ctx, strings.TrimRight(url, "/")+"/"+db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.conn.Exec(ctx, "DROP DATABASE "+db); conn.conn.Close() })
+
+	day := time.Date(2026, 8, 19, 0, 0, 0, 0, time.UTC)
+	at := day.Add(12 * time.Hour)
+	lat6, lon6 := int32(math.Round(42*600000)), int32(math.Round(-70*600000))
+	taken := discOf(eventID(fmt.Sprint("aishub:history", 367567110, at.UnixMilli(), lat6, lon6)))
+	live := trackPoint{mmsi: 367567110, ts: at, txAt: at, txDisc: taken, lat6: lat6 + 100000, lon6: lon6, sog10: 10, cog10: 900, heading: 90,
+		source: "kystverket", station: "kystverket", recv: at.Add(41 * time.Hour), clockBad: true, implausible: true}
+	if err := conn.insert(ctx, "live", []trackPoint{live}); err != nil {
+		t.Fatal(err)
+	}
+	var liveAccepted bool
+	if err := conn.conn.QueryRow(ctx, "SELECT accepted FROM "+db+".receptions WHERE source = 'kystverket'").Scan(&liveAccepted); err != nil || !liveAccepted {
+		t.Fatalf("the bad-clock copy must be an accepted row for this test to mean anything: accepted=%v err=%v", liveAccepted, err)
+	}
+
+	fixture := aishubHistoryFixture("367567110,2026-08-19 12:00:00.000,42,-70,90,5,100,0,9123456,BOAT,CALL,60,20,5,3,2,3.1,NOWHERE,08-20 10:00")
+	s := aishubHistory(day)
+	s.read = func(historyFile) string {
+		return aishubHistorySelect("format('CSVWithNames', " + sqlString(aishubHistoryColumns) + ", " + sqlString(fixture) + ")")
+	}
+	s.list = func(context.Context) ([]historyFile, error) {
+		return []historyFile{{name: "2026-08-19_ais.parquet", day: day, size: 1, etag: "one"}}, nil
+	}
+	if err := conn.loadHistory(ctx, s, newHistoryStats([]historySource{s})); err != nil {
+		t.Fatal(err)
+	}
+	var disc uint8
+	var accepted bool
+	if err := conn.conn.QueryRow(ctx, "SELECT tx_disc, accepted FROM "+db+".receptions WHERE source = 'aishub:history'").Scan(&disc, &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if disc == taken || !accepted {
+		t.Errorf("historical row took the bad-clock copy's byte %d or was not accepted: tx_disc=%d accepted=%v", taken, disc, accepted)
 	}
 }

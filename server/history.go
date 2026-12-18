@@ -341,8 +341,9 @@ func (c *chConn) loadHistoryFile(ctx context.Context, s historySource, f history
 	if err := record(false, read, read-placed, placed-distinct, 0, 0, 0); err != nil {
 		return 0, err
 	}
-	if read == 0 || known == 0 {
-		return 0, fmt.Errorf("staged file has %d rows, %d with a valid vessel and named UTC day", read, known)
+	// A file with no placed position has no receptions to give, so on a replacement it must not reach the delete.
+	if placed == 0 {
+		return 0, fmt.Errorf("staged file has %d rows, %d with a valid vessel and named UTC day, none with a usable position", read, known)
 	}
 	if again {
 		if err := exec("DELETE FROM "+db+".receptions WHERE source = ? AND ts >= toDateTime64(?, 3, 'UTC') AND ts < toDateTime64(?, 3, 'UTC') + INTERVAL 1 DAY", s.name, day, day); err != nil {
@@ -408,7 +409,7 @@ type archiveRow struct {
 	sog10, cog10, heading uint16
 	navstat               uint8
 	disc                  uint8 // a live transmission's
-	still, bad            bool  // a live transmission's verdicts
+	still, bad            bool  // a live transmission's verdicts; bad is implausible or on a bad clock
 }
 
 // loadHistoryDay writes a staged day's rows to receptions, a vessel at a time. Each vessel's rows come in time
@@ -423,10 +424,10 @@ func (c *chConn) loadHistoryDay(ctx context.Context, s historySource, f historyF
 		FROM `+stage+` WHERE placed
 		UNION ALL
 		SELECT true, mmsi, fromUnixTimestamp64Milli(toUnixTimestamp64Milli(ts) + tx_off, 'UTC'), lat6, lon6, toUInt16(0), toUInt16(0), toUInt16(0), toUInt8(0),
-		       tx_disc, NOT moving, implausible
+		       tx_disc, NOT moving, implausible OR clock_bad
 		FROM `+c.db+`.receptions
-		WHERE accepted AND NOT clock_bad AND source != ? AND ts >= ? AND ts < ? AND mmsi IN (SELECT mmsi FROM `+stage+` WHERE placed)
-	) ORDER BY mmsi, at, live, lat6, lon6`, s.name, day.Add(-recentKeep), day.Add(24*time.Hour+recentKeep))
+		WHERE accepted AND source != ? AND ts >= ? AND ts < ? AND mmsi IN (SELECT mmsi FROM `+stage+` WHERE placed)
+	) ORDER BY mmsi, at, live, lat6, lon6, sog10, cog10, heading, navstat, disc`, s.name, day.Add(-recentKeep), day.Add(24*time.Hour+recentKeep))
 	if err != nil {
 		return n, err
 	}
@@ -489,7 +490,8 @@ func (c *chConn) loadHistoryDay(ctx context.Context, s historySource, f historyF
 // A row at a live transmission's position, within recentNearA, the nearest in time within recentKeep, is a copy
 // of it, as a rebuilt copy is live: AISHub's stamps run tens of seconds off. It takes the transmission's name and
 // its verdict on moving. An implausible transmission is never matched, as live: a row at its position is judged
-// as a report of its own, so a bad live copy cannot hide a real archive report, and the byte stays taken. Any other row is its own transmission, accepted, with a byte
+// as a report of its own, so a bad live copy cannot hide a real archive report, and the byte stays taken. A copy on a bad clock is the same: the view
+// groups a transmission by its time and byte before it drops the bad ones, so a row that took the byte would vanish with it. Any other row is its own transmission, accepted, with a byte
 // free in its millisecond and the anchor's verdict on moving; it is implausible when it jumps from both of its
 // neighbors, the fold's test either side, since the fold's walk from the last accepted report flags the good
 // row after a spike too. Runs of bad rows pass, and despike removes them when a track is drawn. A row arrives
