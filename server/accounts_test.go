@@ -330,6 +330,198 @@ func TestEntitlementStateRestart(t *testing.T) {
 	}
 }
 
+func TestParseMaxStaleness(t *testing.T) {
+	for in, want := range map[string]time.Duration{
+		"": entitlementMaxStaleness, "24h": 24 * time.Hour, "5m": 5 * time.Minute, "300s": 5 * time.Minute,
+		"0": entitlementMaxStaleness, "-1m": entitlementMaxStaleness, "5": entitlementMaxStaleness, "soon": entitlementMaxStaleness,
+		"30s": entitlementMaxStaleness, "4m59s": entitlementMaxStaleness, // below the default, a feed could lapse between polls
+	} {
+		if got := parseMaxStaleness(in); got != want {
+			t.Errorf("parseMaxStaleness(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// ENTITLEMENTS_MAX_STALENESS lets a feed older than the default window keep its subscriptions and accounts, from a
+// fetch and from the saved file, until the setting's window ends. Revocations hold either way.
+func TestEntitlementMaxStalenessSetting(t *testing.T) {
+	body := fmt.Sprintf(`{"complete":true,"subs":{"acct:paid":{"conns":5,"area":-1,"mmsis":500,"access_until":%d}},"accounts":{%q:{"keys":["ed25519:me"],"plan":{"conns":10,"area":0,"mmsis":0,"access_until":%d}}},"revoked":["ed25519:gone"]}`,
+		until(), ownerA, until())
+	path := filepath.Join(t.TempDir(), "entitlements.json")
+	saveAt := func(age time.Duration) {
+		t.Helper()
+		data, _ := json.Marshal(entitlementState{Fetched: time.Now().Add(-age).Unix(), Feed: json.RawMessage(body)})
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := func(c *entitlementCache, at time.Time) bool {
+		_, paid := c.lookup("acct:paid", at)
+		a := c.account("ed25519:me", at)
+		if paid != (a != nil) {
+			t.Fatalf("the subscription and the account disagree: %v %v", paid, a)
+		}
+		if !c.revokedSub("ed25519:gone") {
+			t.Fatal("the revocation lapsed")
+		}
+		return paid
+	}
+
+	saveAt(10 * time.Minute)
+	def := &entitlementCache{statePath: path}
+	if err := def.load(); err != nil {
+		t.Fatal(err)
+	}
+	if counts(def, time.Now()) {
+		t.Error("a feed saved 10 minutes ago counted under the default window")
+	}
+	long := &entitlementCache{statePath: path, maxStaleness: time.Hour}
+	if err := long.load(); err != nil {
+		t.Fatal(err)
+	}
+	if !counts(long, time.Now()) {
+		t.Error("a feed saved 10 minutes ago did not count under a 1h window")
+	}
+	if counts(long, time.Now().Add(51*time.Minute)) {
+		t.Error("a restored feed counted past its 1h window")
+	}
+	saveAt(61 * time.Minute)
+	if err := long.load(); err != nil {
+		t.Fatal(err)
+	}
+	if counts(long, time.Now()) {
+		t.Error("a feed saved 61 minutes ago counted under a 1h window")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+	defer srv.Close()
+	fetched := &entitlementCache{maxStaleness: time.Hour}
+	if err := fetched.refresh(srv.Client(), srv.URL, "secret"); err != nil {
+		t.Fatal(err)
+	}
+	if !counts(fetched, time.Now().Add(30*time.Minute)) {
+		t.Error("a fetched feed stopped counting before its 1h window")
+	}
+	if counts(fetched, time.Now().Add(61*time.Minute)) {
+		t.Error("a fetched feed counted past its 1h window")
+	}
+}
+
+// startEntitlements reads ENTITLEMENTS_MAX_STALENESS before it restores the saved feed.
+func TestStartEntitlementsMaxStaleness(t *testing.T) {
+	p, _, _ := accountPipeline(t)
+	p.auth.accountIssuer = "acct"
+	path := filepath.Join(t.TempDir(), "entitlements.json")
+	body := fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":["ed25519:me"]}}}`, ownerA)
+	data, _ := json.Marshal(entitlementState{Fetched: time.Now().Add(-10 * time.Minute).Unix(), Feed: json.RawMessage(body)})
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENTITLEMENTS_URL", "https://127.0.0.1:1/feed") // refused, so the restored feed stays in use
+	t.Setenv("ENTITLEMENTS_TOKEN", "secret")
+	t.Setenv("ENTITLEMENTS_STATE", path)
+	t.Setenv("ENTITLEMENTS_MAX_STALENESS", "2h")
+	p.auth.startEntitlements()
+	if got := p.auth.entitlements.window(); got != 2*time.Hour {
+		t.Fatalf("window = %v, want 2h", got)
+	}
+	if p.auth.entitlements.account("ed25519:me", time.Now()) == nil {
+		t.Error("the restored feed did not count under ENTITLEMENTS_MAX_STALENESS")
+	}
+}
+
+// /metrics reports the feed's age, its window, and failed refreshes by reason, and nothing from the feed.
+func TestEntitlementMetrics(t *testing.T) {
+	entitlementsMisconfigured.Store(false)
+	t.Cleanup(func() { entitlementsMisconfigured.Store(false) })
+	c := &entitlementCache{}
+	var out strings.Builder
+	c.writeMetrics(&out, time.Now())
+	if out.Len() != 0 {
+		t.Errorf("metrics without a feed configured: %s", out.String())
+	}
+	c.polling.Store(true)
+	out.Reset()
+	c.writeMetrics(&out, time.Now())
+	if strings.Contains(out.String(), "aiscast_entitlements_age_seconds") {
+		t.Error("an age before any feed was fetched")
+	}
+	if !strings.Contains(out.String(), `aiscast_entitlements_refresh_failures_total{reason="request"} 0`) {
+		t.Errorf("failure counters missing before any failure:\n%s", out.String())
+	}
+
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer bad.Close()
+	c.refresh(bad.Client(), bad.URL, "secret")
+	invalid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"complete":false}`) }))
+	defer invalid.Close()
+	c.refresh(invalid.Client(), invalid.URL, "secret")
+	c.refresh(invalid.Client(), invalid.URL, "secret")
+	body := fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":["ed25519:secretkey"]}}}`, ownerA)
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+	defer good.Close()
+	if err := c.refresh(good.Client(), good.URL, "secret"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	c.writeMetrics(&out, time.Now().Add(3*time.Minute))
+	for _, want := range []string{
+		"aiscast_entitlements_age_seconds 180\n",
+		"aiscast_entitlements_max_staleness_seconds 300\n",
+		`aiscast_entitlements_refresh_failures_total{reason="status"} 1`,
+		`aiscast_entitlements_refresh_failures_total{reason="invalid"} 2`,
+		`aiscast_entitlements_refresh_failures_total{reason="request"} 0`,
+		"aiscast_entitlements_save_failures_total 0\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("metrics lack %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "secretkey") || strings.Contains(out.String(), ownerA) {
+		t.Error("metrics carry the feed's contents")
+	}
+	if strings.Contains(out.String(), "misconfigured") {
+		t.Error("a valid configuration reported as misconfigured")
+	}
+}
+
+// Feed settings that are present but invalid poll nothing, and /metrics says so, so the misconfiguration alerts.
+func TestEntitlementsMisconfiguredMetric(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := "acct-kid:" + base64.RawURLEncoding.EncodeToString(pub)
+	for name, env := range map[string]map[string]string{
+		"plain HTTP":           {"ACCOUNT_ISSUER_PUBKEY": issuer, "ENTITLEMENTS_URL": "http://accounts.example/feed", "ENTITLEMENTS_TOKEN": "secret"},
+		"no token":             {"ACCOUNT_ISSUER_PUBKEY": issuer, "ENTITLEMENTS_URL": "https://accounts.example/feed"},
+		"invalid issuer alone": {"ACCOUNT_ISSUER_PUBKEY": "acct:not-a-key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entitlementsMisconfigured.Store(false)
+			t.Cleanup(func() { entitlementsMisconfigured.Store(false) })
+			for _, k := range []string{"ACCOUNT_ISSUER_PUBKEY", "ENTITLEMENTS_URL", "ENTITLEMENTS_TOKEN"} {
+				t.Setenv(k, env[k])
+			}
+			v := verifierFromEnv()
+			v.startEntitlements()
+			var out strings.Builder
+			v.entitlements.writeMetrics(&out, time.Now())
+			if !strings.Contains(out.String(), "aiscast_entitlements_misconfigured 1\n") {
+				t.Errorf("no misconfiguration metric:\n%s", out.String())
+			}
+		})
+	}
+	entitlementsMisconfigured.Store(false)
+	t.Setenv("ACCOUNT_ISSUER_PUBKEY", "")
+	t.Setenv("ENTITLEMENTS_URL", "")
+	t.Setenv("ENTITLEMENTS_TOKEN", "")
+	verifierFromEnv().startEntitlements()
+	if entitlementsMisconfigured.Load() {
+		t.Error("no feed settings at all reported as misconfigured")
+	}
+}
+
 // The shared allowances count streams under the account, so a second key does not add streams, and a key never
 // gets less than its own.
 func TestSharedAllowanceCountsByOwner(t *testing.T) {
