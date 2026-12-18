@@ -7,8 +7,8 @@ const WEBSITE = "https://openwaters.io";
 export const ABOUT = `${WEBSITE}/ais/`;
 /** Where a builder starts: streaming and snapshot examples, and the API reference. */
 export const DEVELOPERS = `${WEBSITE}/api/ais/`;
-/** How to connect a receiver. A section of the landing page until the website gives it a page. */
-export const CONTRIBUTE = `${WEBSITE}/ais/#contribute`;
+/** How to connect a receiver and check that it is contributing. */
+export const CONTRIBUTE = `${WEBSITE}/ais/contribute/`;
 /** For someone who arrived on the aisstream.io feed's station: the API comparison, and its live status and outages. */
 export const AISSTREAM_VS = `${WEBSITE}/ais/vs/aisstream/`;
 export const AISSTREAM_STATUS = `${WEBSITE}/ais/alternatives/aisstream/`;
