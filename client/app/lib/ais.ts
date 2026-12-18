@@ -152,13 +152,18 @@ const TRANSLITERATE: Record<string, string> = {
   \u0167: "t",
 };
 
-export function vesselSlug(name?: string): string {
-  if (!name) return "";
-  const s = name
+/** Text lowercased and spelled without accents, so `Tromsø` and `tromso` compare equal. */
+export function foldText(text: string): string {
+  return text
     .toLowerCase()
     .replace(/[\u00e6\u00f8\u0153\u00f0\u0111\u00fe\u00df\u0142\u014b\u0167]/g, (c) => TRANSLITERATE[c] ?? c)
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+export function vesselSlug(name?: string): string {
+  if (!name) return "";
+  const s = foldText(name)
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   return s.slice(0, 60).replace(/-+$/, "");
@@ -772,6 +777,19 @@ export function stationStatus(lastAgeS: number): StationStatus {
   if (lastAgeS < 300) return "live";
   if (lastAgeS < 3600) return "quiet";
   return "offline";
+}
+
+/**
+ * Whether a station answers a search: by its title or the place nearest it, ignoring case and
+ * accents, or by any part of its id exactly. An id is base64url, so `bCro` and `BcRo` name
+ * different receivers. The end of an id that an anonymous title shows is matched as id too.
+ */
+export function stationMatches(st: { station: string; name?: string; near?: string }, query: string): boolean {
+  const q = query.trim();
+  if (!q) return false;
+  if (st.station.includes(q)) return true;
+  const needle = foldText(q);
+  return [stationName(st).title, st.near].some((text) => text != null && foldText(text).includes(needle));
 }
 
 /**
