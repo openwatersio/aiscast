@@ -256,6 +256,14 @@ func main() {
 		if os.Getenv("DMA") != "" {
 			sources = append(sources, dma(historyFrom("DMA_FROM")))
 		}
+		// Restricted terms: only an explicit 1 turns it on, so a 0 or false cannot enable it.
+		if upstreamOn("AISHUB_HISTORY") {
+			if from, err := aishubHistoryFrom(); err != nil {
+				log.Printf("history: %v; aishub:history does not load", err)
+			} else {
+				sources = append(sources, aishubHistory(from))
+			}
+		}
 		if len(sources) > 0 {
 			if loader, err := historyLoaderURL(url, os.Getenv("CLICKHOUSE_LOADER_URL")); err != nil {
 				log.Printf("history: %v; archives do not load", err)

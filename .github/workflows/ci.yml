@@ -37,8 +37,7 @@ jobs:
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go vet -tags nonetwork ./...
-      - run: go test ./...
-      - run: go test . -run '^TestSourceOverlapQuery$' -count=1
+      - run: go test ./... -count=1
         env:
           CLICKHOUSE_TEST_URL: clickhouse://default:test@127.0.0.1:9000
       - run: sudo visudo -cf deploy/aiscast-ops.sudoers

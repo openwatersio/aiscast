@@ -279,19 +279,25 @@ func TestImportReadsClickHouse(t *testing.T) {
 	if err := conn.insert(ctx, "live", []trackPoint{at(257000001, t0, 59.1), at(257000001, t0.Add(24*time.Hour), 59.2), at(257000002, t0, 58.5)}); err != nil {
 		t.Fatal(err)
 	}
+	historyOnly := at(257000006, t0, 57.5)
+	historyOnly.source, historyOnly.station = "aishub:history", "aishub:history"
+	if err := conn.insert(ctx, "history-only", []trackPoint{historyOnly}); err != nil {
+		t.Fatal(err)
+	}
 	archive := t0.AddDate(0, -3, 0)
-	statics := func(mmsi uint32, name string) {
+	statics := func(mmsi uint32, source, name string) {
 		t.Helper()
-		if err := conn.conn.Exec(ctx, `INSERT INTO `+db+`.vessel_statics SELECT ?, 'marinecadastre', min(ts), max(ts), argMaxState((toInt32(0), toInt32(0)), ts),
+		if err := conn.conn.Exec(ctx, `INSERT INTO `+db+`.vessel_statics SELECT ?, ?, min(ts), max(ts), argMaxState((toInt32(0), toInt32(0)), ts),
 			argMaxState(?, ts), argMaxState('WDC1234', ts), argMaxState(toUInt32(9123456), ts), argMaxState(toUInt8(70), ts),
 			argMaxState(toUInt16(120), ts), argMaxState(toUInt16(20), ts), argMaxState(toUInt16(52), ts), argMaxState('', ts)
-			FROM (SELECT toDateTime64(?, 3, 'UTC') AS ts)`, mmsi, name, archive); err != nil {
+			FROM (SELECT toDateTime64(?, 3, 'UTC') AS ts)`, mmsi, source, name, archive); err != nil {
 			t.Fatal(err)
 		}
 	}
-	statics(257000000, "BEFORE EVERY POSITION")
-	statics(257000002, "ARCHIVED")
-	statics(257000005, "AFTER EVERY POSITION")
+	statics(257000000, "marinecadastre", "BEFORE EVERY POSITION")
+	statics(257000002, "marinecadastre", "ARCHIVED")
+	statics(257000005, "marinecadastre", "AFTER EVERY POSITION")
+	statics(257000007, "aishub:history", "PURGEABLE HISTORY")
 
 	got := map[uint32]historyRow{}
 	var order []uint32

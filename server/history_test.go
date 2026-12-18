@@ -372,3 +372,18 @@ func TestHistoryRowIsNotACopyOfAnImplausibleTransmission(t *testing.T) {
 		t.Fatalf("the row is a plausible report of its own: matched %d, %+v", n.matched, pts)
 	}
 }
+
+// A live copy on a bad clock is never matched, and its byte stays taken: the positions view groups a
+// transmission by time and byte before it drops the bad ones, so a row that reused the byte would be dropped.
+func TestHistoryRowDoesNotTakeTheByteOfABadLiveCopy(t *testing.T) {
+	t0 := time.Date(2026, 6, 30, 12, 0, 0, 0, time.UTC)
+	own := archiveRow{mmsi: 367567110, ts: t0, lat6: 1000, lon6: 1}
+	free := discOf(eventID(fmt.Sprint("marinecadastre", own.mmsi, own.ts.UnixMilli(), own.lat6, own.lon6)))
+	pts, n := historyVessel("marinecadastre", []archiveRow{
+		own,
+		{live: true, mmsi: own.mmsi, ts: t0, lat6: 1000, lon6: 1, disc: free, bad: true},
+	}, t0.Add(48*time.Hour))
+	if len(pts) != 1 || n.matched != 0 || pts[0].txDisc == free {
+		t.Fatalf("the row took a bad copy's byte %d or matched it: matched %d, %+v", free, n.matched, pts)
+	}
+}

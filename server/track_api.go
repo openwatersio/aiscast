@@ -270,6 +270,23 @@ func (p *Pipeline) vesselName(mmsi uint32) (name string, known bool, err error) 
 	return strings.TrimSpace(name), known, nil
 }
 
+// archiveFrom is the earliest report of the vessel in any loaded archive, and whether one holds it. The archives
+// can reach back past the vessel's first_seen, which keeps them out of the record, and months can lie empty between
+// them and live traffic, so only the server knows how far back a client can page. A vessel only an archive holds
+// is known to the track though the record is not, so an empty range of it is an empty track, not an unknown
+// vessel. A failed read leaves the bound out of a track that is otherwise good, but it cannot say a vessel is unknown.
+func archiveFrom(ctx context.Context, r chReader, mmsi uint32) (at time.Time, held bool, err error) {
+	at, held, err = r.archiveFrom(ctx, mmsi)
+	if err != nil {
+		log.Printf("tracks: archive start of %d: %v", mmsi, err)
+		return time.Time{}, false, err
+	}
+	if !held {
+		return time.Time{}, false, nil
+	}
+	return at, true, nil
+}
+
 // serveTrack: GET /v1/vessels/{mmsi}/track?from&to&interval&limit&format → the positions the network
 // heard from one vessel over the range, as a GeoJSON Feature or, with format=gpx, a GPX track. A track by IMO,
 // /v1/vessels/{imo}/track, follows the one MMSI the IMO names (vesselPath).
@@ -294,7 +311,8 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, status)
 		return
 	}
-	if p.trackReader() == nil {
+	reader := p.trackReader()
+	if reader == nil {
 		http.Error(w, errNoTracks.Error(), http.StatusServiceUnavailable)
 		return
 	}
@@ -314,7 +332,12 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "track unavailable", http.StatusInternalServerError)
 		return
 	}
-	if len(s.points) == 0 && !known {
+	archiveStart, archived, ferr := archiveFrom(r.Context(), reader, q.mmsi)
+	if len(s.points) == 0 && !known && !archived {
+		if ferr != nil {
+			http.Error(w, "track unavailable", http.StatusInternalServerError)
+			return
+		}
 		unknownVessel(w)
 		return
 	}
@@ -330,7 +353,7 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/geo+json")
-	json.NewEncoder(w).Encode(trackGeoJSON(q, name, s, attribution))
+	json.NewEncoder(w).Encode(trackGeoJSON(q, name, s, attribution, archiveStart))
 }
 
 type trackFeature struct {
@@ -363,6 +386,7 @@ type trackProps struct {
 	Times      []string   `json:"times"`
 	To         string     `json:"to"`
 	ToleranceM *float64   `json:"tolerance_m,omitempty"`
+	TrackFrom  string     `json:"track_from,omitempty"` // the earliest report in the loaded archives, whatever the range
 	Truncated  bool       `json:"truncated"`
 }
 
@@ -388,10 +412,13 @@ func (pt trackPoint) motion() (sog, cog *float64, heading *uint16, nav *uint8) {
 
 // trackGeoJSON is the track as a Feature: a LineString for two or more positions, a Point for one, and no
 // geometry for none.
-func trackGeoJSON(q trackRequest, name string, s shape, attribution map[string]string) trackFeature {
+func trackGeoJSON(q trackRequest, name string, s shape, attribution map[string]string, archiveStart time.Time) trackFeature {
 	props := trackProps{MMSI: q.mmsi, Name: name, From: q.from.Format(time.RFC3339), To: q.to.Format(time.RFC3339),
 		Interval: int64(q.interval / time.Second), Points: len(s.points), Truncated: s.more, Times: []string{}, Sog: []*float64{}, Cog: []*float64{},
 		Heading: []*uint16{}, NavStatus: []*uint8{}, Simplified: s.simplified}
+	if !archiveStart.IsZero() {
+		props.TrackFrom = archiveStart.UTC().Format(time.RFC3339)
+	}
 	if s.simplified {
 		props.Breaks, props.ToleranceM = &s.breaks, mcpPtr(math.Round(s.tolerance*10)/10)
 	}

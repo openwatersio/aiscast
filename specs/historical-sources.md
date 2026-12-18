@@ -208,7 +208,7 @@ A bulk history product is an export from the `positions` view: ClickHouse writes
 
 ### Source registry
 
-Each source gets a `source` value, an entry in `licenses` in [archive.go](../server/archive.go) with its attribution string, an env flag, and a row in [docs/policy.md](../docs/policy.md). None of them joins the health gate.
+Each source gets a `source` value, an entry in `licenses` in [archive.go](../server/archive.go) with its attribution string, an env flag, and a row in [docs/policy.md](../docs/policy.md). None of them joins the health gate. A source whose agreement restricts redistribution is enabled only where the operator's applicable agreement covers the server's outputs.
 
 | `source` | License tag | Attribution |
 | --- | --- | --- |
@@ -217,6 +217,7 @@ Each source gets a `source` value, an entry in `licenses` in [archive.go](../ser
 | `hais` | `NLOD-2.0` | Contains data under the Norwegian licence for Open Government data (NLOD) distributed by Kystverket |
 | `bsh` | `dl-de/by-2.0` | Bundesamt für Seeschifffahrt und Hydrographie (BSH), dl-de/by-2-0 |
 | `abo-finland` | `CC-BY-4.0` | Åbo Akademi University, from Fintraffic / digitraffic.fi, CC BY 4.0 |
+| `aishub:history` | `aishub-terms` | Data: AISHub contributors (https://www.aishub.net) |
 
 ## Keeping it current
 
@@ -276,4 +277,4 @@ Each step is one pull request. Each includes tests, the server README, `openapi.
 
 ## Decisions to make
 
-1. **Who sees history.** Anonymous and personal tokens reach only the last 48 hours of a track. DMA is three days behind and MarineCadastre two months, so under the current tiers only feeder and commercial tokens see any of this. The vessel record shows everyone the last historical position and the backdated `first_seen`. Undecided. One option is to open tracks older than 48 hours to every caller at one-hour steps, which `positions_1h` answers cheaply, and keep finer steps for feeder and commercial tokens.
+1. **Who sees history.** Resolved: every tier can request historical tracks. Anonymous and personal callers read old ranges from `positions_1m` at whole-minute or coarser steps; feeder and partner callers may request finer detail. A source with redistribution conditions is enabled only under an agreement covering those public outputs.
