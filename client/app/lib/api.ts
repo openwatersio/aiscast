@@ -250,6 +250,7 @@ export async function vesselsInArea(auth: ApiAuth, params: string): Promise<Vess
 
 export interface Track {
   type: "Feature";
+  attribution: Record<string, string>;
   /** A Point when the vessel was heard once in the range. */
   geometry: { type: "LineString"; coordinates: Array<[number, number]> } | { type: "Point"; coordinates: [number, number] } | null;
   properties: {

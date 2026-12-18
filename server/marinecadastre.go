@@ -52,7 +52,7 @@ func mcSelect(from string) string {
 		if(length IS NULL OR length <= 0 OR length > 1000, 0, toUInt16(round(length))) AS length,
 		if(width IS NULL OR width <= 0 OR width > 1000, 0, toUInt16(round(width))) AS beam,
 		if(draft IS NULL OR draft <= 0 OR draft > 50, 0, toUInt16(round(draft * 10))) AS draught10,
-		'' AS destination
+		'' AS destination, toUInt16(0) AS to_bow, toUInt16(0) AS to_stern, toUInt8(0) AS to_port, toUInt8(0) AS to_starboard, '' AS eta
 	FROM ` + from
 }
 

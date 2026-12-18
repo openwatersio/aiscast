@@ -25,8 +25,9 @@ import (
 
 // historySource is one archive.
 type historySource struct {
-	name string
-	from time.Time // the first day to load
+	name  string
+	table string    // safe suffix for the staging table; empty uses name
+	from  time.Time // the first day to load
 	// list returns the archive's files.
 	list func(ctx context.Context) ([]historyFile, error)
 	// read is a SELECT of one file's rows as historyColumns, in the archive's own order.
@@ -40,12 +41,16 @@ type historyFile struct {
 	day  time.Time
 	size int64
 	etag string // whatever the archive gives that changes when the file does
+	// knownBad is an immutable object confirmed not to parse. Its first failed attempt remains visible, but an
+	// unchanged object is not downloaded and alerted on every catalog check.
+	knownBad bool
 }
 
 // historyColumns is what a source's read returns, in the server's encodings. ts is the zero time when the row
 // had none; the loader drops what it cannot place.
 const historyColumns = `mmsi UInt32, ts DateTime64(3, 'UTC'), lat6 Int32, lon6 Int32, sog10 UInt16, cog10 UInt16, heading UInt16,
-	navstat UInt8, name String, callsign String, imo UInt32, ship_type UInt8, length UInt16, beam UInt16, draught10 UInt16, destination String`
+	navstat UInt8, name String, callsign String, imo UInt32, ship_type UInt8, length UInt16, beam UInt16, draught10 UInt16, destination String,
+	to_bow UInt16, to_stern UInt16, to_port UInt8, to_starboard UInt8, eta String`
 
 // chVesselStatics and chHistoryLoads are migration steps. vessel_statics keeps, per vessel and source, the
 // earliest and latest report, the latest position, and the latest non-empty value of each static field;
@@ -250,6 +255,9 @@ func (c *chConn) loadHistory(ctx context.Context, s historySource, stats *histor
 			stats.noteDay(s.name, f.day)
 			continue
 		}
+		if seen && !prior.complete && prior.etag == f.etag && f.knownBad {
+			continue
+		}
 		fctx, cancel := context.WithTimeout(ctx, time.Hour)
 		n, err := c.loadHistoryFile(fctx, s, f, seen)
 		cancel()
@@ -296,7 +304,8 @@ func (c *chConn) loadHistoryFile(ctx context.Context, s historySource, f history
 	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(historySettings))
 	db := c.db
 	day := f.day.UTC().Format("2006-01-02")
-	stage := db + ".history_stage_" + s.name
+	stageName := cmp.Or(s.table, s.name)
+	stage := db + ".history_stage_" + stageName
 	exec := func(q string, args ...any) error { return c.conn.Exec(ctx, q, args...) }
 	drop := func(table string) { c.conn.Exec(context.Background(), "DROP TABLE IF EXISTS "+table) } // after a timeout too
 	record := func(complete bool, read, unplaced, repeated, kept, matched, implausible uint64) error {
@@ -313,10 +322,13 @@ func (c *chConn) loadHistoryFile(ctx context.Context, s historySource, f history
 	if err := exec("DROP TABLE IF EXISTS " + stage); err != nil {
 		return 0, err
 	}
-	if err := exec(`CREATE TABLE ` + stage + ` ENGINE = MergeTree ORDER BY (mmsi, ts) AS
+	if err := exec(`CREATE TABLE ` + stage + ` (` + historyColumns + `, known Bool, placed Bool) ENGINE = MergeTree ORDER BY (mmsi, ts) AS
 		SELECT *, known AND abs(lat6) <= 54000000 AND abs(lon6) <= 108000000 AND NOT (lat6 = 0 AND lon6 = 0) AS placed
 		FROM (SELECT *, mmsi BETWEEN 201000000 AND 775999999 AND NOT (` + invalidMMSIWhere("mmsi") + `) AND toDate(ts) = toDate('` + day + `') AS known
 		      FROM (` + s.read(f) + `))`); err != nil {
+		if recordErr := record(false, 0, 0, 0, 0, 0, 0); recordErr != nil {
+			return 0, fmt.Errorf("stage: %v; record failed attempt: %w", err, recordErr)
+		}
 		return 0, fmt.Errorf("stage: %w", err)
 	}
 	// Repeats are counted by a hash of the row, which takes half the memory of the row itself: a busy DMA day has
@@ -328,6 +340,9 @@ func (c *chConn) loadHistoryFile(ctx context.Context, s historySource, f history
 	}
 	if err := record(false, read, read-placed, placed-distinct, 0, 0, 0); err != nil {
 		return 0, err
+	}
+	if read == 0 || known == 0 {
+		return 0, fmt.Errorf("staged file has %d rows, %d with a valid vessel and named UTC day", read, known)
 	}
 	if again {
 		if err := exec("DELETE FROM "+db+".receptions WHERE source = ? AND ts >= toDateTime64(?, 3, 'UTC') AND ts < toDateTime64(?, 3, 'UTC') + INTERVAL 1 DAY", s.name, day, day); err != nil {
@@ -354,13 +369,15 @@ func (c *chConn) loadHistoryFile(ctx context.Context, s historySource, f history
 		FROM `+stage+` WHERE known GROUP BY mmsi`, s.name); err != nil {
 		return 0, fmt.Errorf("insert statics: %w", err)
 	}
-	// Each distinct static state the file gives a vessel, as statics keeps every source's. Archive rows carry
-	// length and beam, not the antenna's offsets, so those are 0, and no ETA.
+	// Each distinct static state the file gives a vessel, as statics keeps every source's. Sources without
+	// antenna offsets or ETA return zero or empty values for those canonical columns.
 	if err := exec(`INSERT INTO `+db+`.statics (mmsi, day, source, station, message, name, callsign, imo, ship_type,
 			to_bow, to_stern, to_port, to_starboard, draught10, destination, eta, first_ts, last_ts)
-		SELECT mmsi, toDate(ts) AS d, ?, ?, 'archive', name, callsign, imo, ship_type, 0, 0, 0, 0, draught10, destination, '', min(ts), max(ts)
-		FROM `+stage+` WHERE known AND (name != '' OR callsign != '' OR imo != 0 OR ship_type != 0 OR draught10 != 0 OR destination != '')
-		GROUP BY mmsi, d, name, callsign, imo, ship_type, draught10, destination`, s.name, s.name); err != nil {
+		SELECT mmsi, toDate(ts) AS d, ?, ?, 'archive', name, callsign, imo, ship_type, to_bow, to_stern, to_port, to_starboard,
+		       draught10, destination, eta, min(ts), max(ts)
+		FROM `+stage+` WHERE known AND (name != '' OR callsign != '' OR imo != 0 OR ship_type != 0 OR to_bow != 0 OR to_stern != 0 OR
+			to_port != 0 OR to_starboard != 0 OR draught10 != 0 OR destination != '' OR eta != '')
+		GROUP BY mmsi, d, name, callsign, imo, ship_type, to_bow, to_stern, to_port, to_starboard, draught10, destination, eta`, s.name, s.name); err != nil {
 		return 0, fmt.Errorf("insert static states: %w", err)
 	}
 
@@ -408,7 +425,7 @@ func (c *chConn) loadHistoryDay(ctx context.Context, s historySource, f historyF
 		SELECT true, mmsi, fromUnixTimestamp64Milli(toUnixTimestamp64Milli(ts) + tx_off, 'UTC'), lat6, lon6, toUInt16(0), toUInt16(0), toUInt16(0), toUInt8(0),
 		       tx_disc, NOT moving, implausible
 		FROM `+c.db+`.receptions
-		WHERE accepted AND source != ? AND ts >= ? AND ts < ? AND mmsi IN (SELECT mmsi FROM `+stage+` WHERE placed)
+		WHERE accepted AND NOT clock_bad AND source != ? AND ts >= ? AND ts < ? AND mmsi IN (SELECT mmsi FROM `+stage+` WHERE placed)
 	) ORDER BY mmsi, at, live, lat6, lon6`, s.name, day.Add(-recentKeep), day.Add(24*time.Hour+recentKeep))
 	if err != nil {
 		return n, err

@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   CLASS_LABELS,
+  creditLine,
   flagEmoji,
   flagName,
   formatCoord,
@@ -180,7 +181,7 @@ export function VesselDetail({
     .filter(Boolean)
     .join(" · ");
 
-  const attribution = heard?.attribution;
+  const attribution = creditLine(track?.attribution, heard?.attribution ? { live: heard.attribution } : undefined);
 
   return (
     <article>

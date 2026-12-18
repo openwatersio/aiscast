@@ -44,6 +44,8 @@ Canonical time comes from the source's own timestamp (TAG `c:`, Digitraffic `tim
 
 Every source keeps its own `source` value on each event, its own license tag in the archive path, and its own environment flag. A source stays out of the health gate unless it is an open-licensed feed the project commits to. That is what makes a source purgeable: unset the flag, delete its archive prefix. Sources on unclear terms are only acceptable because of it.
 
+Historical copies keep the origin's source kind and use a suffix when the loader must remain distinct from a live source. The AISDataPortal corpus is `aishub:history`: licensing and public attribution resolve from the `aishub` prefix, while replay, `history_loads`, and a purge can distinguish it from live `aishub` rows.
+
 ## The `/v0` compatibility contract
 
 `/v0/stream` is frozen to aisstream.io's wire format. An existing aisstream.io client must work against aiscast with only the hostname changed. That means the same subscribe message (`APIKey` in any casing, `BoundingBoxes` as `[lat, lon]` corner pairs in any corner order, `FiltersShipMMSI` up to 50, `FilterMessageTypes` rejecting duplicates), resend-to-replace semantics, a 3 s subscribe deadline, a 1/s update rate, a `SubscriptionConfirmation` frame (with `CompressionEnabled`) for every accepted subscribe or resend, the same error frames, and the same slow-client disconnect. Outbound it means the `MessageType` / `MetaData` / `Message` envelope with go-ais field names and their typos (`VenderIDModel`, `Fixtype`), a numeric `MMSI_String`, Go-format `time_utc`, an untrimmed `ShipName`, and `MetaData.latitude/longitude` filled from the last-position cache so static messages still reach bbox subscribers.

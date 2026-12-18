@@ -224,7 +224,7 @@ func (p *Pipeline) vesselHistoryFromClickHouse(ctx context.Context, after uint32
 func (c *chConn) vesselHistory(ctx context.Context, after uint32, limit int) ([]historyRow, error) {
 	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(chImportSettings))
 	rows, err := c.conn.Query(ctx, `SELECT mmsi, min(ts), max(ts), argMax(lat6, ts), argMax(lon6, ts), argMax(source, ts)
-		FROM `+c.db+`.positions_1m WHERE mmsi > ? GROUP BY mmsi ORDER BY mmsi LIMIT ?`, after, limit)
+		FROM `+c.db+`.positions_1m WHERE mmsi > ? AND source != 'aishub:history' GROUP BY mmsi ORDER BY mmsi LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ func (c *chConn) vesselHistory(ctx context.Context, after uint32, limit int) ([]
 	}
 	rows, err = c.conn.Query(ctx, `SELECT mmsi, min(first_ts), max(last_ts), argMaxMerge(name), argMaxMerge(callsign), argMaxMerge(imo),
 		argMaxMerge(ship_type), argMaxMerge(length), argMaxMerge(beam), argMaxMerge(draught10)
-		FROM `+c.db+`.vessel_statics WHERE mmsi > ? AND mmsi <= ? GROUP BY mmsi`, after, upTo)
+		FROM `+c.db+`.vessel_statics WHERE mmsi > ? AND mmsi <= ? AND source != 'aishub:history' GROUP BY mmsi`, after, upTo)
 	if err != nil {
 		return nil, err
 	}

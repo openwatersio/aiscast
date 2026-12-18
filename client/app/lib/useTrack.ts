@@ -16,6 +16,8 @@ export interface LoadedTrack {
   coords: Array<[number, number]>;
   times: number[];
   sog: Array<number | null>;
+  /** Credits required by every source whose positions are drawn. */
+  attribution: Record<string, string>;
 }
 
 /**
@@ -68,6 +70,7 @@ export function useTrack(
         coords,
         times,
         sog: t.properties.sog ?? coords.map(() => null),
+        attribution: t.attribution,
       });
     });
     return () => {
