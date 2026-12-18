@@ -125,7 +125,7 @@ func TestTokens(t *testing.T) {
 		if w.Code != c.want {
 			t.Errorf("receive with %q: %d want %d (%s)", c.tok[:min(8, len(c.tok))], w.Code, c.want, w.Body.String())
 		}
-		if link := w.Result().Header.Get("Link"); link != "<"+termsURL+`>; rel="terms-of-service"` {
+		if link := w.Result().Header.Get("Link"); link != "<"+agreementURL+`>; rel="terms-of-service"` {
 			t.Errorf("receive Link header: %q", link)
 		}
 	}
