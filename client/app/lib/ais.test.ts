@@ -17,6 +17,7 @@ import {
   stationTitle,
   volunteerReceiver,
   stationTitles,
+  stationMatches,
   uptimePercent,
   fitBox,
   creditLine,
@@ -565,6 +566,33 @@ describe("isVolunteer", () => {
   it("leaves out feeds and aggregates", () => {
     for (const s of ["aishub", "aisstream", "kystverket", "barentswatch", "digitraffic"]) expect(isVolunteer(s)).toBe(false);
     expect(isVolunteer(undefined)).toBe(false);
+  });
+});
+
+describe("stationMatches", () => {
+  const st = { station: "station:ed25519:mFbn0k5uAk_PRO8CpX7H", name: "Pier", near: "Tromsø, Norway" };
+
+  it("finds a station by name or nearest place, ignoring case and accents", () => {
+    expect(stationMatches(st, "pIER")).toBe(true);
+    expect(stationMatches(st, " tromso ")).toBe(true);
+    expect(stationMatches({ station: "udp:1", near: "Ålesund, Norway" }, "near alesund")).toBe(true);
+    expect(stationMatches({ station: "digitraffic" }, "finland")).toBe(true);
+  });
+
+  it("finds a station by part of its id only with the id's own case", () => {
+    expect(stationMatches(st, "pX7H")).toBe(true);
+    expect(stationMatches(st, "PX7H")).toBe(false);
+  });
+
+  it("matches the end of an id an anonymous title shows in the id's own case", () => {
+    const anonymous = { station: "station:ed25519:mFbn0k5uAk_PRO8CpX7H" };
+    expect(stationMatches(anonymous, "anonymous")).toBe(true);
+    expect(stationMatches(anonymous, "pX7H")).toBe(true);
+    expect(stationMatches(anonymous, "px7h")).toBe(false);
+  });
+
+  it("finds nothing for an empty search", () => {
+    expect(stationMatches(st, "  ")).toBe(false);
   });
 });
 

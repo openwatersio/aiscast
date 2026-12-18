@@ -7,11 +7,11 @@ import { Activity, Plus } from "lucide-react";
 import { ChipRow, ClearChip, MenuChip } from "../components/ui/Chip";
 import { IconBadge, List, ListRow, StationTitle, StatusDot } from "../components/ui/List";
 import { Section } from "../components/ui/Section";
-import { isTokenStation, isVolunteer, stationStatus, stationTitles, uptimePercent } from "../lib/ais";
+import { isTokenStation, isVolunteer, stationMatches, stationStatus, stationTitles, uptimePercent } from "../lib/ais";
 import { browserAuth, getCoverage, getStations, type ApiAuth, type Station } from "../lib/api";
 import { serverEnv } from "../lib/context";
 import { useLive } from "../lib/live";
-import { CONTRIBUTE, CONTRIBUTE_PROMPT, TOKEN } from "../lib/links";
+import { CONTRIBUTE, CONTRIBUTE_PROMPT } from "../lib/links";
 import { pageMeta, SITE } from "../lib/meta";
 import type { Route } from "./+types/stations";
 
@@ -106,8 +106,11 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
   // Many stations tie on uptime at 100%; among them, the ones that add the most lead.
   const stations = loaderData.stations && [...loaderData.stations].sort((a, b) => sort.of(b) - sort.of(a) || unique(b) - unique(a));
   const titles = stationTitles(stations ?? []);
-  const volunteers = stations?.filter((s) => isVolunteer(s.source) && (id ? valid && s.station === id : !area || area.has(s.station))) ?? [];
+  // A search reaches every station, in or out of the selected area.
+  const matches = (s: Station) => stationMatches(s, id);
+  const volunteers = stations?.filter((s) => isVolunteer(s.source) && (id ? matches(s) : !area || area.has(s.station))) ?? [];
   const feeds = stations?.filter((s) => !isVolunteer(s.source)) ?? [];
+  const foundFeeds = id ? feeds.filter(matches) : [];
 
   const row = (s: Station) => {
     const status = stationStatus(s.last_age_s);
@@ -160,7 +163,7 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
       <PageTitle>Stations</PageTitle>
       <div className="mt-2">
         <SearchField
-          placeholder="Search stations by public ID"
+          placeholder="Search stations"
           value={query}
           onChange={setQuery}
           onFocus={() => setDetent("full")}
@@ -168,12 +171,16 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
             if (isTokenStation(value)) navigate(`/stations/${value}?setup=1`);
           }}
         />
-        <p className="mt-2 text-subhead text-fg-secondary">
-          Copy the full public ID starting with <code>station:ed25519:</code> from the <a className="text-accent" href={TOKEN}>token page</a> in the browser where you created it. Never paste a token or MQTT URL here.
-        </p>
         <div role="status" className="text-subhead">
-          {id && !valid && <p className="mt-2">Enter the full station:ed25519: ID from your token page.</p>}
-          {valid && stations && !volunteers.length && <p className="mt-2">This station isn’t listed yet. Check reception to watch for a report.</p>}
+          {id && stations && !volunteers.length && !foundFeeds.length && (
+            <p className="mt-2">
+              {valid
+                ? "This station isn’t listed yet. Check reception to watch for a report."
+                : id.startsWith("station:ed25519:")
+                  ? "This isn’t a valid station ID."
+                  : "No stations match."}
+            </p>
+          )}
         </div>
         {isTokenStation(checkId) && (
           <Link className="block py-2 text-subhead text-accent" to={`/stations/${checkId}?setup=1`}>
@@ -194,6 +201,11 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
           {area && !volunteers.length && (
             <p className="mt-1 text-body text-fg-secondary">No listed volunteer receiver heard this area.</p>
           )}
+        </Section>
+      )}
+      {foundFeeds.length > 0 && (
+        <Section label="Data feeds" bare>
+          <List>{foundFeeds.map(row)}</List>
         </Section>
       )}
       {/* Feeds are a handful of upstreams, not receivers anyone runs, so they live with the network's sources. */}
