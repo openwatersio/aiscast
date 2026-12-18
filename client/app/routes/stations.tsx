@@ -176,7 +176,7 @@ export default function Stations({ loaderData }: Route.ComponentProps) {
             <p className="mt-2">
               {valid
                 ? "This station isn’t listed yet. Check reception to watch for a report."
-                : id.startsWith("station:ed25519:")
+                : id.startsWith("station:")
                   ? "This isn’t a valid station ID."
                   : "No stations match."}
             </p>

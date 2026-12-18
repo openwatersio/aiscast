@@ -82,6 +82,8 @@ test("the station search checks public IDs and never offers to check a credentia
   await expect(page.getByText("No stations match.")).toBeVisible();
   await field.fill(setupId.slice(0, -1));
   await expect(page.getByText("This isn’t a valid station ID.")).toBeVisible();
+  await field.fill(setupId.replace("ed25519", "ed25518"));
+  await expect(page.getByText("This isn’t a valid station ID.")).toBeVisible();
   await expect(page.getByRole("link", { name: /Check (my saved station|reception)/ })).toHaveCount(0);
   await field.fill(setupId);
   await expect(page.getByText(/isn’t listed yet/)).toBeVisible();
