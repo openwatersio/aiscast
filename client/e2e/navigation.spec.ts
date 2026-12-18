@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { vesselPath } from "../app/lib/ais";
-import { heardFromVolunteer, namedVessel } from "./data";
+import { heardFromVolunteer, heardInlandVessel, namedVessel } from "./data";
 import {
   expect,
   mapStatus,
@@ -19,7 +19,7 @@ const STATION = /\/ais\/stations\/udp:[0-9a-f]+(#.*)?$/;
 const vesselURL = (mmsi: number) => new RegExp(`/ais/vessels/${mmsi}(-[^/#]*)?(#.*)?$`);
 
 // Back can change the URL while the station search field is still mounted.
-const vesselSearch = (page: Page) => page.getByRole("searchbox", { name: "Search vessels by name or MMSI", exact: true });
+const vesselSearch = (page: Page) => page.getByRole("searchbox", { name: "Search vessels by name, MMSI or ENI", exact: true });
 
 const back = (page: Page) => page.getByRole("link", { name: "Back", exact: true }).click();
 
@@ -173,6 +173,18 @@ test("one map and one stream last through search, stations, a station, a vessel 
   expect(await page.evaluate(() => (window as { firstStream?: unknown }).firstStream === window.aiscastStream)).toBe(true);
   await expect(page.getByRole("region", { name: "Map" })).toHaveCount(1);
   await expect(mapStatus(page)).toHaveText("Live");
+});
+
+test("an ENI finds its vessel, whose row names it, and Enter stays on the results", async ({ page }) => {
+  const { mmsi, eni } = await heardInlandVessel();
+  await openMap(page);
+  const field = vesselSearch(page);
+  await field.fill(eni);
+  const row = page.locator(`a[href^="/ais/vessels/${mmsi}"]`);
+  await expect(row).toContainText(`ENI ${eni}`);
+  await field.press("Enter");
+  await expect(page).toHaveURL(HOME);
+  await expect(row).toBeVisible();
 });
 
 test("the bar takes the page's title once the large title scrolls under its buttons", async ({ page }) => {

@@ -583,7 +583,7 @@ func TestMCPChargeStrikes(t *testing.T) {
 	who := banWho{class: banAddress, addr: "203.0.113.90"}
 	ctx := context.WithValue(context.WithValue(context.Background(), mcpAddrKey{}, who.addr), callerKey{}, who)
 	for range 1 + strikeFloor {
-		p.mcpCharge(ctx, areaLimitFor)
+		p.mcpCharge(ctx, mcpClaims(ctx), areaLimitFor)
 	}
 	if wait, _ := p.bans.hold(who); wait == 0 {
 		t.Error("not struck")
@@ -983,7 +983,7 @@ func TestTokenAreaBudgetStrikes(t *testing.T) {
 	ctx := context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, &Claims{Sub: "ed25519:mcp", Role: "personal"}), mcpAddrKey{}, "198.51.100.41")
 	ctx = context.WithValue(ctx, callerKey{}, banWho{class: banPersonal, addr: "198.51.100.41", sub: "ed25519:mcp"})
 	for range 2 + strikeAfter(2) {
-		p.mcpCharge(ctx, areaLimitFor)
+		p.mcpCharge(ctx, mcpClaims(ctx), areaLimitFor)
 	}
 	if !struck("a:198.51.100.41") || !struck("t:ed25519:mcp") {
 		t.Errorf("one token flooding over MCP from one address: %v", p.bans.list())

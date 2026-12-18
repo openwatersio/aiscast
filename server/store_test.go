@@ -896,3 +896,66 @@ func TestSearchIgnoresPunctuation(t *testing.T) {
 		t.Errorf("reindexed search = %q, %v", key, err)
 	}
 }
+
+func TestStoreKeepsTheENI(t *testing.T) {
+	st, err := openStore(filepath.Join(t.TempDir(), "aiscast.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	now := time.Now().Truncate(time.Millisecond)
+	v := newVessel()
+	v.Seen, v.ENI = now, "02103547"
+	if err := st.upsert([]record{{mmsi: 244650946, v: v}}); err != nil {
+		t.Fatal(err)
+	}
+	blank := newVessel()
+	blank.Seen = now.Add(time.Minute)
+	if err := st.upsert([]record{{mmsi: 244650946, v: blank}}); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok, err := st.get(244650946)
+	if err != nil || !ok || rec.v.ENI != "02103547" {
+		t.Fatalf("%v %v %+v", err, ok, rec.v)
+	}
+	cached := blank.state()
+	if !cached.merge(rec.v) || cached.ENI != "02103547" {
+		t.Errorf("merge from the record: %q", cached.ENI)
+	}
+}
+
+func TestStoreAddsTheENIColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aiscast.db")
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := storeSchema
+	i := strings.Index(schema, "\teni ")
+	if i < 0 {
+		t.Fatal("storeSchema has no eni column")
+	}
+	schema = schema[:i] + schema[i+strings.Index(schema[i:], "\n")+1:]
+	if _, err := old.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec("INSERT INTO vessels (mmsi, seen, first_seen) VALUES (257000002, 1, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	for range 2 { // and again on a file that has it
+		st, err := openStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, ok, err := st.get(257000002)
+		if err != nil || !ok || rec.v.ENI != "" {
+			t.Fatalf("row from the older build: %v %v %+v", err, ok, rec.v)
+		}
+		var n int
+		if err := st.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'vessels_eni'").Scan(&n); err != nil || n != 1 {
+			t.Errorf("vessels_eni: %d, %v", n, err)
+		}
+		st.close()
+	}
+}

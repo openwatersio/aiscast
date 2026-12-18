@@ -24,39 +24,59 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	if p.connectLimited(w, cl, r) {
 		return
 	}
-	if err == nil {
-		cl = p.orAnonymous(cl, r)
-	}
-	if err == nil && !cl.mayRaw() {
-		err = fmt.Errorf("the feeder tier is required: a feeder, peer, partner, or admin token, or feed from this network (see docs/limits.md)")
-	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
+	cl = p.orAnonymous(cl, r)
 	var boxes []bbox
+	badBox := false
 	for _, q := range r.URL.Query()["bbox"] {
 		var b bbox
-		if n, _ := fmt.Sscanf(q, "%f,%f,%f,%f", &b[0], &b[1], &b[2], &b[3]); n != 4 || !cl.allowsBox(b) {
-			http.Error(w, "bbox=minLat,minLon,maxLat,maxLon (inside your token's bbox)", http.StatusBadRequest)
-			return
+		if n, _ := fmt.Sscanf(q, "%f,%f,%f,%f", &b[0], &b[1], &b[2], &b[3]); n != 4 {
+			badBox = true
 		}
 		boxes = append(boxes, b)
 	}
-	if cl.Area < 0 {
-		http.Error(w, "this token may only follow vessels by MMSI; /v1/nmea is not available to it", http.StatusBadRequest)
+	const (
+		badBoxMsg = "bbox=minLat,minLon,maxLat,maxLon (inside your token's bbox)"
+		rawMsg    = "the feeder tier is required: a feeder, peer, partner, or admin token, an account's feeder or plan limits, or feed from this network (see docs/limits.md)"
+	)
+	// The stream takes the first of the token's allowances that admits it whole and has a stream free.
+	admits := func(o *Claims) string {
+		if !o.mayRaw() {
+			return rawMsg
+		}
+		if badBox {
+			return badBoxMsg
+		}
+		for _, b := range boxes {
+			if !o.allowsBox(b) {
+				return badBoxMsg
+			}
+		}
+		if o.Area < 0 {
+			return "this token may only follow vessels by MMSI; /v1/nmea is not available to it"
+		}
+		if !o.allowsArea(boxes) || (len(boxes) == 0 && o.Area > 0) {
+			return "bbox required, and its total area must fit your token's area cap"
+		}
+		return ""
+	}
+	slot, msg, full := openStream(cl, clientIP(r), admits)
+	switch {
+	case full:
+		http.Error(w, msg, http.StatusTooManyRequests)
+		return
+	case msg == rawMsg:
+		http.Error(w, msg, http.StatusUnauthorized)
+		return
+	case msg != "":
+		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
-	if !cl.allowsArea(boxes) || (len(boxes) == 0 && cl.Area > 0) {
-		http.Error(w, "bbox required, and its total area must fit your token's area cap", http.StatusBadRequest)
-		return
-	}
-	release, err := acquireStream(cl, clientIP(r))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusTooManyRequests)
-		return
-	}
-	defer release()
+	defer slot.release()
+	cl = slot.claims()
 	defer p.streams.open("nmea", cl)()
 
 	c, err := websocket.Accept(w, r, wsOpts)
@@ -64,9 +84,10 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.CloseNow()
+	defer p.streams.openWebSocket("nmea", websocketCompressed(w))()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	p.auth.watchEntitlement(ctx, cancel, cl)
+	p.watchAccess(ctx, cancel, fixedClaims(cl))
 	go p.pingLoop(ctx, c, cancel)
 	go func() { // drain client frames (pings, closes); nothing is expected
 		defer cancel()

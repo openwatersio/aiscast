@@ -24,7 +24,7 @@ import { Uplink } from "./uplink.js";
 export const PLUGIN_ID = "signalk-aiscast";
 const DEFAULT_SERVER = "https://ais.openwaters.io";
 const STATION_PAGE = "https://openwaters.io/ais/stations/"; // the web client for DEFAULT_SERVER
-const AGREEMENT = "https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md";
+const AGREEMENT = "https://openwaters.io/ais/contributor-agreement/";
 const CLAIM_PATH = "/claim";
 const STATUS_EVERY = 5_000;
 const TOKEN_CHECK_EVERY = 6 * 3600_000; // with a token: renew a few days before expiry

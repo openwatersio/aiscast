@@ -36,7 +36,7 @@ Stop sharing whenever you want. Notice is not required. Data already released un
 
 This document lives in the [aiscast](https://github.com/openwatersio/aiscast) public repository. We revise this agreement only by pull request there. Changes take effect 30 days after the merge.
 
-We do not collect contact information from contributors, so watch the repository to hear about changes. If you continue to share after a change takes effect, you accept it. If you do not accept it, stop sharing, and the leaving terms above apply. Changes apply only to data sent after they take effect.
+Sharing needs no contact information. We hold an email address only for contributors who add their station to an Open Waters account. Watch the repository to hear about changes. If you continue to share after a change takes effect, you accept it. If you do not accept it, stop sharing, and the leaving terms above apply. Changes apply only to data sent after they take effect.
 
 ## Everything else
 

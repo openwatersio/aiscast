@@ -17,6 +17,7 @@ import {
   stationTitle,
   volunteerReceiver,
   stationTitles,
+  stationMatches,
   uptimePercent,
   fitBox,
   creditLine,
@@ -28,6 +29,8 @@ import {
   parseEta,
   parsePlace,
   parseVesselParam,
+  submitTarget,
+  queriedEni,
   adoptedKind,
   derivedKind,
   mmsiSegment,
@@ -566,6 +569,33 @@ describe("isVolunteer", () => {
   });
 });
 
+describe("stationMatches", () => {
+  const st = { station: "station:ed25519:mFbn0k5uAk_PRO8CpX7H", name: "Pier", near: "Tromsø, Norway" };
+
+  it("finds a station by name or nearest place, ignoring case and accents", () => {
+    expect(stationMatches(st, "pIER")).toBe(true);
+    expect(stationMatches(st, " tromso ")).toBe(true);
+    expect(stationMatches({ station: "udp:1", near: "Ålesund, Norway" }, "near alesund")).toBe(true);
+    expect(stationMatches({ station: "digitraffic" }, "finland")).toBe(true);
+  });
+
+  it("finds a station by part of its id only with the id's own case", () => {
+    expect(stationMatches(st, "pX7H")).toBe(true);
+    expect(stationMatches(st, "PX7H")).toBe(false);
+  });
+
+  it("matches the end of an id an anonymous title shows in the id's own case", () => {
+    const anonymous = { station: "station:ed25519:mFbn0k5uAk_PRO8CpX7H" };
+    expect(stationMatches(anonymous, "anonymous")).toBe(true);
+    expect(stationMatches(anonymous, "pX7H")).toBe(true);
+    expect(stationMatches(anonymous, "px7h")).toBe(false);
+  });
+
+  it("finds nothing for an empty search", () => {
+    expect(stationMatches(st, "  ")).toBe(false);
+  });
+});
+
 describe("stationTitles", () => {
   it("prefers the name, then the place, then the feed, then the end of the id", () => {
     expect(stationTitle({ station: "udp:1", name: "Pier", near: "Falmouth, MA" })).toBe("Pier");
@@ -843,4 +873,31 @@ it("accepts canonical public station keys from the token page", () => {
   expect(isTokenStation(prefix + "A")).toBe(true);
   expect(isTokenStation(prefix + "B")).toBe(false);
   expect(isTokenStation(prefix)).toBe(false);
+});
+
+describe("submitTarget", () => {
+  it("opens seven or nine digits as /vessels/{digits} and leaves everything else on the results", () => {
+    expect(submitTarget("9241061")).toBe("/vessels/9241061");
+    expect(submitTarget("244650946")).toBe("/vessels/244650946");
+    expect(submitTarget("02103547")).toBeUndefined();
+    expect(submitTarget("ENI 02103547")).toBeUndefined();
+    expect(submitTarget("rhein")).toBeUndefined();
+    expect(submitTarget("2446509461")).toBeUndefined();
+  });
+});
+
+describe("queriedEni", () => {
+  it("reads eight digits as the server does, with or without the ENI prefix", () => {
+    expect(queriedEni("02103547")).toBe("02103547");
+    expect(queriedEni("ENI 02103547")).toBe("02103547");
+    expect(queriedEni("eni02103547")).toBe("02103547");
+    expect(queriedEni("ENI   02103547")).toBe("02103547");
+    expect(queriedEni(" 02103547 ")).toBe("02103547");
+    expect(queriedEni("0210 3547")).toBeUndefined();
+    expect(queriedEni("ENI 0210 3547")).toBeUndefined();
+    expect(queriedEni("9241061")).toBeUndefined();
+    expect(queriedEni("rhein")).toBeUndefined();
+    expect(queriedEni("00000000")).toBeUndefined();
+    expect(queriedEni("ENI\u00a002103547")).toBeUndefined();
+  });
 });

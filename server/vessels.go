@@ -65,6 +65,7 @@ type vessel struct {
 	// those four distances, where the reference point is the AIS antenna.
 	IMO         uint32
 	CallSign    string
+	ENI         string             // from an inland vessel's Inland AIS static message (message 8, DAC 200, FI 10), as broadcast
 	Destination string             // as typed by the crew: a port name, a UN/LOCODE, or nothing useful
 	ETA         ais.FieldETA       // month, day, hour, minute UTC as sent; AIS carries no year
 	Draught     float64            // metres
@@ -138,6 +139,12 @@ func foldOf(pkt ais.Packet) (u *vessel, hasPos, isStatic bool) {
 		u.Length, u.Beam, u.Dim = dimensions(m.Dimension)
 		if m.Eta.Month >= 1 && m.Eta.Month <= 12 && m.Eta.Day >= 1 && m.Eta.Day <= 31 { // 0 is "not available"
 			u.ETA = m.Eta
+		}
+	case ais.BinaryBroadcastMessage:
+		// Not a static in the cache's sense: static_at times the name, type and voyage data, and an inland
+		// vessel sends this message on its own schedule.
+		if s, ok := inlandStaticOf(m); ok {
+			u.ENI = s.ENI
 		}
 	case ais.StaticDataReport:
 		if m.ReportA.Valid {
@@ -335,6 +342,9 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	if u.CallSign != "" {
 		v.CallSign = u.CallSign
 	}
+	if u.ENI != "" {
+		v.ENI = u.ENI
+	}
 	if u.Destination != "" {
 		v.Destination = u.Destination
 	}
@@ -477,6 +487,7 @@ type vesselProps struct {
 	Cog         *float64 `json:"cog,omitempty"`
 	Destination string   `json:"destination,omitempty"`
 	Draught     float64  `json:"draught,omitempty"`
+	ENI         string   `json:"eni,omitempty"`
 	ETA         string   `json:"eta,omitempty"`
 	FirstSeen   string   `json:"first_seen,omitempty"` // from the record, on /v1/vessels/{mmsi} only
 	Flag        string   `json:"flag,omitempty"`
@@ -509,7 +520,7 @@ func (v *vessel) feature(mmsi uint32) vesselFeature {
 	props := vesselProps{
 		MMSI: mmsi, Kind: v.Kind, Seen: v.Seen.UTC().Format(time.RFC3339),
 		Source: v.Source, Station: v.Station, MsgType: v.MsgType,
-		Name: v.Name, Type: v.ShipType, Flag: servedFlag(mmsi, v.Kind), IMO: v.IMO, CallSign: v.CallSign,
+		Name: v.Name, Type: v.ShipType, Flag: servedFlag(mmsi, v.Kind), IMO: v.IMO, CallSign: v.CallSign, ENI: v.ENI,
 		Destination: v.Destination, ETA: etaString(v.ETA),
 	}
 	if hasHull(v.Kind) {
@@ -714,7 +725,7 @@ func (p *Pipeline) newestState(rec record) (v *vessel, cached bool) {
 // searchParams are the parameters a search accepts. Search refuses any other, so a filter added later
 // never changes an answer an older client already received. The rest of /v1/vessels ignores unknown
 // parameters, as it always has.
-var searchParams = map[string]bool{"q": true, "bbox": true, "mmsi": true, "imo": true, "max_age": true, "around": true, "key": true}
+var searchParams = map[string]bool{"q": true, "bbox": true, "mmsi": true, "imo": true, "eni": true, "max_age": true, "around": true, "key": true}
 
 func init() {
 	for k := range vesselFilterParams {
@@ -724,9 +735,10 @@ func init() {
 
 // serveVesselSearch: GET /v1/vessels?q= → vessels whose name starts with q, or whose MMSI does when q is
 // digits, most recently heard first, from the record, each labeled with the place nearest it. bbox, mmsi, imo,
-// and max_age narrow it, and around=lat,lon orders it nearest first. For the tiers mayRaw admits, q of
+// eni, and max_age narrow it, and around=lat,lon orders it nearest first. For the tiers mayRaw admits, q of
 // "IMO 9241061" finds the vessels reporting that IMO, and a bare seven-digit q finds them ahead of its MMSI
-// prefix matches.
+// prefix matches. For every tier, "ENI 02103547" finds the vessels reporting that ENI, and a bare eight-digit q
+// finds them ahead of its MMSI prefix matches.
 func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl *Claims) {
 	for k := range vals {
 		if !searchParams[k] {
@@ -747,6 +759,8 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		}
 		imo = 0 // a bare number stays an MMSI prefix
 	}
+	eni, eniExplicit := eniQuery(text) // no tier gate
+	explicit = explicit || eniExplicit
 	s, status, msg := p.parseSub(vals, cl, false)
 	if msg != "" {
 		http.Error(w, msg, status)
@@ -779,22 +793,31 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	}
 	var recs []record
 	var err error
-	var imoCut bool
-	if imo != 0 { // resolved as every IMO lookup is, then narrowed by the search's own filters
-		var found map[uint32][]record
+	var idCut bool
+	if imo != 0 || eni != "" { // resolved as every IMO or ENI lookup is, then narrowed by the search's own filters
+		var found []record
 		var mq *mirrorQuery
-		if found, imoCut, err = p.resolveIMOs([]uint32{imo}); err == nil {
+		if imo != 0 {
+			var byIMO map[uint32][]record
+			byIMO, idCut, err = p.resolveIMOs([]uint32{imo})
+			found = byIMO[imo]
+		} else {
+			var byENI map[string][]record
+			byENI, idCut, err = p.resolveENIs([]string{eni})
+			found = byENI[eni]
+		}
+		if err == nil {
 			mq, err = newMirrorQuery(q)
 		}
 		if err == nil {
-			for _, r := range found[imo] {
+			for _, r := range found {
 				if mq.match(r.mmsi, r.v) {
 					recs = append(recs, r)
 				}
 			}
 		}
 	}
-	byIMO := len(recs) // the IMO's vessels come first, then the MMSI prefix matches
+	byID := len(recs) // the IMO's or ENI's vessels come first, then the MMSI prefix matches
 	if err == nil && !explicit {
 		var rs []record
 		if around != nil {
@@ -816,7 +839,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	type hit struct {
 		feature vesselFeature
 		source  string
-		byIMO   bool
+		byID    bool
 		seen    time.Time
 		dist    float64
 	}
@@ -832,7 +855,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		if !vf.match(v, now) { // the cache can be a report ahead of the row the filter passed
 			continue
 		}
-		h := hit{feature: v.feature(rec.mmsi), source: v.Source, byIMO: i < byIMO, seen: v.Seen}
+		h := hit{feature: v.feature(rec.mmsi), source: v.Source, byID: i < byID, seen: v.Seen}
 		if around != nil {
 			h.dist = nm(around[0], around[1], v.Lat, v.Lon)
 		}
@@ -841,15 +864,15 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 	p.vmu.RUnlock()
 	// Ordered again here because the cache's position and seen can be a report ahead of the record's.
 	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].byIMO != hits[j].byIMO {
-			return hits[i].byIMO
+		if hits[i].byID != hits[j].byID {
+			return hits[i].byID
 		}
 		if hits[i].dist != hits[j].dist {
 			return hits[i].dist < hits[j].dist
 		}
 		return hits[i].seen.After(hits[j].seen)
 	})
-	truncated := imoCut || s.cut || len(hits) > searchLimit
+	truncated := idCut || s.cut || len(hits) > searchLimit
 	if len(hits) > searchLimit {
 		hits = hits[:searchLimit]
 	}

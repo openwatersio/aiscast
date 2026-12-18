@@ -89,7 +89,7 @@ Without the buddylist plugin installed, there are no buddies and nothing changes
 
 ## Data and licensing
 
-aiscast publishes what you share under its open data terms: the [contributor agreement](https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md), summarized in the [aiscast README](https://github.com/openwatersio/aiscast#readme). The plugin shares only AIS sentences and, if you enable it, your own position. That position comes from the transponder, or the plugin builds it from Signal K when an AIS transponder is not available. Removal requests and the privacy policy are on the aiscast site.
+aiscast publishes what you share under its open data terms: the [contributor agreement](https://openwaters.io/ais/contributor-agreement/), summarized in the [aiscast README](https://github.com/openwatersio/aiscast#readme). The plugin shares only AIS sentences and, if you enable it, your own position. That position comes from the transponder, or the plugin builds it from Signal K when an AIS transponder is not available. Removal requests and the privacy policy are on the aiscast site.
 
 Received traffic identifies its feed in `$source`: `signalk-aiscast.net.feed-<base64url of the feed's UTF-8 bytes>`. For example, Kystverket is `signalk-aiscast.net.feed-a3lzdHZlcmtldA`. Volunteer stations share a source per prefix (`station`, `udp`, `mmsi`, `http`, or `v1`), since stations under each prefix carry the same license and credit. The full reception source stays in `sensors.aiscast`. Events without a source use `signalk-aiscast.net`.
 

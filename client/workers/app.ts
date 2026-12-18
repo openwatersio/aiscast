@@ -43,7 +43,7 @@ function withVisitor(res: Response, request: Request): Response {
 const PAGE_TTLS = { 200: 60 };
 /**
  * The sitemaps change by the hour at most, and each costs the API a read of the whole record.
- * A page past the last is kept briefly, as the next one may be listed soon.
+ * A vessels file the index does not list is kept briefly, as a new country's may be listed soon.
  */
 const SITEMAP_TTLS = { 200: 3600, 404: 300 };
 

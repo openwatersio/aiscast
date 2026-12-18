@@ -69,18 +69,21 @@ test("a reused token needs an advancing receipt and survives an unavailable API"
   await expect(page.getByText("Open Waters received a new report")).toBeVisible();
 });
 
-test("the station finder accepts public IDs and rejects credentials", async ({ page }) => {
+test("the station search checks public IDs and never offers to check a credential", async ({ page }) => {
   await page.addInitScript((id) => {
     localStorage.setItem("aiscast.token", JSON.stringify({ claims: { sub: id.slice(8) } }));
   }, setupId);
   await page.goto("/ais/stations");
-  const field = page.getByRole("searchbox", { name: "Search stations by public ID" });
+  const field = page.getByRole("searchbox", { name: "Search stations" });
   await expect(field).toHaveValue("");
-  await expect(page.getByText(/Never paste a token/)).toBeVisible();
   await expect(page.getByRole("link", { name: "Check my saved station" })).toHaveAttribute("href", setupUrl);
   await field.fill("ak1.do-not-share");
   await field.press("Enter");
-  await expect(page.getByText("Enter the full station:ed25519: ID from your token page.")).toBeVisible();
+  await expect(page.getByText("No stations match.")).toBeVisible();
+  await field.fill(setupId.slice(0, -1));
+  await expect(page.getByText("This isn’t a valid station ID.")).toBeVisible();
+  await field.fill(setupId.replace("ed25519", "ed25518"));
+  await expect(page.getByText("This isn’t a valid station ID.")).toBeVisible();
   await expect(page.getByRole("link", { name: /Check (my saved station|reception)/ })).toHaveCount(0);
   await field.fill(setupId);
   await expect(page.getByText(/isn’t listed yet/)).toBeVisible();
@@ -122,10 +125,12 @@ test("an authenticated position reaches the setup page and station activity", as
   await page.getByRole("link", { name: "View station activity" }).click();
   await expect(page.getByText(/^Last heard /)).toBeVisible();
   await page.goto("/ais/stations");
-  const field = page.getByRole("searchbox", { name: "Search stations by public ID" });
+  const field = page.getByRole("searchbox", { name: "Search stations" });
   await field.fill(" station:" + sub + " ");
   await expect(page.locator(`a[href="/ais/stations/station:${sub}"]`)).toBeVisible();
   await expect(page.getByText("Data feeds")).toHaveCount(0);
+  await field.fill(sub.slice(-8));
+  await expect(page.locator(`a[href="/ais/stations/station:${sub}"]`)).toBeVisible();
   await page.getByRole("button", { name: "Clear search" }).click();
   await expect(page.getByText("Data feeds")).toBeVisible();
 });

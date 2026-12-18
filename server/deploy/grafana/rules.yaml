@@ -125,12 +125,12 @@ groups:
           description: Low-zoom tiles reading the vessel record, or builds queued behind the build limit. Tile builds share the record with /v1/vessels, so its latency follows. The access log in R2 names the tiles and clients.
 
       - alert: VesselsRequestRateHigh
-        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels"}[5m])) > 60
+        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels",status!="429"}[5m])) > 60
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: /v1/vessels is serving {{ $value | printf "%.0f" }} requests per second
-          description: Sustained request load above the normal distributed polling baseline. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
+          description: Sustained request load above the normal distributed polling baseline. Rate-limit refusals (429) are left out, since a refused poller that retries without backing off costs little and would otherwise hold this alert open; RateLimitedHigh covers refusals. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
         expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track"}[5m])) > 5
@@ -177,13 +177,15 @@ groups:
           summary: '{{ $value }} vessels cached'
           description: Upstream sources are missing. Check the source ages.
 
-      - alert: ClientDropsHigh
-        expr: sum(rate(aiscast_client_drops_total[5m])) > 1
+      # Counts closed streams, not dropped events: one stalled stream drops thousands. A client that reconnects
+      # into the same stall once a minute makes about 10 in 10 minutes; fan-out saturation closes many at once.
+      - alert: SlowClientsHigh
+        expr: sum(increase(aiscast_slow_disconnects_total[10m])) > 20
         for: 10m
         labels: {severity: warning}
         annotations:
-          summary: '{{ $value | printf "%.1f" }} client queue drops per second'
-          description: Slow clients or fan-out saturation. The writers cannot keep up.
+          summary: '{{ $value | printf "%.0f" }} streams closed as too slow in 10 minutes'
+          description: Fan-out saturation or a network problem. The client too slow lines in journalctl -u aiscast name each client.
 
       - alert: PingTimeoutsHigh
         expr: sum(rate(aiscast_ping_timeouts_total[5m])) > 1
@@ -193,19 +195,22 @@ groups:
           summary: '{{ $value | printf "%.1f" }} ping timeouts per second'
           description: Network trouble, or a client library that never answers pings.
 
-      # 20 TB a month is included; each TB over costs €1.
+      # A 31-day month at 7 MB/s is 18.75 TB, below the included 20 TB. Overage costs €1/TB,
+      # so critical is a €10 overage budget (30 TB/month), not a capacity or relay trigger. Evaluate
+      # each host against its own allowance. The host counter is conservative: Hetzner does not bill
+      # same-zone or private-network traffic.
       - alert: EgressHigh
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 6e6
+        expr: sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
         labels: {severity: warning}
         annotations:
-          summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: A 15 TB a month pace.
+          summary: '{{ $labels.host }} egress averaged {{ $value | humanize }}B/s over 24 hours'
+          description: Above the per-server 7 MB/s warning threshold, which is 18.75 TB in a 31-day month if sustained. Check Hetzner usage and the route/client mix; same-zone and private-network traffic may be free.
       - alert: EgressCritical
-        expr: sum(rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
+        expr: sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 11.2e6
         labels: {severity: critical}
         annotations:
-          summary: Egress averaged {{ $value | humanize }}B/s over 24 hours
-          description: The pace of the 20 TB a month included traffic. Time to add relays.
+          summary: '{{ $labels.host }} egress averaged {{ $value | humanize }}B/s over 24 hours'
+          description: Above the per-server 11.2 MB/s cost threshold, which is 30 TB in a 31-day month if sustained and fully billable. Check Hetzner usage and high-egress clients; a relay is not automatic.
 
       - alert: ArchiveStagedHigh
         expr: aiscast_archive_staged_bytes > 5e9
@@ -474,7 +479,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: ISED rounds are failing and no vessel has been checked in two days
-          description: The registry endpoint is refusing every ask. journalctl -u aiscast | grep 'ised:' on the box for the error, and mind the pending bulk-access request before raising the rate.
+          description: The registry has not produced a successful answer while asks are failing. journalctl -u aiscast | grep 'ised:' on the box for the error, and mind the pending bulk-access request before raising the rate.
 
       # A station is flagged when its impossible jumps cover at least 5 vessels and 5% of what it heard in a day.
       # Nothing acts on that but this alert. The gauge is absent while the station figures are stale, and a

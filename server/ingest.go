@@ -81,7 +81,7 @@ func receiverDescription(raw json.RawMessage) string {
 // serveReceive accepts AIS-catcher HTTP output (jsonaiscatcher JSON, or plain NMEA lines), optionally gzip'd.
 func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 	// Terms with every response: a repeat sender who keeps posting after receiving them accepts the agreement.
-	w.Header().Set("Link", "<"+termsURL+`>; rel="terms-of-service"`)
+	w.Header().Set("Link", "<"+agreementURL+`>; rel="terms-of-service"`)
 	if preflight(w, r, corsHeaders) {
 		return
 	}
