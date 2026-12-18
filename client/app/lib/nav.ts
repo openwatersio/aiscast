@@ -1,4 +1,4 @@
-import { Activity, RadioTower, Ship, type LucideIcon } from "lucide-react";
+import { Activity, TriangleAlert, RadioTower, Ship, type LucideIcon } from "lucide-react";
 import { ABOUT, DEVELOPERS } from "./links";
 
 export interface Destination {
@@ -16,6 +16,7 @@ export interface Destination {
  */
 export const BROWSE: Destination[] = [
   { to: "/fleets", label: "Fleets", hint: "Collections of notable vessels", icon: Ship },
+  { to: "/incidents/", label: "Incidents", hint: "Replay recorded vessel tracks", icon: TriangleAlert },
   { to: "/stations", label: "Stations", hint: "Who is receiving, and where", icon: RadioTower },
   { to: "/network", label: "Network", hint: "Coverage, sources and delay", icon: Activity },
 ];

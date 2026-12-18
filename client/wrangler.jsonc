@@ -19,6 +19,7 @@
     { "pattern": "openwaters.io/ais/vessels*", "zone_name": "openwaters.io" },
     { "pattern": "openwaters.io/ais/stations*", "zone_name": "openwaters.io" },
     { "pattern": "openwaters.io/ais/network*", "zone_name": "openwaters.io" },
+    { "pattern": "openwaters.io/ais/incidents*", "zone_name": "openwaters.io" },
     { "pattern": "openwaters.io/ais/fleets*", "zone_name": "openwaters.io" },
     { "pattern": "openwaters.io/ais/explore*", "zone_name": "openwaters.io" },
     { "pattern": "openwaters.io/ais/assets/*", "zone_name": "openwaters.io" },
