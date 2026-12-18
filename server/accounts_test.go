@@ -504,6 +504,9 @@ func TestEntitlementsMisconfiguredMetric(t *testing.T) {
 				t.Setenv(k, env[k])
 			}
 			v := verifierFromEnv()
+			if env["ACCOUNT_ISSUER_PUBKEY"] == issuer && v.accountIssuer == "" {
+				t.Fatal("the valid issuer key was refused, so the URL and token checks are not reached")
+			}
 			v.startEntitlements()
 			var out strings.Builder
 			v.entitlements.writeMetrics(&out, time.Now())

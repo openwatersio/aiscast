@@ -171,7 +171,8 @@ groups:
 
       # Paid plans and accounts reach tokens only through the entitlement feed, which aiscast polls every 30
       # seconds. Its subscriptions and accounts count for aiscast_entitlements_max_staleness_seconds after the
-      # last good fetch (5 minutes unless ENTITLEMENTS_MAX_STALENESS raises it), so the warning leaves time to act.
+      # last good fetch: ENTITLEMENTS_MAX_STALENESS, 48 hours on this box (env-defaults.sh) and 5 minutes elsewhere.
+      # The warning fires long before that, since new subscriptions and cancellations wait on the feed too.
       # Raising the setting needs a restart, which restores the feed from entitlements.json in /var/lib/aiscast, so
       # the runbook checks that file first: without it a restart drops the feed in memory and its revocations.
       - alert: EntitlementFeedStale
@@ -179,13 +180,20 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: The entitlement feed is {{ $value | humanizeDuration }} old
-          description: Fetches from the accounts service are failing, and aiscast_entitlements_refresh_failures_total gives the reason. Once the feed passes ENTITLEMENTS_MAX_STALENESS, paying customers drop to personal limits and subscription tokens are refused. For a long outage, first check that /var/lib/aiscast/entitlements.json was written when the feed was last fetched and that aiscast_entitlements_save_failures_total did not rise before the outage, then raise ENTITLEMENTS_MAX_STALENESS in /etc/aiscast.env and restart aiscast. The restart restores that feed and closes every open stream once.
+          description: Fetches from the accounts service are failing, and aiscast_entitlements_refresh_failures_total gives the reason. New subscriptions, cancellations and moved keys wait for the next good feed. Once the feed passes ENTITLEMENTS_MAX_STALENESS (aiscast_entitlements_max_staleness_seconds), paying customers drop to personal limits and subscription tokens are refused. If the outage may outlast it, first check that /var/lib/aiscast/entitlements.json was written when the feed was last fetched and that aiscast_entitlements_save_failures_total did not rise before the outage, then edit the ENTITLEMENTS_MAX_STALENESS line in /etc/aiscast.env to a longer duration and restart aiscast. The restart restores that feed and closes every open stream once. Set it back to 48h once the feed returns.
+      # A warning that has fired for a day looks like one that fired a minute ago, so the last quarter of the window pages again.
+      - alert: EntitlementFeedNearExpiry
+        expr: aiscast_entitlements_age_seconds > 0.75 * aiscast_entitlements_max_staleness_seconds
+        labels: {severity: critical}
+        annotations:
+          summary: The entitlement feed is {{ $value | humanizeDuration }} old, three quarters of its max staleness
+          description: Paying customers drop to personal limits and subscription tokens are refused when the feed reaches aiscast_entitlements_max_staleness_seconds. If the accounts service will not be back by then, check that /var/lib/aiscast/entitlements.json was written when the feed was last fetched, edit the ENTITLEMENTS_MAX_STALENESS line in /etc/aiscast.env to a longer duration, and restart aiscast. Set it back to 48h once the feed returns.
       - alert: EntitlementFeedExpired
         expr: aiscast_entitlements_age_seconds >= aiscast_entitlements_max_staleness_seconds
         labels: {severity: critical}
         annotations:
           summary: The entitlement feed is {{ $value | humanizeDuration }} old, past its max staleness
-          description: Paying customers are on personal limits and subscription tokens are refused until a fetch succeeds. Check the accounts service and the AIS entitlements lines in journalctl -u aiscast. If /var/lib/aiscast/entitlements.json holds the last good feed, raising ENTITLEMENTS_MAX_STALENESS past its age in /etc/aiscast.env and restarting aiscast brings it back.
+          description: Paying customers are on personal limits and subscription tokens are refused until a fetch succeeds. Check the accounts service and the AIS entitlements lines in journalctl -u aiscast. If /var/lib/aiscast/entitlements.json holds the last good feed, editing the ENTITLEMENTS_MAX_STALENESS line in /etc/aiscast.env past its age and restarting aiscast brings it back. Set it back to 48h once the feed returns.
       # The age is absent until a feed is fetched or restored, while the window exists whenever one is configured.
       - alert: EntitlementFeedMissing
         expr: aiscast_entitlements_max_staleness_seconds unless aiscast_entitlements_age_seconds

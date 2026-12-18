@@ -191,18 +191,18 @@ func TestEnvDefaults(t *testing.T) {
 	if _, err := os.ReadFile("deploy/env-defaults.sh"); err != nil { // so the test cache sees the script change
 		t.Fatal(err)
 	}
-	all := []string{"UDP_ADDR=:10110", "KYSTVERKET=1", "DIGITRAFFIC=1", "ARCHIVE_DIR=/var/lib/aiscast/archive", "ACCESS_DIR=/var/lib/aiscast/access"}
+	all := []string{"UDP_ADDR=:10110", "KYSTVERKET=1", "DIGITRAFFIC=1", "ARCHIVE_DIR=/var/lib/aiscast/archive", "ACCESS_DIR=/var/lib/aiscast/access", "ENTITLEMENTS_MAX_STALENESS=48h"}
 	for _, c := range []struct {
 		name, in string
 		added    []string
 	}{
 		{name: "no lines", in: "ISSUER_PUBKEYS=a:b\n", added: all},
 		{name: "no final newline", in: "ISSUER_PUBKEYS=a:b", added: all},
-		{name: "every line set", in: "UDP_ADDR=127.0.0.1:10110\nKYSTVERKET=0\nDIGITRAFFIC=0\nARCHIVE_DIR=off\nACCESS_DIR=off\n"},
-		{name: "empty, quoted empty and blank values", in: "UDP_ADDR=\nKYSTVERKET=\"\"\nDIGITRAFFIC= \nARCHIVE_DIR=''\nACCESS_DIR=\n", added: all},
-		{name: "indented and spaced lines are set", in: "  UDP_ADDR=127.0.0.1:10110\nKYSTVERKET =0\nDIGITRAFFIC= 0\nARCHIVE_DIR=a\nACCESS_DIR=b\n"},
-		{name: "the last line of a name wins", in: "KYSTVERKET=1\nKYSTVERKET=\nDIGITRAFFIC=\nDIGITRAFFIC=0\nUDP_ADDR=x:1\nARCHIVE_DIR=a\nACCESS_DIR=b\n", added: []string{"KYSTVERKET=1"}},
-		{name: "a comment is not a value", in: "#KYSTVERKET=0\nDIGITRAFFIC=1\nUDP_ADDR=x:1\nARCHIVE_DIR=a\nACCESS_DIR=b\n", added: []string{"KYSTVERKET=1"}},
+		{name: "every line set", in: "UDP_ADDR=127.0.0.1:10110\nKYSTVERKET=0\nDIGITRAFFIC=0\nARCHIVE_DIR=off\nACCESS_DIR=off\nENTITLEMENTS_MAX_STALENESS=5m\n"},
+		{name: "empty, quoted empty and blank values", in: "UDP_ADDR=\nKYSTVERKET=\"\"\nDIGITRAFFIC= \nARCHIVE_DIR=''\nACCESS_DIR=\nENTITLEMENTS_MAX_STALENESS=\n", added: all},
+		{name: "indented and spaced lines are set", in: "  UDP_ADDR=127.0.0.1:10110\nKYSTVERKET =0\nDIGITRAFFIC= 0\nARCHIVE_DIR=a\nACCESS_DIR=b\nENTITLEMENTS_MAX_STALENESS = 5m\n"},
+		{name: "the last line of a name wins", in: "KYSTVERKET=1\nKYSTVERKET=\nDIGITRAFFIC=\nDIGITRAFFIC=0\nUDP_ADDR=x:1\nARCHIVE_DIR=a\nACCESS_DIR=b\nENTITLEMENTS_MAX_STALENESS=5m\n", added: []string{"KYSTVERKET=1"}},
+		{name: "a comment is not a value", in: "#KYSTVERKET=0\nDIGITRAFFIC=1\nUDP_ADDR=x:1\nARCHIVE_DIR=a\nACCESS_DIR=b\nENTITLEMENTS_MAX_STALENESS=5m\n", added: []string{"KYSTVERKET=1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "aiscast.env")
