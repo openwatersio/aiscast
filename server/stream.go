@@ -447,7 +447,7 @@ type v1Welcome struct {
 	Sub    string   `json:"sub"`
 	Role   string   `json:"role"`
 	Feeder bool     `json:"feeder,omitempty"` // this connection is earning the feeder tier: its personal token's station, or its network's UDP station, is feeding
-	Terms  string   `json:"terms"`            // the contributor agreement; publishing data is acceptance
+	Terms  string   `json:"terms"`            // the terms of use, which include the contributor agreement; publishing data is acceptance
 	Limits v1Limits `json:"limits"`
 	// Allowances lists, in the order a subscription tries them, every allowance a subscribe frame can move the
 	// socket to, when the token has more than one. Limits gives the one in effect.
