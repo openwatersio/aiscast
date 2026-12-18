@@ -50,7 +50,7 @@ Each stream and request uses the first allowance, in the order plan, feeder, own
 - Area and list queries on a shared allowance count toward the per-address request limit, as a feeder's do.
 - Personal tokens can also publish while they use a plan.
 - A stream that uses a plan or feeder allowance closes when that allowance ends or its limits change.
-- When aiscast has had no valid feed for 5 minutes, tokens fall back to their own allowance and are never refused for it. Paid `acct:` tokens stop working until a valid feed arrives.
+- When aiscast has had no valid feed for 5 minutes, or the longer window its operator sets, tokens fall back to their own allowance and are never refused for it. Paid `acct:` tokens stop working until a valid feed arrives.
 
 ## Sending data
 

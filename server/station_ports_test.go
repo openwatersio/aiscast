@@ -92,6 +92,9 @@ func (s *portServer) post(tok, ip, body string) *httptest.ResponseRecorder {
 	}
 	w := httptest.NewRecorder()
 	httpHandler(s.Pipeline).ServeHTTP(w, r)
+	if link := w.Result().Header.Get("Link"); link != "<"+agreementURL+`>; rel="terms-of-service"` {
+		s.t.Errorf("Link = %q, want the contributor agreement", link)
+	}
 	return w
 }
 

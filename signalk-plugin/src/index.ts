@@ -52,7 +52,7 @@ export default function (app: ServerAPI): Plugin {
     schema: {
       type: "object",
       description:
-        "By enabling this plugin, you agree to the Open Waters AIS Contributor Agreement (https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md): the AIS data you share is dedicated to the public domain.",
+        "By enabling this plugin, you agree to the Open Waters AIS Contributor Agreement (https://openwaters.io/ais/contributor-agreement/): the AIS data you share is dedicated to the public domain.",
       properties: {
         share: {
           type: "object",

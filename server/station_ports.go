@@ -555,7 +555,7 @@ func (p *Pipeline) serveStationPort(s *stationPort, pc net.PacketConn) {
 // serveUDPPort answers POST /v1/udp-port with the port of the token's station.
 func (p *Pipeline) serveUDPPort(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Link", "<"+termsURL+`>; rel="terms-of-service"`)
+	w.Header().Set("Link", "<"+agreementURL+`>; rel="terms-of-service"`)
 	p.api(corsHeaders, p.assignUDPPort)(w, r)
 }
 

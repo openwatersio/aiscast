@@ -434,16 +434,20 @@ type v1Frame struct {
 
 // v1Welcome is the first frame on every /v1/stream socket: the tier in effect for this connection, so a
 // client can size its bbox, pace itself, and back off reconnects without discovering the limits by error.
-// termsURL is the contributor agreement, delivered with every welcome frame and /v1/receive response so
-// that persistent feeders get the terms on every interaction.
-const termsURL = "https://github.com/openwatersio/aiscast/blob/main/docs/contributor-agreement.md"
+// termsURL is the terms of use, delivered with every /v1/stream response and welcome frame. That endpoint
+// serves readers and feeders alike, and the terms make the contributor agreement part of them.
+const termsURL = "https://openwaters.io/terms/"
+
+// agreementURL is the contributor agreement, delivered with every /v1/receive response, which only takes
+// data in, so that persistent feeders get the agreement on every interaction.
+const agreementURL = "https://openwaters.io/ais/contributor-agreement/"
 
 type v1Welcome struct {
 	Type   string   `json:"type"` // "welcome"
 	Sub    string   `json:"sub"`
 	Role   string   `json:"role"`
 	Feeder bool     `json:"feeder,omitempty"` // this connection is earning the feeder tier: its personal token's station, or its network's UDP station, is feeding
-	Terms  string   `json:"terms"`            // the contributor agreement; publishing data is acceptance
+	Terms  string   `json:"terms"`            // the terms of use, which include the contributor agreement; publishing data is acceptance
 	Limits v1Limits `json:"limits"`
 	// Allowances lists, in the order a subscription tries them, every allowance a subscribe frame can move the
 	// socket to, when the token has more than one. Limits gives the one in effect.
@@ -491,7 +495,7 @@ type v1Event struct {
 }
 
 func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
-	// Terms with every response, as on /v1/receive. The JSON welcome frame repeats them; an MQTT session
+	// The terms of use with every response. The JSON welcome frame repeats them; an MQTT session
 	// has no equivalent frame, so the header is the only place it can receive them.
 	w.Header().Set("Link", "<"+termsURL+`>; rel="terms-of-service"`)
 	// Not an upgrade: same URL, same claims and caps, one-way over SSE. This test only routes; the real
