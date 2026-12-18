@@ -125,12 +125,12 @@ groups:
           description: Low-zoom tiles reading the vessel record, or builds queued behind the build limit. Tile builds share the record with /v1/vessels, so its latency follows. The access log in R2 names the tiles and clients.
 
       - alert: VesselsRequestRateHigh
-        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels"}[5m])) > 60
+        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels",status!="429"}[5m])) > 60
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: /v1/vessels is serving {{ $value | printf "%.0f" }} requests per second
-          description: Sustained request load above the normal distributed polling baseline. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
+          description: Sustained request load above the normal distributed polling baseline. Rate-limit refusals (429) are left out, since a refused poller that retries without backing off costs little and would otherwise hold this alert open; RateLimitedHigh covers refusals. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
         expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track"}[5m])) > 5
