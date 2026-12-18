@@ -18,6 +18,8 @@ export interface LoadedTrack {
   sog: Array<number | null>;
   /** Credits required by every source whose positions are drawn. */
   attribution: Record<string, string>;
+  /** How far back the server's archives reach for this vessel, whatever the range; the live record's first_seen does not cover them. */
+  trackFrom?: number;
 }
 
 /**
@@ -71,6 +73,7 @@ export function useTrack(
         times,
         sog: t.properties.sog ?? coords.map(() => null),
         attribution: t.attribution,
+        trackFrom: t.properties.track_from ? Date.parse(t.properties.track_from) : undefined,
       });
     });
     return () => {

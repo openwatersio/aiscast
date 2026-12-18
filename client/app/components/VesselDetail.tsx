@@ -3,7 +3,6 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
   CLASS_LABELS,
-  creditLine,
   flagEmoji,
   flagName,
   formatCoord,
@@ -18,6 +17,7 @@ import {
 } from "../lib/ais";
 import { publicApiBase, type SourceRef, type VesselFeature, type VesselParticulars } from "../lib/api";
 import { useLive, useLiveVessel, type Live } from "../lib/live";
+import { vesselCredits } from "../lib/credits";
 import { DEVELOPERS, SIGNALK_PLUGIN, WIKIDATA_GUIDE } from "../lib/links";
 import { SITE } from "../lib/meta";
 import { shareLink } from "../lib/share";
@@ -34,6 +34,7 @@ import { useTrack } from "../lib/useTrack";
 import { FleetCard, type FleetCardData } from "./FleetCard";
 import { PageTitle } from "./Panel";
 import { ActionButton, ActionLink, ActionRow } from "./ui/ActionButton";
+import { CreditLine } from "./ui/CreditLine";
 import { Facts } from "./ui/Facts";
 import { ReceiverLink } from "./ui/Prompt";
 import { Section } from "./ui/Section";
@@ -181,7 +182,8 @@ export function VesselDetail({
     .filter(Boolean)
     .join(" · ");
 
-  const attribution = creditLine(track?.attribution, heard?.attribution ? { live: heard.attribution } : undefined);
+  // Each source's credit with its own licence: the live event's licence is not the track's.
+  const credits = vesselCredits(track?.attribution, { credit: heard?.attribution, license: heard?.license });
 
   return (
     <article>
@@ -320,10 +322,11 @@ export function VesselDetail({
 
       {!gear && <Fleets mmsi={mmsi} ferryOperator={ferry?.operator} />}
 
-      {/* The credit that came with this vessel's own last message, which only the stream carries. */}
-      {attribution && (
+      {/* The credits of the sources on screen: the track's, and the one that came with this vessel's own last
+          message, which only the stream carries. A source's terms may ask for a link beside its data. */}
+      {credits.length > 0 && (
         <p className="mt-5 text-footnote text-fg-muted">
-          {heard?.license ? `${attribution} Licence: ${heard.license}.` : attribution}
+          <CreditLine text={credits.join(" ")} />
         </p>
       )}
     </article>

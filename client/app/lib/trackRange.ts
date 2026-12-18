@@ -47,6 +47,17 @@ export function earlier(r: TrackRange, now = Date.now()): TrackRange {
   return { span: r.span, end: start < from ? calendar(from, r.span, 1) : start };
 }
 
+/**
+ * Whether paging back has nowhere left to go: the page already starts at or before the vessel's earliest
+ * report, the earlier of the record's first_seen and where the server's archives begin. The archives sit
+ * outside first_seen so they stay purgeable, and months can lie empty between them and live traffic, so
+ * the bound comes from the server rather than from paging until a page is empty.
+ */
+export function atEarliest(r: TrackRange, firstSeen: number | undefined, trackFrom: number | undefined, now = Date.now()): boolean {
+  const known = [firstSeen, trackFrom].filter((t): t is number => t != null && Number.isFinite(t));
+  return known.length > 0 && rangeBounds(r, now).from <= Math.min(...known);
+}
+
 /** The page after this one, back to the range ending now once it would reach the present. */
 export function later(r: TrackRange, now = Date.now()): TrackRange {
   if (r.end == null) return r;

@@ -303,8 +303,17 @@ func TestClickHouseTableForAStep(t *testing.T) {
 
 // fakeHistory answers history reads with fixed points, or an error.
 type fakeHistory struct {
-	points []trackPoint
-	err    error
+	points     []trackPoint
+	err        error
+	archive    time.Time // the earliest report in the archives; zero for none
+	archiveErr error
+}
+
+func (f *fakeHistory) archiveFrom(context.Context, uint32) (time.Time, bool, error) {
+	if f.archiveErr != nil {
+		return time.Time{}, false, f.archiveErr
+	}
+	return f.archive, !f.archive.IsZero(), nil
 }
 
 func (f *fakeHistory) history(context.Context, uint32, time.Time, time.Time, time.Duration, int, time.Time) ([]trackPoint, error) {
@@ -2092,5 +2101,156 @@ func TestVesselRangesCoverEveryMMSIOnce(t *testing.T) {
 				t.Errorf("%v: ranges %v leave a gap or overlap at %d", edges, rs, i)
 			}
 		}
+	}
+}
+
+// The track says how far back the archives reach, whatever range it answers, so a client pages back to
+// there and no further, across the months an archive may leave empty.
+func TestTrackReportsWhereTheArchivesReachBack(t *testing.T) {
+	now := time.Now()
+	archive := now.Add(-400 * 24 * time.Hour).UTC().Truncate(time.Second)
+	ch := &fakeHistory{archive: archive}
+	p, _ := trackPipeline(t)
+	p.ingestPacket("kystverket", "kystverket", now, now, shipStatic(257000001, "NORDIC STAR"))
+	p.attachClickHouse(&chStore{w: &fakeCH{}, r: ch})
+
+	from := now.Add(-4 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	tr := getTrack(t, p, "/v1/vessels/257000001/track?from="+from)
+	if tr.Properties.Points != 0 || tr.Properties.TrackFrom != archive.Format(time.RFC3339) {
+		t.Errorf("an empty range still names where the archives start: %d points, track_from %q", tr.Properties.Points, tr.Properties.TrackFrom)
+	}
+
+	ch.archive = time.Time{}
+	if tr := getTrack(t, p, "/v1/vessels/257000001/track?from="+from); tr.Properties.TrackFrom != "" {
+		t.Errorf("a vessel no archive holds has no track_from: %q", tr.Properties.TrackFrom)
+	}
+
+	ch.archive, ch.archiveErr = archive, errors.New("vessel_statics is unreadable")
+	if tr := getTrack(t, p, "/v1/vessels/257000001/track?from="+from); tr.Properties.TrackFrom != "" {
+		t.Errorf("a failed read leaves the bound out and the track served: %q", tr.Properties.TrackFrom)
+	}
+	// It cannot say a vessel is unknown, though: an archive might hold it.
+	if w := get(t, p, "/v1/vessels/257000099/track?from="+from); w.Code != 500 {
+		t.Errorf("a failed archive read is not an unknown vessel: %d", w.Code)
+	}
+	ch.archive, ch.archiveErr = time.Time{}, nil
+	if w := get(t, p, "/v1/vessels/257000099/track?from="+from); w.Code != 404 {
+		t.Errorf("a vessel no archive holds: %d", w.Code)
+	}
+}
+
+// vessel_statics is where the archives' earliest reports live, so the bound is the earliest across sources and
+// follows a purge of one: deleting aishub:history's rows, as the README says, lets the bound fall back to what
+// remains.
+func TestArchiveFromIsTheEarliestAcrossSourcesAndFollowsAPurge(t *testing.T) {
+	url := os.Getenv("CLICKHOUSE_TEST_URL")
+	if url == "" {
+		t.Skip("CLICKHOUSE_TEST_URL is not set")
+	}
+	ctx := context.Background()
+	db := fmt.Sprintf("aiscast_test_%d", time.Now().UnixNano())
+	conn, err := openClickHouse(ctx, strings.TrimRight(url, "/")+"/"+db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.conn.Exec(context.Background(), "DROP DATABASE "+db); conn.conn.Close() })
+
+	statics := func(mmsi uint32, source string, first time.Time) { archiveStatics(t, conn, db, mmsi, source, first) }
+	mcad := time.Date(2025, 3, 1, 12, 0, 0, 0, time.UTC)
+	hist := time.Date(2025, 9, 2, 8, 30, 0, 0, time.UTC)
+	statics(366000001, "marinecadastre", mcad)
+	statics(366000001, "aishub:history", hist) // later than the other source: the earliest wins
+	statics(366000001, "aishub:history", hist.Add(24*time.Hour))
+	statics(366000002, "aishub:history", hist)
+
+	got := func(mmsi uint32) (time.Time, bool) {
+		t.Helper()
+		at, ok, err := conn.archiveFrom(ctx, mmsi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at, ok
+	}
+	if at, ok := got(366000001); !ok || !at.Equal(mcad) {
+		t.Errorf("the earliest across sources: %v %v", at, ok)
+	}
+	if at, ok := got(366000002); !ok || !at.Equal(hist) {
+		t.Errorf("a vessel only the corpus holds: %v %v", at, ok)
+	}
+	if _, ok := got(366000003); ok {
+		t.Errorf("a vessel no archive holds reports a bound")
+	}
+
+	if err := conn.conn.Exec(ctx, "ALTER TABLE "+db+".vessel_statics DELETE WHERE source = 'aishub:history' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := got(366000001); !ok || !at.Equal(mcad) {
+		t.Errorf("after the purge the other source's bound stays: %v %v", at, ok)
+	}
+	if _, ok := got(366000002); ok {
+		t.Errorf("after the purge the corpus's bound is gone")
+	}
+}
+
+// archiveStatics gives the vessel a vessel_statics row for source, first reported at first, as a history load does.
+func archiveStatics(t *testing.T, conn *chConn, db string, mmsi uint32, source string, first time.Time) {
+	t.Helper()
+	if err := conn.conn.Exec(context.Background(), `INSERT INTO `+db+`.vessel_statics SELECT ?, ?, min(ts), max(ts), argMaxState((toInt32(0), toInt32(0)), ts),
+		argMaxState('', ts), argMaxState('', ts), argMaxState(toUInt32(0), ts), argMaxState(toUInt8(0), ts),
+		argMaxState(toUInt16(0), ts), argMaxState(toUInt16(0), ts), argMaxState(toUInt16(0), ts), argMaxState('', ts)
+		FROM (SELECT toDateTime64(?, 3, 'UTC') AS ts)`, mmsi, source, first); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Through the endpoint and a real ClickHouse: a vessel heard only live has no track_from, not the epoch an empty
+// aggregate reads as; one an archive holds has it, a vessel only the archive holds is an empty track rather than
+// an unknown vessel, and a purge of the source takes the bound with it.
+func TestTrackFromOverTheEndpointFollowsTheArchives(t *testing.T) {
+	url := os.Getenv("CLICKHOUSE_TEST_URL")
+	if url == "" {
+		t.Skip("CLICKHOUSE_TEST_URL is not set")
+	}
+	ctx := context.Background()
+	db := fmt.Sprintf("aiscast_test_%d", time.Now().UnixNano())
+	conn, err := openClickHouse(ctx, strings.TrimRight(url, "/")+"/"+db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.conn.Exec(context.Background(), "DROP DATABASE "+db); conn.conn.Close() })
+	p, _ := trackPipeline(t)
+	p.attachClickHouse(&chStore{w: conn, r: conn})
+	sail(t, p, 257000001, time.Hour) // heard live, in no archive
+
+	archived := time.Date(2025, 10, 2, 8, 30, 0, 0, time.UTC)
+	archiveStatics(t, conn, db, 257000001, "marinecadastre", archived.Add(-48*time.Hour)) // a second source, not purged below
+	archiveStatics(t, conn, db, 257000002, "aishub:history", archived)                    // known to no record
+	// A vessel known only live, which sail's dedupe leaves alone.
+	sail(t, p, 257000004, time.Hour)
+
+	from := time.Now().Add(-4 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	trackFrom := func(mmsi string) string {
+		return getTrack(t, p, "/v1/vessels/"+mmsi+"/track?from="+from).Properties.TrackFrom
+	}
+	if got := trackFrom("257000004"); got != "" {
+		t.Errorf("a vessel only heard live has no track_from: %q", got)
+	}
+	if got, want := trackFrom("257000001"), archived.Add(-48*time.Hour).Format(time.RFC3339); got != want {
+		t.Errorf("track_from of a vessel in an archive: %q, want %q", got, want)
+	}
+	if got, want := trackFrom("257000002"), archived.Format(time.RFC3339); got != want {
+		t.Errorf("an archive-only vessel's empty range is a track that says where the archive starts: %q, want %q", got, want)
+	}
+	if w := get(t, p, "/v1/vessels/257000009/track?from="+from); w.Code != 404 {
+		t.Errorf("a vessel nothing holds: %d", w.Code)
+	}
+	if err := conn.conn.Exec(ctx, "ALTER TABLE "+db+".vessel_statics DELETE WHERE source = 'aishub:history' SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := trackFrom("257000001"), archived.Add(-48*time.Hour).Format(time.RFC3339); got != want {
+		t.Errorf("the other source's bound stays after the purge: %q", got)
+	}
+	if w := get(t, p, "/v1/vessels/257000002/track?from="+from); w.Code != 404 {
+		t.Errorf("after the purge the archive-only vessel is unknown again: %d", w.Code)
 	}
 }

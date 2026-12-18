@@ -1,4 +1,5 @@
 import type { VesselProps } from "./api";
+import { OWN_CREDIT } from "./credits";
 import { ferryIdentity, type FerryVessel } from "./ferries";
 
 export const NAV_STATUS: Record<number, string> = {
@@ -842,8 +843,6 @@ export function fitBox(fit: number[] | undefined): [number, number, number, numb
   return fit?.length === 4 ? [fit[1]!, fit[0]!, fit[3]!, fit[2]!] : undefined;
 }
 
-/** The network's own credit, which the server's every credit line opens with. */
-const OWN_CREDIT = "Open Waters AIS (https://openwaters.io/ais/)";
 
 /**
  * The credit lines a response gives per source, as one: the network's own credit once, then each source's
