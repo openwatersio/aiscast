@@ -20,7 +20,7 @@ import (
 
 const (
 	entitlementPollInterval = 30 * time.Second
-	entitlementMaxStaleness = 5 * time.Minute
+	entitlementMaxStaleness = 5 * time.Minute // the default; ENTITLEMENTS_MAX_STALENESS overrides it
 	entitlementMaxBody      = 32 << 20
 	feederRecheck           = 30 * time.Second // how long an account's feeder status is reused before its stations are summed again
 )
@@ -62,8 +62,51 @@ type feedStatus struct {
 }
 
 type entitlementCache struct {
-	snapshot  atomic.Pointer[entitlementSnapshot]
-	statePath string // where the last valid feed is saved; "" saves nothing
+	snapshot     atomic.Pointer[entitlementSnapshot]
+	statePath    string        // where the last valid feed is saved; "" saves nothing
+	maxStaleness time.Duration // how long a feed's subscriptions and accounts count after it was fetched; 0 is entitlementMaxStaleness
+	polling      atomic.Bool   // a feed is configured, so /metrics reports on it
+	failures     [len(feedFailureReasons)]atomic.Int64
+	saveFailures atomic.Int64
+}
+
+// entitlementsMisconfigured is set when the feed's settings are present but invalid, so no feed is polled. It is
+// global because an invalid ACCOUNT_ISSUER_PUBKEY leaves the verifier with no cache to hold it.
+var entitlementsMisconfigured atomic.Bool
+
+// feedFailureReasons label failed refreshes in /metrics. They are fixed, so no label carries anything from the
+// feed or its response.
+var feedFailureReasons = [...]string{"request", "status", "read", "too_large", "invalid"}
+
+const (
+	feedFailRequest = iota
+	feedFailStatus
+	feedFailRead
+	feedFailTooLarge
+	feedFailInvalid
+)
+
+// window is how long a feed's subscriptions and accounts count after it was fetched.
+func (c *entitlementCache) window() time.Duration {
+	if c.maxStaleness > 0 {
+		return c.maxStaleness
+	}
+	return entitlementMaxStaleness
+}
+
+// parseMaxStaleness reads ENTITLEMENTS_MAX_STALENESS, a Go duration. It only raises the window: below the default,
+// a feed could lapse between two healthy polls, closing paid streams with no fetch failing. Unset or invalid, it is
+// the default, and an invalid value is logged.
+func parseMaxStaleness(v string) time.Duration {
+	if v == "" {
+		return entitlementMaxStaleness
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < entitlementMaxStaleness {
+		log.Printf("ENTITLEMENTS_MAX_STALENESS=%q: want a duration of at least %v, such as 24h; using %v", v, entitlementMaxStaleness, entitlementMaxStaleness)
+		return entitlementMaxStaleness
+	}
+	return d
 }
 
 func accountSubject(sub string) bool {
@@ -92,7 +135,7 @@ func (c *entitlementCache) lookup(sub string, now time.Time) (entitlement, bool)
 	return entitlement{}, false
 }
 
-// account is the account that owns sub, from a feed no older than entitlementMaxStaleness. A stale feed links no
+// account is the account that owns sub, from a feed no older than the cache's window. A stale feed links no
 // key to an account, so every personal token falls back to its own allowance.
 func (c *entitlementCache) account(sub string, now time.Time) *account {
 	if s := c.fresh(now); s != nil {
@@ -150,38 +193,72 @@ func (c *entitlementCache) feeds(a *account, now time.Time, sum func(ids []strin
 	return st.ok
 }
 
+// refresh fetches the feed and, when it is valid, replaces the snapshot. A failure is counted by its reason.
 func (c *entitlementCache) refresh(client *http.Client, endpoint, token string) error {
+	reason, err := c.fetch(client, endpoint, token)
+	if err != nil {
+		c.failures[reason].Add(1)
+	}
+	return err
+}
+
+func (c *entitlementCache) fetch(client *http.Client, endpoint, token string) (int, error) {
 	started := time.Now()
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
-		return errors.New("invalid entitlement feed request")
+		return feedFailRequest, errors.New("invalid entitlement feed request")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.New("entitlement feed request failed")
+		return feedFailRequest, errors.New("entitlement feed request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return errors.New("entitlement feed rejected request")
+		return feedFailStatus, errors.New("entitlement feed rejected request")
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, entitlementMaxBody+1))
 	if err != nil {
-		return errors.New("entitlement feed response unreadable")
+		return feedFailRead, errors.New("entitlement feed response unreadable")
 	}
 	if len(body) > entitlementMaxBody {
-		return fmt.Errorf("entitlement feed larger than %d MiB", entitlementMaxBody>>20)
+		return feedFailTooLarge, fmt.Errorf("entitlement feed larger than %d MiB", entitlementMaxBody>>20)
 	}
 	s, err := parseEntitlementFeed(body)
 	if err != nil {
-		return err
+		return feedFailInvalid, err
 	}
-	s.fetched, s.validUntil = started, started.Add(entitlementMaxStaleness)
+	s.fetched, s.validUntil = started, started.Add(c.window())
 	c.snapshot.Store(s)
 	if err := c.save(body, started); err != nil {
+		c.saveFailures.Add(1)
 		log.Printf("AIS entitlements: saving the feed: %v", err)
 	}
-	return nil
+	return 0, nil
+}
+
+// writeMetrics reports the feed's age and failed refreshes while a feed is configured, and whether its settings
+// were refused. The age is absent until a feed is fetched or restored. Nothing from the feed's contents is written.
+func (c *entitlementCache) writeMetrics(w io.Writer, now time.Time) {
+	if entitlementsMisconfigured.Load() {
+		metricHead(w, "aiscast_entitlements_misconfigured", "gauge", "1 when entitlement feed settings are present but invalid, so paid plans and accounts never apply")
+		fmt.Fprintln(w, "aiscast_entitlements_misconfigured 1")
+	}
+	if c == nil || !c.polling.Load() {
+		return
+	}
+	metricHead(w, "aiscast_entitlements_max_staleness_seconds", "gauge", "how long the entitlement feed's subscriptions and accounts count after it was fetched (ENTITLEMENTS_MAX_STALENESS)")
+	fmt.Fprintf(w, "aiscast_entitlements_max_staleness_seconds %g\n", c.window().Seconds())
+	if s := c.snapshot.Load(); s != nil {
+		metricHead(w, "aiscast_entitlements_age_seconds", "gauge", "seconds since the entitlement feed in use was fetched; past the max staleness, paid plans and accounts no longer apply")
+		fmt.Fprintf(w, "aiscast_entitlements_age_seconds %.0f\n", now.Sub(s.fetched).Seconds())
+	}
+	metricHead(w, "aiscast_entitlements_refresh_failures_total", "counter", "entitlement feed fetches that failed, by reason; the last valid feed stays in use")
+	for i, r := range feedFailureReasons {
+		fmt.Fprintf(w, "aiscast_entitlements_refresh_failures_total{reason=%q} %d\n", r, c.failures[i].Load())
+	}
+	metricHead(w, "aiscast_entitlements_save_failures_total", "counter", "valid feeds that could not be saved to ENTITLEMENTS_STATE, so a restart would not restore them")
+	fmt.Fprintf(w, "aiscast_entitlements_save_failures_total %d\n", c.saveFailures.Load())
 }
 
 // entitlementState is the file the last valid feed is saved in, so a restart keeps its revocations and, while
@@ -223,7 +300,7 @@ func (c *entitlementCache) load() error {
 		return err
 	}
 	s.fetched = time.Unix(st.Fetched, 0)
-	s.validUntil = s.fetched.Add(entitlementMaxStaleness)
+	s.validUntil = s.fetched.Add(c.window())
 	c.snapshot.Store(s)
 	return nil
 }
@@ -460,14 +537,17 @@ func readEntitlementObject(dec *json.Decoder) (map[string]json.RawMessage, error
 // configured it does nothing, and every token keeps its own allowance.
 func (v *verifier) startEntitlements() {
 	endpoint, token := os.Getenv("ENTITLEMENTS_URL"), os.Getenv("ENTITLEMENTS_TOKEN")
-	if v.accountIssuer == "" && endpoint == "" && token == "" {
+	if v.accountIssuer == "" && endpoint == "" && token == "" && os.Getenv("ACCOUNT_ISSUER_PUBKEY") == "" {
 		return
 	}
 	u, err := url.Parse(endpoint)
 	if v.accountIssuer == "" || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || token == "" {
 		log.Print("AIS entitlements require ACCOUNT_ISSUER_PUBKEY, an HTTPS ENTITLEMENTS_URL and ENTITLEMENTS_TOKEN")
+		entitlementsMisconfigured.Store(true)
 		return
 	}
+	v.entitlements.maxStaleness = parseMaxStaleness(os.Getenv("ENTITLEMENTS_MAX_STALENESS"))
+	v.entitlements.polling.Store(true)
 	if path := env("ENTITLEMENTS_STATE", "entitlements.json"); path != "off" {
 		v.entitlements.statePath = path
 		if err := v.entitlements.load(); err == nil {
