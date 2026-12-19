@@ -292,7 +292,7 @@ func TestNoFeedConfigured(t *testing.T) {
 func TestEntitlementStateRestart(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "entitlements.json")
-	body := fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":["ed25519:me"],"plan":{"conns":10,"area":0,"mmsis":0,"access_until":%d}}},"revoked":["ed25519:gone"]}`, ownerA, until())
+	body := fmt.Sprintf(`{"complete":true,"subs":{},"accounts":{%q:{"keys":["ed25519:me"],"plan":{"conns":10,"area":0,"mmsis":0,"access_until":%d}}},"revoked":["ed25519:gone"],"replaced":{"ed25519:me":100}}`, ownerA, until())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 	defer srv.Close()
 	c := &entitlementCache{statePath: path}
@@ -312,6 +312,9 @@ func TestEntitlementStateRestart(t *testing.T) {
 	}
 	if !restarted.revokedSub("ed25519:gone") {
 		t.Error("the revocation did not survive a restart")
+	}
+	if restarted.replacedAt("ed25519:me") != 100 {
+		t.Error("the replacement did not survive a restart")
 	}
 
 	// A feed saved longer ago than the freshness limit restores its revocations and no accounts.
@@ -1067,5 +1070,79 @@ func TestFindNearVesselFallsBackToAnotherAllowance(t *testing.T) {
 	ctx := context.WithValue(context.Background(), mcpClaimsKey{}, p.effective(&me, ""))
 	if _, _, err := p.mcpFindNear(ctx, nil, mcpNearIn{MMSI: 257000001, RadiusNM: 50}); err != nil {
 		t.Fatalf("a 50 NM circle around a vessel was refused though the feeder allowance admits it: %v", err)
+	}
+}
+
+// A replaced token stops working everywhere while its key, station, and newer tokens carry on.
+func TestFeedReplacesTokens(t *testing.T) {
+	p, kid, key := accountPipeline(t)
+	at := time.Now().Add(-time.Hour)
+	token := func(sub string, iat time.Time) string {
+		return signedToken(t, key, personalClaims(kid, sub, iat))
+	}
+	old, renewed, other := token("ed25519:me", at.Add(-time.Second)), token("ed25519:me", at), token("ed25519:other", at.Add(-time.Hour))
+	setFeed(t, p, `{"complete":true,"subs":{}}`, time.Now())
+	closed, kept := openSSE(t, p, old, "mmsi=227006760"), openSSE(t, p, renewed, "mmsi=227006760")
+	// Like a revocation, it holds when the feed is stale.
+	setFeed(t, p, fmt.Sprintf(`{"complete":true,"subs":{},"replaced":{"ed25519:me":%d}}`, at.Unix()), time.Now().Add(-entitlementMaxStaleness-time.Second))
+	if !closesSoon(closed) {
+		t.Error("a replaced token's stream stayed open")
+	}
+	if closesSoon(kept) {
+		t.Error("the new token's stream closed")
+	}
+	if _, err := p.auth.verify(old, time.Now()); err == nil || err.Error() != "token replaced by a newer one" {
+		t.Errorf("a replaced token: %v", err)
+	}
+	for name, tok := range map[string]string{"the new token": renewed, "another key's token": other} {
+		if _, err := p.auth.verify(tok, time.Now()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := p.auth.verify(signedToken(t, key, Claims{Kid: kid, Sub: "ed25519:me", Role: "personal"}), time.Now()); err == nil {
+		t.Error("a token with no issue time verified")
+	}
+	if _, err := p.auth.verify(signedToken(t, key, Claims{Kid: kid, Sub: "ed25519:me", Role: "feeder"}), time.Now()); err != nil {
+		t.Errorf("the feed replaced an operator's token: %v", err)
+	}
+	if p.auth.isRevoked("ed25519:me") {
+		t.Error("replacing a token revoked its key")
+	}
+	p.auth.spared = map[string]bool{"ed25519:me": true}
+	if _, err := p.auth.verify(old, time.Now()); err != nil {
+		t.Errorf("the feed replaced a node's token: %v", err)
+	}
+	p.auth.spared = nil
+	setFeed(t, p, `{"complete":true,"subs":{}}`, time.Now())
+	if _, err := p.auth.verify(old, time.Now()); err != nil {
+		t.Errorf("a token stayed refused after the feed left its replacement out: %v", err)
+	}
+}
+
+func TestFeedReplacementFormats(t *testing.T) {
+	s, err := parseEntitlementFeed([]byte(`{"complete":true,"subs":{},"replaced":{"ed25519:k":100,"mldsa44:h":200,"ed25519:zero":0,"ed25519:null":null,"ed25519:text":"1","acct:x":100,"station-42":100,"ed25519:ms":1796083200000}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.replaced) != 2 || s.replaced["ed25519:k"] != 100 || s.replaced["mldsa44:h"] != 200 {
+		t.Errorf("replacements: %v", s.replaced)
+	}
+	// A clock a little ahead of this one is fine. One further ahead would lock the key out until this clock caught up.
+	soon, late := time.Now().Add(replacementSkew-time.Minute).Unix(), time.Now().Add(replacementSkew+time.Minute).Unix()
+	s, err = parseEntitlementFeed([]byte(fmt.Sprintf(`{"complete":true,"subs":{},"replaced":{"ed25519:soon":%d,"ed25519:late":%d}}`, soon, late)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.replaced) != 1 || s.replaced["ed25519:soon"] != soon {
+		t.Errorf("replacements ahead of the clock: %v", s.replaced)
+	}
+	for _, body := range []string{
+		`{"complete":true,"subs":{},"replaced":[]}`,
+		`{"complete":true,"subs":{},"replaced":null}`,
+		`{"complete":true,"subs":{},"replaced":{"ed25519:k":1,"ed25519:k":2}}`,
+	} {
+		if _, err := parseEntitlementFeed([]byte(body)); err == nil {
+			t.Errorf("accepted %s", body)
+		}
 	}
 }

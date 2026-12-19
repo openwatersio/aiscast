@@ -302,6 +302,9 @@ func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
 	if v.isRevoked(c.Sub) {
 		return nil, errors.New("token revoked")
 	}
+	if v.isReplaced(&c) {
+		return nil, errors.New("token replaced by a newer one")
+	}
 	if c.Kid == v.accountIssuer && v.accountIssuer != "" {
 		if !accountSubject(c.Sub) || c.Role != "partner" || c.Exp != 0 {
 			return nil, errBadToken
