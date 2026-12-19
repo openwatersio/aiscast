@@ -21,6 +21,7 @@ import (
 const (
 	entitlementPollInterval = 30 * time.Second
 	entitlementMaxStaleness = 5 * time.Minute // the default; ENTITLEMENTS_MAX_STALENESS overrides it
+	replacementSkew         = 5 * time.Minute // how far ahead of this server's clock a replacement may be
 	entitlementMaxBody      = 32 << 20
 	feederRecheck           = 30 * time.Second // how long an account's feeder status is reused before its stations are summed again
 )
@@ -43,12 +44,13 @@ type account struct {
 }
 
 // entitlementSnapshot is one valid feed. Its subscriptions and accounts count only until validUntil; its
-// revocations count until a later valid feed replaces them.
+// revocations and replacements count until a later valid feed replaces them.
 type entitlementSnapshot struct {
 	entries    map[string]entitlement
 	accounts   map[string]*account // by owner id
 	owners     map[string]*account // by key subject
 	revoked    map[string]bool
+	replaced   map[string]int64 // by key subject: its personal tokens issued before this time are refused
 	fetched    time.Time
 	validUntil time.Time
 
@@ -151,6 +153,18 @@ func (c *entitlementCache) revokedSub(sub string) bool {
 	}
 	s := c.snapshot.Load()
 	return s != nil && s.revoked[sub]
+}
+
+// replacedAt is when sub's owner last replaced its token, in unix seconds, or 0, however old the feed is.
+func (c *entitlementCache) replacedAt(sub string) int64 {
+	if c == nil {
+		return 0
+	}
+	s := c.snapshot.Load()
+	if s == nil {
+		return 0
+	}
+	return s.replaced[sub]
 }
 
 // feeds is whether an account's stations delivered feederMinEvents24h between them in the last 24 h,
@@ -312,8 +326,8 @@ var (
 
 // parseEntitlementFeed reads one feed. The feed as a whole is refused when it is not one complete JSON object
 // with complete set to true and a subs object, when a field it knows has the wrong type, or when the feed, a
-// subscription, an account, or a plan repeats a field; the last valid feed then stays in force. Fields it does not know are ignored, so the
-// accounts service can add them before this server reads them. A subscription or account entry that is
+// subscription, an account, a plan, or replaced repeats a field; the last valid feed then stays in force. Fields it does not know are ignored, so the
+// accounts service can add them before this server reads them. A subscription, account, revocation or replacement that is
 // invalid on its own is skipped and counted in the log.
 func parseEntitlementFeed(body []byte) (*entitlementSnapshot, error) {
 	invalidFeed := errors.New("invalid entitlement feed response")
@@ -330,7 +344,7 @@ func parseEntitlementFeed(body []byte) (*entitlementSnapshot, error) {
 		return nil, errors.New("invalid entitlement feed subscriptions")
 	}
 	s := &entitlementSnapshot{entries: make(map[string]entitlement, len(subs)), accounts: map[string]*account{},
-		owners: map[string]*account{}, revoked: map[string]bool{}}
+		owners: map[string]*account{}, revoked: map[string]bool{}, replaced: map[string]int64{}}
 	invalid := 0
 	for sub, raw := range subs {
 		e, ok, err := parseEntitlement(raw)
@@ -407,9 +421,26 @@ func parseEntitlementFeed(body []byte) (*entitlementSnapshot, error) {
 			s.revoked[sub] = true
 		}
 	}
-	if invalid+badAccounts+badPlans+shared+badRevoked > 0 {
-		log.Printf("AIS entitlements: ignored %d invalid entries, %d invalid accounts, %d invalid plans, %d keys listed under more than one account, %d invalid revocations",
-			invalid, badAccounts, badPlans, shared, badRevoked)
+	badReplaced := 0
+	if raw := payload["replaced"]; raw != nil {
+		times, err := readEntitlementObject(json.NewDecoder(bytes.NewReader(raw)))
+		if err != nil {
+			return nil, errors.New("invalid entitlement feed replacements")
+		}
+		// A time still to come, such as one in milliseconds, would refuse every token the key can mint.
+		latest := time.Now().Add(replacementSkew).Unix()
+		for sub, raw := range times {
+			var at int64
+			if json.Unmarshal(raw, &at) != nil || at <= 0 || at > latest || !validSub(sub) || !keySub(sub) { // null leaves at 0
+				badReplaced++
+				continue
+			}
+			s.replaced[sub] = at
+		}
+	}
+	if invalid+badAccounts+badPlans+shared+badRevoked+badReplaced > 0 {
+		log.Printf("AIS entitlements: ignored %d invalid entries, %d invalid accounts, %d invalid plans, %d keys listed under more than one account, %d invalid revocations, %d invalid replacements",
+			invalid, badAccounts, badPlans, shared, badRevoked, badReplaced)
 	}
 	return s, nil
 }
@@ -579,15 +610,22 @@ func (v *verifier) isRevoked(sub string) bool {
 	return v != nil && (v.revoked[sub] || !v.spared[sub] && v.entitlements.revokedSub(sub))
 }
 
+// isReplaced is whether cl is a personal token its key's owner has replaced: one issued before the time the last valid
+// feed gives for the key. The key, its station and its newer tokens carry on. As with revocations, the feed cannot
+// reach a node in NODE_SUBS.
+func (v *verifier) isReplaced(cl *Claims) bool {
+	return v != nil && cl.Role == "personal" && !v.spared[cl.Sub] && cl.Iat < v.entitlements.replacedAt(cl.Sub)
+}
+
 func (v *verifier) entitlementStillValid(cl *Claims) bool {
 	e, ok := v.entitlements.lookup(cl.Sub, time.Now())
 	return ok && e.Conns == cl.Conns && e.Area == cl.Area && e.MMSIs == cl.MMSIs
 }
 
-// accessLost is whether an open stream must close: its token was revoked, its subscription ended or changed,
+// accessLost is whether an open stream must close: its token was revoked or replaced, its subscription ended or changed,
 // or the shared allowance it uses ended or changed.
 func (p *Pipeline) accessLost(cl *Claims) bool {
-	if p.auth.isRevoked(cl.Sub) {
+	if p.auth.isRevoked(cl.Sub) || p.auth.isReplaced(cl) {
 		return true
 	}
 	if own := cl.ownAllowance(); p.auth.isAccountToken(own) && !p.auth.entitlementStillValid(own) {
