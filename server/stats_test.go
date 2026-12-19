@@ -18,9 +18,10 @@ func TestStats(t *testing.T) {
 	now := time.Now()
 	p.sampleRate(now.Add(-10 * time.Second))
 	p.Ingest(Reception{Source: "udp:abc", Station: "udp:abc", RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})
-	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})   // dup
-	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now, Body: "!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0*6E"})   // only kystverket hears this one
-	p.Ingest(Reception{Source: "digitraffic", Station: "digitraffic", RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"}) // only ever a duplicate
+	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})                  // dup
+	p.Ingest(Reception{Source: "kystverket", Station: "kystverket", RecvTime: now, Body: "!AIVDM,1,1,,A,15NJ5cPP00o?8pHG8CpSWwvP2<1h,0*6E"})                  // only kystverket hears this one
+	p.Ingest(Reception{Source: "digitraffic", Station: "digitraffic", RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"})                // only ever a duplicate
+	p.Ingest(Reception{Source: "peer:mldsa44:N", Station: "peer:mldsa44:N/udp:ab12", RecvTime: now, Body: "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23"}) // a node's UDP sender, relayed: a duplicate
 	// The station series' per-source figures, as ClickHouse would have them for what was heard above.
 	series := &fakeSeries{sources: map[string][2]int{"udp": {1, 0}, "kystverket": {2, 1}, "digitraffic": {1, 0}}}
 	p.attachClickHouse(&chStore{w: &fakeCH{}, series: series})
@@ -63,13 +64,13 @@ func TestStats(t *testing.T) {
 		}
 	}
 	json.NewDecoder(res.Body).Decode(&out)
-	if out.Stations.Total != 3 || out.Stations.Active != 3 || out.Stations.VolunteerTotal != 1 || out.Stations.VolunteerActive != 1 || out.Stations.BySource["udp"] != 1 || out.Stations.BySource["kystverket"] != 1 {
+	if out.Stations.Total != 4 || out.Stations.Active != 4 || out.Stations.VolunteerTotal != 2 || out.Stations.VolunteerActive != 2 || out.Stations.BySource["udp"] != 1 || out.Stations.BySource["kystverket"] != 1 {
 		t.Errorf("stations: %+v", out.Stations)
 	}
 	if out.Vessels.Active != 2 || out.Vessels.Last24h != nil { // without a record, total is the cache and there are no windows
 		t.Errorf("vessels without a record: %+v", out.Vessels)
 	}
-	if out.Vessels.Total != 2 || out.Events.Last24h != 2 || out.Events.Last7d != 2 || out.Events.Duplicates.Last24h != 2 || out.Events.PerSecond != 0.2 {
+	if out.Vessels.Total != 2 || out.Events.Last24h != 2 || out.Events.Last7d != 2 || out.Events.Duplicates.Last24h != 3 || out.Events.PerSecond != 0.2 {
 		t.Errorf("vessels/events: %+v %+v", out.Vessels, out.Events)
 	}
 	if c := out.Clients; c.Streams != 1 || c.StreamsOpened.Last24h != 1 || c.StreamsOpened.Last7d != 1 || c.Requests.Last24h != 2 || c.Requests.Last7d != 2 {

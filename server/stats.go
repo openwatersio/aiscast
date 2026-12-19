@@ -268,8 +268,9 @@ func (p *Pipeline) serveStats(w http.ResponseWriter, r *http.Request) {
 		kind := sourceKind(s.Source)
 		bySource[kind]++
 		// Keep this list in sync with the client's isVolunteer. v1 and http are retired contributor
-		// identities that may still appear in the 30-day station list.
-		if kind == "station" || kind == "udp" || kind == "http" || kind == "v1" || kind == "mmsi" {
+		// identities that may still appear in the 30-day station list, and peer is a volunteer's receiver
+		// another server relays.
+		if kind == "station" || kind == "udp" || kind == "http" || kind == "v1" || kind == "mmsi" || kind == peerSource {
 			volunteerTotal++
 			if live {
 				volunteerActive++
