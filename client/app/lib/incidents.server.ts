@@ -25,6 +25,11 @@ const reports: Position[] = [
 export const cases = [
   {
     name: "Madison III",
+    marker: {
+      label: "Grounding area",
+      note: "First stopped report after the data gap. The exact grounding point is unknown.",
+      report: "08:50:06",
+    },
     breakBefore: "08:50:06",
     id: 367560350,
     kind: "Fishing vessel",
@@ -78,6 +83,11 @@ export const cases = [
   },
   {
     name: "Ambition",
+    marker: {
+      label: "Grounding area",
+      note: "First stationary report after the five-minute gap.",
+      report: "03:41:57",
+    },
     breakBefore: "03:41:57",
     id: 636015607,
     kind: "Container ship",
@@ -94,6 +104,13 @@ export const cases = [
   },
   {
     name: "SNAV Rigel",
+    marker: {
+      label: "Scoglio Rosso",
+      note: "The ferry struck this rock. The last AIS report was still offshore.",
+      report: "17:39:00",
+      location: [12.97274, 40.89756] as [number, number],
+      source: "https://mapcarta.com/it/W146045211",
+    },
     id: 247132200,
     kind: "Hydrofoil",
     event: "rock strike",
@@ -123,6 +140,13 @@ export const cases = [
   },
   {
     name: "V Uno",
+    marker: {
+      label: "Rio Vista Bridge",
+      note: "The grounding was reported near this bridge. The track does not reach the site.",
+      report: "14:12:28",
+      location: [-121.683819, 38.158713] as [number, number],
+      source: "https://en.wikipedia.org/wiki/Rio_Vista_Bridge",
+    },
     id: 256408000,
     kind: "Bulk carrier",
     event: "grounding",
@@ -297,6 +321,11 @@ export const cases = [
   },
   {
     name: "Velox",
+    marker: {
+      label: "Collision area",
+      note: "Velox’s last report before the replay break near Marino. The point of contact is unknown.",
+      report: "21:28:01",
+    },
     kind: "Cargo ship",
     place: "Papenburg, Germany",
     hours: [21, 22],
@@ -332,6 +361,11 @@ export const cases = [
   },
   {
     name: "Nordic Helena",
+    marker: {
+      label: "Grounding area",
+      note: "The stationary report near Svolvær is the only position between two long gaps.",
+      report: "19:17:23",
+    },
     barentsWatch: true,
     id: 255845000,
     kind: "Cargo ship",
@@ -351,6 +385,11 @@ export const cases = [
   },
   {
     name: "Miro G",
+    marker: {
+      label: "Grounding area",
+      note: "First report near the beach after the 88-minute gap.",
+      report: "2026-11-20T00:44:31",
+    },
     id: 249019000,
     kind: "Cargo ship",
     event: "grounding",
@@ -370,6 +409,11 @@ export const cases = [
   },
   {
     name: "Xin Xun Long Er Hao",
+    marker: {
+      label: "Dry dock area",
+      note: "The first slow report after the ferry approached the dock. The exact point of contact is unknown.",
+      report: "01:19:37",
+    },
     place: "Tsing Yi, Hong Kong",
     kind: "High-speed ferry",
     hours: [1, 2],
@@ -403,6 +447,13 @@ export const cases = [
   },
   {
     name: "Woods Hole",
+    marker: {
+      label: "Buoy 6",
+      note: "The operator reported a strike on a mooring block near this buoy. The pin marks the charted buoy, not the point of contact.",
+      report: "20:09:00",
+      location: [-70.288636, 41.620009] as [number, number],
+      source: "https://www.navcen.uscg.gov/sites/default/files/pdf/lightLists/LightList_V1_2025.pdf#page=100",
+    },
     id: 367691010,
     kind: "Freight ferry",
     event: "grounding",

@@ -626,3 +626,37 @@ input[type="search"]::-webkit-search-cancel-button {
   }
 }
 
+
+.incident-pin {
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  border: 3px solid var(--color-coral-600);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px white, inset 0 0 0 2px white;
+}
+.incident-pin span {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  padding: 6px 10px;
+  border-radius: 10px 10px 10px 0;
+  white-space: nowrap;
+  background: var(--color-coral-700);
+  color: white;
+  font: 600 13px/1.3 system-ui;
+  box-shadow: 0 1px 5px #0004;
+}
+.incident-pin.pin-left span {
+  left: auto;
+  right: 50%;
+  border-radius: 10px 10px 0 10px;
+}
+.incident-pin.pin-below span {
+  top: 100%;
+  bottom: auto;
+  border-radius: 0 10px 10px;
+}
+.incident-pin.pin-below.pin-left span {
+  border-radius: 10px 0 10px 10px;
+}
