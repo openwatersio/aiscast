@@ -141,8 +141,8 @@ func (p *Pipeline) serveReceive(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// stationSource names an authenticated contributor by its token's sub alone. HTTP, MQTT, and /v1/stream
-// publishes from one token are one station: the transport is the feeder's business, not a fact about the data.
+// stationSource names an authenticated contributor by its token's sub alone. HTTP, MQTT, /v1/stream
+// publishes, and the UDP port assigned to one token are one station: the transport is the feeder's business, not a fact about the data.
 func stationSource(sub string) string { return "station:" + sub }
 
 // ingestCatcher archives and ingests one jsonaiscatcher envelope; replay feeds archived envelopes back here.
@@ -259,7 +259,8 @@ func listenUDP(l *udpListener) (net.PacketConn, error) {
 	return net.ListenPacket(network, l.addr)
 }
 
-// runUDP accepts raw NMEA datagrams. ponytail: station = keyed hash of sender IP; per-station ports/keys in Stage 1.
+// runUDP accepts raw NMEA datagrams from anyone, naming each station by a keyed hash of its sender's address. A station
+// with a token can have a port of its own instead (station_ports.go).
 func runUDP(p *Pipeline, l *udpListener) {
 	pc, err := listenUDP(l)
 	if err != nil {

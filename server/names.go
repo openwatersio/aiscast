@@ -32,7 +32,7 @@ type stationMeta struct {
 	VesselName string // the boat's name, sent by the Signal K plugin at mint
 	SignedTS   int64  // ts of the last accepted signed mint: a signed request is never accepted twice
 	SignedAt   int64  // first signed mint, unix seconds
-	Via        string // transport of the last accepted ingest request: mqtt, http, or ws
+	Via        string // transport of the last accepted ingest request: mqtt, http, ws, or udp on the station's own port
 	Client     string // the software that request named, as clientProduct keeps it
 	MintedBy   string // what asked for the station's last token, as mintedBy names it; served only as counts
 

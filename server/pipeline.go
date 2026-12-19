@@ -26,7 +26,7 @@ type Reception struct {
 	SourceTime time.Time // feeder-supplied, zero if none
 	Body       string
 	Buffered   bool // sender replays an offline backlog: sentences with a TAG time older than replayAge are archived, not emitted
-	Published  bool // a /v1/stream publish line: replay must take the body as a line, never an AIS-catcher envelope
+	Published  bool // a /v1/stream publish or MQTT line, or one from a station's UDP port: replay must take the body as a line, never an AIS-catcher envelope
 	// Stations: a volunteer's TAG s: that is a volunteer id names a receiver of its own (a node's stations),
 	// filed as <source>/<s>, rather than a path inside one receiver.
 	Stations bool
@@ -156,6 +156,7 @@ type Pipeline struct {
 	nodeSubs     map[string]bool // NODE_SUBS: token subs of the nodes served without stream limits
 	blocked      map[string]bool // BLOCKED_STATIONS: station ids whose messages are dropped, for a sender no token can be revoked for
 	udp          []*udpListener  // ingest sockets; /metrics counts datagrams per listener
+	ports        *stationPorts   // a UDP port per station (station_ports.go); nil unless STATION_UDP_HOST is set
 	last         atomic.Int64
 	probeKey     string       // the loopback probe's credential; "" = no probe, so nothing matches it
 	probeLast    atomic.Int64 // unix time of the last event the loopback probe received; 0 = probe not running
@@ -327,7 +328,9 @@ func (p *Pipeline) ingestLine(rx Reception) {
 		p.codecs[station] = nc
 	}
 	var sentences []string
-	pk := fmt.Sprintf("%s\x00%d\x00%s", station, vdm.MessageID, vdm.Channel)
+	// By type too, as the assembler keeps them: a station may send one message with its token as VDO and to its port,
+	// where it becomes VDM.
+	pk := fmt.Sprintf("%s\x00%s\x00%d\x00%s", station, vdm.Type, vdm.MessageID, vdm.Channel)
 	if vdm.NumFragments > 1 {
 		p.pending[pk] = addFragment(p.pending[pk], fragment{vdm.FragmentNumber, line})
 	}

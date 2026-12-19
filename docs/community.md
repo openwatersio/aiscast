@@ -51,10 +51,11 @@ Coverage scales with the square of range — `d(nm) ≈ 1.23 × (√h_rx(ft) +
 
 A station's id is derived, never asked for.
 
-- **Authenticated stations** (AIS-catcher `-H`, the Signal K plugin) are keyed
-  by their token's public key and can set a display name.
-- **UDP stations** are keyed by a keyed hash of the source address, never the
-  address itself. A sender whose `!AIVDO` sentences identify the vessel is keyed
+- **Authenticated stations** (AIS-catcher `-H`, the Signal K plugin, a receiver
+  sending UDP to its station's own port) are keyed by their token's public key
+  and can set a display name.
+- **Anonymous UDP stations** are keyed by a keyed hash of the source address,
+  never the address itself. A sender whose `!AIVDO` sentences identify the vessel is keyed
   by that MMSI instead, because it has already published that.
 - **Locations** are never requested, and derived locations are shown coarse.
 

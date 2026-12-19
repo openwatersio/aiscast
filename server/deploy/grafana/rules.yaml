@@ -530,7 +530,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: '{{ $value | printf "%.0f" }} stations are flagged for sending impossible jumps for many vessels'
-          description: Find them with state flagged in https://ais.openwaters.io/v1/stations and compare jump_vessels with vessels_24h. Revoke a token station with REVOKED_SUBS or block a UDP station with BLOCKED_STATIONS in /etc/aiscast.env, then restart.
+          description: Find them with state flagged in https://ais.openwaters.io/v1/stations and compare jump_vessels with vessels_24h. A token station may be getting a stranger's data on a UDP port of its own. If it holds one in the station_ports table of aiscast.db, ask its operator to rotate the port first. Otherwise revoke a token station with REVOKED_SUBS or block a UDP station with BLOCKED_STATIONS in /etc/aiscast.env, then restart.
 
       # Every rule above reads nothing when the samples stop, so their silence needs its own alert.
       - alert: MetricsMissing
