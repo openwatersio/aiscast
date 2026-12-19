@@ -91,10 +91,11 @@ export interface MapController {
    */
   scrubTo(at: number | null): void;
   /** Bring the whole track into the uncovered map, for starting playback. */
-  fitTrack(): void;
+  fitTrack(landmark?: [number, number]): void;
+  markIncident(at: [number, number], label: string, select: () => void): () => void;
   flyToVessel(mmsi: number, fallback?: [number, number]): void;
   /** Brings a [lat, lon] into the middle of the uncovered map, close enough to see a harbour. */
-  flyToPoint(at: [number, number]): void;
+  flyToPoint(at: [number, number], minZoom?: number): void;
   fitBBox(bbox: BBox): void;
   /** A vessel clicked on the map, with the name its feature carries for the URL slug. */
   onSelect(fn: (mmsi: number, name?: string, kind?: string) => void): void;
@@ -570,7 +571,7 @@ export function createMap(
   function trackFeature(): GeoJSON.FeatureCollection {
     const v = focus ? stream.vessels.get(focus) : undefined;
     const at = scrubPoint();
-    if (at) {
+    if (at && focus != null) {
       // Extend the solid line to the interpolated point between ordinary reports, which is
       // what makes playback glide. Never into a gap: there the vessel's course is unknown,
       // and only the dashed line underneath may cross it.
@@ -619,6 +620,9 @@ export function createMap(
 
   function renderTrack() {
     if (!ready) return;
+    // An incident has no live vessel in focus. Show its observations instead of a
+    // dashed route across gaps, including positions isolated on both sides.
+    const incident = !historyLive && focus == null;
     // The dashed line changes only when a new track arrives, never while scrubbing.
     if (drawnHistory !== historyRevision) {
       drawnHistory = historyRevision;
@@ -629,7 +633,12 @@ export function createMap(
       (
         map.getSource("track-all") as maplibregl.GeoJSONSource | undefined
       )?.setData(
-        history.length > 0
+        incident ? {
+          type: "FeatureCollection",
+          features: history.map((coordinates): GeoJSON.Feature<GeoJSON.Point> => ({
+            type: "Feature", geometry: { type: "Point", coordinates }, properties: {},
+          })),
+        } : history.length > 0
           ? {
               type: "FeatureCollection",
               features: [
@@ -661,7 +670,7 @@ export function createMap(
     const scrubbing = scrubAt !== null;
     const live = focus ? stream.vessels.get(focus) : undefined;
     const head: [number, number] | undefined =
-      scrubbing && live?.lon != null && live.lat != null ? [live.lon, live.lat] : undefined;
+      incident ? scrubPoint()?.point : scrubbing && live?.lon != null && live.lat != null ? [live.lon, live.lat] : undefined;
     (
       map.getSource("track-head") as maplibregl.GeoJSONSource | undefined
     )?.setData(
@@ -672,7 +681,7 @@ export function createMap(
               {
                 type: "Feature",
                 geometry: { type: "Point", coordinates: head },
-                properties: {},
+                properties: { incident },
               },
             ],
           }
@@ -1095,8 +1104,8 @@ export function createMap(
       type: "circle",
       source: "track-head",
       paint: {
-        "circle-radius": 6,
-        "circle-color": c.track,
+        "circle-radius": ["case", ["get", "incident"], 9, 6],
+        "circle-color": ["case", ["get", "incident"], "#f59e0b", c.track],
         "circle-stroke-width": 2,
         "circle-stroke-color": c.outline,
       },
@@ -1334,7 +1343,34 @@ export function createMap(
       }
       render();
     },
-    fitTrack() {
+    markIncident(at, label, select) {
+      const pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = "incident-pin";
+      pin.setAttribute("aria-label", "Show " + label);
+      const tag = document.createElement("span");
+      tag.textContent = label;
+      pin.appendChild(tag);
+      pin.onclick = (event) => {
+        event.stopPropagation();
+        select();
+      };
+      const marker = new maplibregl.Marker({ element: pin }).setLngLat(at).addTo(map);
+      // Keep the label inside the part of the map left open by the panel.
+      const align = () => {
+        const point = map.project(at);
+        const pad = map.getPadding();
+        pin.classList.toggle("pin-left", point.x > (container.clientWidth + (pad.left ?? 0) - (pad.right ?? 0)) / 2);
+        pin.classList.toggle("pin-below", point.y < (pad.top ?? 0) + 60);
+      };
+      map.on("move", align);
+      align();
+      return () => {
+        map.off("move", align);
+        marker.remove();
+      };
+    },
+    fitTrack(landmark) {
       const only = history.length === 1 ? history[0] : undefined;
       if (only) {
         requestCamera(() => map.flyTo({ center: only, zoom: Math.max(map.getZoom(), 12), speed: 1.4 }));
@@ -1343,6 +1379,10 @@ export function createMap(
       if (history.length < 2) return;
       const lons = history.map((c) => c[0]);
       const lats = history.map((c) => c[1]);
+      if (landmark) {
+        lons.push(landmark[0]);
+        lats.push(landmark[1]);
+      }
       requestCamera((animate) =>
         fit(
           [
@@ -1352,6 +1392,7 @@ export function createMap(
             Math.max(...lons),
           ],
           animate,
+          landmark ? 72 : 40,
         ),
       );
     },
@@ -1395,8 +1436,8 @@ export function createMap(
         map.flyTo({ center, zoom: Math.max(map.getZoom(), 12), speed: 1.4, animate }),
       );
     },
-    flyToPoint([lat, lon]) {
-      requestCamera((animate) => map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 11), speed: 1.4, animate }));
+    flyToPoint([lat, lon], minZoom = 11) {
+      requestCamera((animate) => map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), minZoom), speed: 1.4, animate }));
     },
     fitBBox(bbox) {
       requestCamera((animate) => fit(bbox, animate));
@@ -1499,7 +1540,7 @@ export function createMap(
     if (!inside) map.panTo(point, { duration: 300 });
   }
 
-  function fit(bbox: BBox, animate: boolean) {
+  function fit(bbox: BBox, animate: boolean, sideMargin = 40) {
     map.fitBounds(
       [
         [bbox[1], bbox[0]],
@@ -1508,7 +1549,7 @@ export function createMap(
       // A margin around the box. The camera padding, the panels' insets, is already left out of
       // the room fitBounds fits into; counting it again here leaves a phone under its sheet no
       // room at all, and the camera does not move.
-      { padding: 40, maxZoom: 11, animate },
+      { padding: { top: 40, bottom: 40, left: sideMargin, right: sideMargin }, maxZoom: 11, animate },
     );
   }
 }

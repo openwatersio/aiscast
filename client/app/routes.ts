@@ -20,6 +20,7 @@ export default [
   route("network", "routes/network.tsx"),
   // A fleet or a group of fleets, by its path under app/fleets/; `/fleets` itself is the top group.
   route("fleets/*", "routes/fleet.tsx"),
+  route("incidents/:slug?", "routes/incidents.tsx"),
   // Where fleets were first published.
   route("explore/*", "routes/explore.ts"),
   route("*", "routes/not-found.tsx"),
