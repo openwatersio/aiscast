@@ -570,7 +570,7 @@ export function createMap(
   function trackFeature(): GeoJSON.FeatureCollection {
     const v = focus ? stream.vessels.get(focus) : undefined;
     const at = scrubPoint();
-    if (at) {
+    if (at && focus != null) {
       // Extend the solid line to the interpolated point between ordinary reports, which is
       // what makes playback glide. Never into a gap: there the vessel's course is unknown,
       // and only the dashed line underneath may cross it.
@@ -619,6 +619,9 @@ export function createMap(
 
   function renderTrack() {
     if (!ready) return;
+    // An incident has no live vessel in focus. Show its observations instead of a
+    // dashed route across gaps, including positions isolated on both sides.
+    const incident = !historyLive && focus == null;
     // The dashed line changes only when a new track arrives, never while scrubbing.
     if (drawnHistory !== historyRevision) {
       drawnHistory = historyRevision;
@@ -629,7 +632,12 @@ export function createMap(
       (
         map.getSource("track-all") as maplibregl.GeoJSONSource | undefined
       )?.setData(
-        history.length > 0
+        incident ? {
+          type: "FeatureCollection",
+          features: history.map((coordinates): GeoJSON.Feature<GeoJSON.Point> => ({
+            type: "Feature", geometry: { type: "Point", coordinates }, properties: {},
+          })),
+        } : history.length > 0
           ? {
               type: "FeatureCollection",
               features: [
@@ -661,7 +669,7 @@ export function createMap(
     const scrubbing = scrubAt !== null;
     const live = focus ? stream.vessels.get(focus) : undefined;
     const head: [number, number] | undefined =
-      scrubbing && live?.lon != null && live.lat != null ? [live.lon, live.lat] : undefined;
+      incident ? scrubPoint()?.point : scrubbing && live?.lon != null && live.lat != null ? [live.lon, live.lat] : undefined;
     (
       map.getSource("track-head") as maplibregl.GeoJSONSource | undefined
     )?.setData(
@@ -672,7 +680,7 @@ export function createMap(
               {
                 type: "Feature",
                 geometry: { type: "Point", coordinates: head },
-                properties: {},
+                properties: { incident },
               },
             ],
           }
@@ -1095,8 +1103,8 @@ export function createMap(
       type: "circle",
       source: "track-head",
       paint: {
-        "circle-radius": 6,
-        "circle-color": c.track,
+        "circle-radius": ["case", ["get", "incident"], 9, 6],
+        "circle-color": ["case", ["get", "incident"], "#f59e0b", c.track],
         "circle-stroke-width": 2,
         "circle-stroke-color": c.outline,
       },
