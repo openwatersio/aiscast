@@ -707,6 +707,36 @@ describe("vesselTitle", () => {
   it("falls back to the MMSI for a vessel that has not sent its name", () => {
     expect(vesselTitle({ mmsi: 563344600 })).toBe("MMSI 563344600 live AIS position | Open Waters AIS");
   });
+
+  // Bing Webmaster Tools flags titles of 70 characters or more (December 2026).
+  it("drops the site name before a long name and class reach 70 characters", () => {
+    expect(vesselTitle({ mmsi: 512000072, name: "AMALTAL ENTERPRISE", kind: "vessel", type: 30 })).toBe(
+      "AMALTAL ENTERPRISE, fishing vessel: live AIS position",
+    );
+    expect(vesselTitle({ mmsi: 257474680, name: "VB NORWEGIAN FALCON", kind: "vessel", type: 52 })).toBe(
+      "VB NORWEGIAN FALCON, special craft: live AIS position",
+    );
+  });
+
+  it.each([
+    { name: "CHINACOASTGUARD21527", kind: "sar" },
+    { name: "CHINACOASTGUARD21527", type: 30 },
+    { name: "CHINACOASTGUARD21527", type: 60 },
+    { name: "CHINACOASTGUARD21527", type: 37 },
+    { name: "CHINACOASTGUARD21527", kind: "aton" },
+    { name: "CHINACOASTGUARD21527", kind: "gear" },
+    { name: "A REGISTERED NAME LONGER THAN AIS ALLOWS FOR ONE SHIP" },
+    { name: "A".repeat(69) },
+    { name: "A".repeat(70) },
+    { name: "A".repeat(71) },
+  ])("keeps every title under 70 characters: %o", (v) => {
+    expect(vesselTitle({ mmsi: 413875572, ...v }).length).toBeLessThan(70);
+  });
+
+  it("keeps a name that fits whole and cuts only one past the limit", () => {
+    expect(vesselTitle({ mmsi: 367123456, name: "A".repeat(69) })).toBe("A".repeat(69));
+    expect(vesselTitle({ mmsi: 367123456, name: "A".repeat(70) })).toBe(`${"A".repeat(68)}…`);
+  });
 });
 
 describe("vesselDescription", () => {
@@ -773,7 +803,7 @@ describe("vesselDescription", () => {
   it("tells a distress beacon from a search and rescue aircraft by its MMSI", () => {
     expect(vesselDescription({ mmsi: 970123456, name: "SART TEST", kind: "sar" })).toContain("is a search and rescue beacon");
     expect(vesselDescription({ mmsi: 111257005, name: "RESCUE 1", kind: "sar" })).toContain("is a search and rescue aircraft");
-    expect(vesselTitle({ mmsi: 111257005, name: "RESCUE 1", kind: "sar" })).toBe("RESCUE 1, search and rescue aircraft: live AIS position | Open Waters AIS");
+    expect(vesselTitle({ mmsi: 111257005, name: "RESCUE 1", kind: "sar" })).toBe("RESCUE 1, search and rescue aircraft: live AIS position");
   });
 
   it("takes the article the words are said with", () => {

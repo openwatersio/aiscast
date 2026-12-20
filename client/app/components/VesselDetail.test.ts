@@ -142,7 +142,7 @@ describe("ferry vessel pages", () => {
     const confirmed = imo === 9332779;
     expect(html.includes("BC Ferries")).toBe(confirmed);
     expect(html.includes("Ferry · type 60")).toBe(confirmed);
-    expect(descriptors).toContainEqual({ title: confirmed ? "COASTAL CELEBRATION ferry tracker | Open Waters AIS" : "COASTAL CELEBRATION, passenger ship: live AIS position | Open Waters AIS" });
+    expect(descriptors).toContainEqual({ title: confirmed ? "COASTAL CELEBRATION ferry tracker | Open Waters AIS" : "COASTAL CELEBRATION, passenger ship: live AIS position" });
     if (confirmed) expect(html).toContain('href="https://www.bcferries.com/on-the-ferry/our-fleet/coastal-celebration/CEL_"');
   });
 
