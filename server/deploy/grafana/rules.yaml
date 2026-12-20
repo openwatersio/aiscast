@@ -62,8 +62,11 @@ groups:
           summary: CPU steal is {{ $value | humanizePercentage }} over the last hour
           description: The shared host is badly contended. Move to a dedicated server type.
 
+      # RSS grows with connected clients (about 3.9 GB at roughly 1,000 clients in Dec 2026, starting near 3.2 GB
+      # right after a restart). The 16 GB box has ClickHouse capped at 5 GB, so 6 GB still leaves headroom, and
+      # HostMemoryLow catches the combined squeeze.
       - alert: AiscastMemoryHigh
-        expr: process_resident_memory_bytes{job="aiscast"} > 4e9
+        expr: process_resident_memory_bytes{job="aiscast"} > 6e9
         for: 5m
         labels: {severity: warning}
         annotations:
