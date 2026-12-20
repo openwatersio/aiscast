@@ -114,6 +114,48 @@ func TestImplausibleJumpFromAnySource(t *testing.T) {
 	}
 }
 
+func sarReport(mmsi uint32, lat, lon float64) ais.Packet {
+	return ais.StandardSearchAndRescueAircraftReport{Header: ais.Header{MessageID: 9, UserID: mmsi}, Valid: true,
+		Latitude: ais.FieldLatLonFine(lat), Longitude: ais.FieldLatLonFine(lon), Cog: 360, Sog: 1023}
+}
+
+// A SAR aircraft flies faster than any vessel. After a gap in its reports, the next one is a long way on: at 200 kn it
+// is not a jump, and the track carries on from it. A teleport is still one.
+func TestSARAircraftIsHeldToAnAircraftsSpeed(t *testing.T) {
+	p := testPipeline(t)
+	const mmsi = 111232031
+	t0 := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	p.ingestPacket("udp", "udp", t0, t0, sarReport(mmsi, 53.3, -1.85))
+
+	// 5 minutes on, 16.7 nm north: 200 kn
+	ev := &Event{Time: t0.Add(5 * time.Minute), Source: "udp", MMSI: mmsi, Type: "StandardSearchAndRescueAircraftReport",
+		Packet: sarReport(mmsi, 53.578, -1.85)}
+	p.updateVessel(ev)
+	if ev.Implausible {
+		t.Fatal("a SAR aircraft at 200 kn flagged implausible")
+	}
+	if !posAt(t, p.vessels[mmsi], 53.578, -1.85) {
+		t.Fatalf("aircraft position not taken: %+v", p.vessels[mmsi])
+	}
+
+	// 3 seconds on, 3,000 nm south: still a jump
+	ev = &Event{Time: t0.Add(5*time.Minute + 3*time.Second), Source: "udp", MMSI: mmsi, Type: "StandardSearchAndRescueAircraftReport",
+		Packet: sarReport(mmsi, 3.578, -1.85)}
+	p.updateVessel(ev)
+	if !ev.Implausible {
+		t.Error("a SAR aircraft 3,000 nm in 3 s not flagged implausible")
+	}
+
+	// a vessel at the same 200 kn is still a jump
+	p.ingestPacket("udp", "udp", t0, t0, posReport(232000001, 53.3, -1.85))
+	ev = &Event{Time: t0.Add(5 * time.Minute), Source: "udp", MMSI: 232000001, Type: "PositionReport",
+		Packet: posReport(232000001, 53.578, -1.85)}
+	p.updateVessel(ev)
+	if !ev.Implausible {
+		t.Error("a vessel at 200 kn not flagged implausible")
+	}
+}
+
 // A jump shorter than implausibleJumpNM is left alone however fast it implies: at second-level spacing two
 // sources reporting the same vessel disagree by metres, and 100 m in 1 s already implies 117 kn.
 func TestShortJumpNotImplausible(t *testing.T) {

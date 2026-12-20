@@ -33,6 +33,7 @@ const (
 	publishPerMinute                          = 6000         // sentences per token over /v1/stream and MQTT, and as many again on its station's UDP port
 	implausibleKnots                          = 120.0        // positions implying faster than this are dropped
 	implausibleJumpNM                         = 10.0         // ...but only once the jump is this far; nearer than that, source jitter dominates
+	implausibleAircraftKnots                  = 600.0        // the same test for a SAR aircraft's own report (type 9): coastguard planes cruise at 200–300 kn
 )
 
 func anonymousClaims(ip string) *Claims {
