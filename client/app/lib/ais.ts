@@ -346,15 +346,23 @@ type SnippetVessel = Pick<
   "mmsi" | "name" | "kind" | "type" | "flag" | "imo" | "destination" | "near" | "length" | "beam" | "to_bow" | "to_stern" | "to_port" | "to_starboard" | "particulars"
 >;
 
+/** Bing Webmaster Tools reports a page title of this many characters or more as too long. */
+const TITLE_MAX = 70;
+
 /**
  * A vessel page's title, for a search result. People search for a ship by its name, often
  * with "vessel", "AIS" or "live" beside it, so the name leads and the class says which ship
  * of that name this is. The MMSI is in the description; nobody searches for it.
+ *
+ * Bing Webmaster Tools asks for titles under 70 characters. A long name gives up the site
+ * name first, then the class, then the words after it. Only a name past the limit, which
+ * historical archives can carry, is cut.
  */
 export function vesselTitle(v: FerryVessel & { type?: number }): string {
   if (!v.name) return `MMSI ${v.mmsi} live AIS position | Open Waters AIS`;
-  if (ferryIdentity(v)) return `${v.name} ferry tracker | Open Waters AIS`;
-  return `${v.name}, ${classNoun(v)}: live AIS position | Open Waters AIS`;
+  const page = ferryIdentity(v) ? `${v.name} ferry tracker` : `${v.name}, ${classNoun(v)}: live AIS position`;
+  const fallbacks = [`${page} | Open Waters AIS`, page, `${v.name} live AIS position`, v.name];
+  return fallbacks.find((title) => title.length < TITLE_MAX) ?? `${Array.from(v.name).slice(0, TITLE_MAX - 2).join("").trimEnd()}…`;
 }
 
 /**

@@ -15,12 +15,16 @@ for (const [label, findVessel] of [["a vessel", namedVessel], ["a ferry", heardF
   test(`${label} page renders the vessel, with its name in the head`, async ({ page, request }) => {
     const { mmsi, name } = await findVessel();
     const path = `/ais${vesselPath(mmsi, name)}`;
-    // The vessel may have an explicit ferry identity in its synced particulars.
-    const title = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: ferry tracker|, [a-z ]+: live AIS position) \\| Open Waters AIS$`);
+    // The vessel may have an explicit ferry identity in its synced particulars. A long name
+    // gives up the site name, then the class, to keep the title under 70 characters.
+    const title = new RegExp(
+      `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:(?: ferry tracker|, [a-z ]+: live AIS position)(?: \\| Open Waters AIS)?| live AIS position)?$`,
+    );
 
     const res = await page.goto(path);
     expect(res?.status()).toBe(200);
     await expect(page).toHaveTitle(title);
+    expect((await page.title()).length).toBeLessThan(70);
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", `https://openwaters.io${path}`);
     await expect(page.locator('meta[property="og:title"]')).toHaveAttribute("content", title);
     const description = await page.locator('meta[name="description"]').getAttribute("content");
