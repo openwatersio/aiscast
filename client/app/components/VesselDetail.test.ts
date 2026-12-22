@@ -4,6 +4,8 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import type { VesselFeature } from "../lib/api";
 import { meta } from "../routes/vessel";
+import { useNearbyStations } from "../lib/useNearbyStations";
+import { nearbyPath } from "../lib/slackwater";
 import { VesselDetail } from "./VesselDetail";
 
 // The route's station lookup reads the Worker's bindings, which these tests never call.
@@ -105,13 +107,23 @@ describe("ferry vessel pages", () => {
     expect(html).toContain('href="https://slackwater.xyz/?ref=ais-vessel"');
   });
 
+  it("keeps server station links while the next cell loads", () => {
+    function Probe({ lat }: { lat: number }) {
+      return useNearbyStations(123456789, [crofton], nearbyPath(48.61, -123), nearbyPath(lat, -123))?.[0]?.name ?? null;
+    }
+    expect(renderToStaticMarkup(createElement(Probe, { lat: 48.611 }))).toBe("Crofton");
+    expect(renderToStaticMarkup(createElement(Probe, { lat: 48.62 }))).toBe("Crofton");
+  });
+
   it("links to the current directory in the server render", () => {
-    const stations = [crofton, { ...porlier, directoryName: "British Columbia" }];
+    const stations = [crofton, { ...porlier, directory: { name: "British Columbia, Canada", attribution: "GeoNames" } }];
     const html = renderToStaticMarkup(createElement(MemoryRouter, null,
       createElement(VesselDetail, { mmsi: testShip.properties.mmsi, feature: testShip, stations }),
     ));
     expect(html).toContain('href="https://openwaters.io/currents/en/ca/bc/"');
-    expect(html).toContain("Browse all British Columbia current stations");
+    expect(html).toContain("Browse current stations in British Columbia, Canada");
+    expect(html).toContain("Location credits");
+    expect(html).toContain("GeoNames");
     expect(html).not.toContain('href="https://openwaters.io/tides/en/ca/bc/"');
   });
 

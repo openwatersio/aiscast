@@ -5,7 +5,7 @@
  */
 
 import { env } from "cloudflare:workers";
-import { isStationId, type NearbyStation } from "./slackwater";
+import { directoryPath, nonblank, isStationId, type NearbyStation } from "./slackwater";
 
 export type { NearbyStation };
 
@@ -53,6 +53,7 @@ export interface IndexedStation {
 export interface StationIndex {
   origin: string;
   directories?: Record<string, string>;
+  directoryAttribution?: string;
   stations: IndexedStation[];
 }
 
@@ -71,6 +72,7 @@ function km(lat1: number, lon1: number, lat2: number, lon2: number): number {
 /** A tide station the widget can draw: one the tides API predicts, by an ID the widget takes. */
 const drawable = (s: IndexedStation) => s.kind === "tide" && s.predictions === true && typeof s.id === "string" && isStationId(s.id);
 
+// Eight reaches more stations in busy passages without widening the 50 km radius.
 const LISTED = 8;
 
 /**
@@ -93,11 +95,12 @@ export function nearestStations(index: StationIndex, lat: number, lon: number): 
   if (current && !listed.includes(current)) listed.splice(-1, 1, current);
   // Use a published place name, never infer the vessel's jurisdiction from its position.
   const guide = current ?? listed[0];
-  const place = guide && index.directories?.[guide.path.replace(/[^/]+\/$/, "")];
+  const place = guide && index.directories?.[directoryPath(guide.path)];
+  const attribution = index.directoryAttribution;
   return listed.map((s) => ({
     kind: s.kind, name: s.name, url: `${ORIGIN}${s.path}`,
     ...(s === headline ? { id: s.id } : {}),
-    ...(s === guide && typeof place === "string" && place.trim() ? { directoryName: place } : {}),
+    ...(s === guide && nonblank(place) && nonblank(attribution) ? { directory: { name: place, attribution } } : {}),
   }));
 }
 
@@ -123,8 +126,12 @@ function readIndex(body: unknown): StationIndex | undefined {
   }
   // Linked but never drawn: an index without IDs, or with a shape of them this doesn't take.
   if (!stations.some(drawable)) console.warn("slackwater: stations.json has no tide station the widget can draw");
-  const { directories } = body as StationIndex;
-  return { origin: ORIGIN, stations, directories };
+  const { directories, directoryAttribution } = body as StationIndex;
+  if (directories !== undefined && (!nonblank(directoryAttribution) ||
+    !stations.every(s => nonblank(directories?.[directoryPath(s.path)])))) {
+    console.warn("slackwater: stations.json has incomplete directory names or attribution");
+  }
+  return { origin: ORIGIN, stations, directories, directoryAttribution };
 }
 
 async function fetchIndex(): Promise<StationIndex | undefined> {
@@ -176,7 +183,8 @@ async function stationIndex(keepAlive: (work: Promise<unknown>) => void): Promis
     const entry = { started: now, index };
     pending = entry;
     keepAlive(index.then((found) => {
-      if (pending === entry) pending = undefined;
+      if (pending !== entry) return;
+      pending = undefined;
       if (found) {
         ready = { index: found, fetchedAt: Date.now() };
         quietUntil = 0;

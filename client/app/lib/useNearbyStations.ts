@@ -1,25 +1,29 @@
 import { useEffect, useState } from "react";
-import { askNearbyStations, nearbyPath, type NearbyStation } from "./slackwater";
+import { askNearbyStations, type NearbyStation } from "./slackwater";
 
 /**
  * The Slackwater stations to link from a vessel's card. A server render brings them (`given`); a
  * page opened inside the app brings none, so they are asked of the Worker by the vessel's position
- * (routes/slackwater-nearby.ts). Undefined until the first answer; while a moving vessel's next
- * answer is on its way, the last one stands.
+ * (routes/slackwater-nearby.ts). Keep the card mounted while the next cell loads.
  */
-export function useNearbyStations(given: NearbyStation[] | undefined, lat: number | undefined, lon: number | undefined) {
-  const path = given ? undefined : nearbyPath(lat, lon);
-  const [asked, setAsked] = useState<NearbyStation[]>();
+export function useNearbyStations(mmsi: number, given: NearbyStation[] | undefined, original: string | undefined, cell: string | undefined) {
+  const initial = original === cell ? given : undefined;
+  const path = initial ? undefined : cell;
+  const [asked, setAsked] = useState<{ mmsi: number; stations: NearbyStation[] }>();
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setAsked(undefined);
+      return;
+    }
     let current = true;
     void askNearbyStations(path).then((stations) => {
-      if (current) setAsked(stations);
+      if (current) setAsked({ mmsi, stations });
     });
     return () => {
       current = false;
     };
-  }, [path]);
-  // With no position there is nothing near to name, whatever was asked before.
-  return given ?? (path ? asked : undefined);
+  }, [mmsi, path]);
+  if (!path) return initial;
+  // Don't carry the previous vessel's links into a different vessel's card.
+  return asked?.mmsi === mmsi ? asked.stations : given;
 }

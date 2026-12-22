@@ -115,7 +115,8 @@ test.describe("Slackwater tide widget", () => {
     await page.goto(`/ais${vesselPath(mmsi, name)}`);
     const card = page.getByRole("complementary", { name: "Slackwater" });
     await expect(card.getByRole("heading", { name: "Tides nearby" })).toBeVisible();
-    await expect(card.getByRole("link", { name: "Browse all Washington current stations" }))
+    await expect(card.locator("details").filter({ hasText: "Location credits" })).toContainText("GeoNames");
+    await expect(card.getByRole("link", { name: "Browse current stations in Washington, United States" }))
       .toHaveAttribute("href", "https://openwaters.io/currents/en/us/wa/");
     return { card, errors };
   }
