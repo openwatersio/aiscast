@@ -158,6 +158,7 @@ export function SlackwaterCard({ ferry, stations = [] }: { ferry: boolean; stati
     (credit: string | undefined) => setCredited(credit && headline ? { id: headline, credit } : undefined),
     [headline],
   );
+  const guide = stations.find(s => s.directoryName);
   const credit = credited && credited.id === headline ? credited.credit : undefined;
   const app = (
     <a
@@ -193,6 +194,11 @@ export function SlackwaterCard({ ferry, stations = [] }: { ferry: boolean; stati
             </li>
           ))}
         </ul>
+        {guide && (
+          <a href={guide.url.replace(/[^/]+\/$/, "")} {...outbound} className="flex min-h-11 w-fit items-center text-subhead" onClick={track} onAuxClick={track}>
+            Browse all {guide.directoryName} {guide.kind} stations
+          </a>
+        )}
         <p className="text-footnote text-fg-muted">{app}</p>
         {credit && (
           <details className="text-footnote text-fg-muted wrap-anywhere">

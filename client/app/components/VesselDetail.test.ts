@@ -105,6 +105,16 @@ describe("ferry vessel pages", () => {
     expect(html).toContain('href="https://slackwater.xyz/?ref=ais-vessel"');
   });
 
+  it("links to the current directory in the server render", () => {
+    const stations = [crofton, { ...porlier, directoryName: "British Columbia" }];
+    const html = renderToStaticMarkup(createElement(MemoryRouter, null,
+      createElement(VesselDetail, { mmsi: testShip.properties.mmsi, feature: testShip, stations }),
+    ));
+    expect(html).toContain('href="https://openwaters.io/currents/en/ca/bc/"');
+    expect(html).toContain("Browse all British Columbia current stations");
+    expect(html).not.toContain('href="https://openwaters.io/tides/en/ca/bc/"');
+  });
+
   it("heads a card of current stations alone as currents, not tides", () => {
     const html = renderToStaticMarkup(createElement(MemoryRouter, null,
       createElement(VesselDetail, { mmsi: testShip.properties.mmsi, feature: testShip, stations: [porlier] }),

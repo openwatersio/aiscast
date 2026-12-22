@@ -12,6 +12,8 @@ export interface NearbyStation {
   kind: "tide" | "current";
   name: string;
   url: string;
+  /** The one station whose parent directory the card offers. */
+  directoryName?: string;
   /** The tides API's ID, on the one station whose tide the vessel page draws. */
   id?: string;
 }
@@ -38,6 +40,7 @@ export function nearbyPath(lat: number | undefined, lon: number | undefined): st
 const STATION_URL = /^https:\/\/openwaters\.io\/(tides|currents)\/[a-z-]+\//;
 const isNearby = (s: Partial<NearbyStation> | null): s is NearbyStation =>
   (s?.kind === "tide" || s?.kind === "current") && typeof s.name === "string" && typeof s.url === "string" && STATION_URL.test(s.url)
+  && (s.directoryName === undefined || typeof s.directoryName === "string")
   && (s.id === undefined || (s.kind === "tide" && typeof s.id === "string" && isStationId(s.id)));
 
 // Answers for the life of the page, so going back to a vessel does not ask again, and requests

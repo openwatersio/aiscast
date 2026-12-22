@@ -2,6 +2,7 @@
   "origin": "https://openwaters.io",
   "license": "https://github.com/openwatersio/slackwater-database#license",
   "attributions": ["Slackwater database (https://github.com/openwatersio/slackwater-database)"],
+  "directories": { "/currents/en/us/wa/": "Washington", "/tides/en/us/wa/": "Washington" },
   "stations": [
     {
       "id": "noaa/9444090",
