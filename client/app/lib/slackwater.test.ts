@@ -16,6 +16,16 @@ describe("nearbyPath", () => {
 });
 
 describe("askNearbyStations", () => {
+  it("keeps stations when optional directory details are missing or invalid", async () => {
+    const directory = { name: "British Columbia, Canada", attribution: "GeoNames" };
+    const entries = [null, { ...directory, name: " " }, { name: "BC" }, directory];
+    for (const [i, value] of entries.entries()) {
+      vi.stubGlobal("fetch", async () => Response.json({ stations: [{ ...crofton, directory: value }] }));
+      expect(await askNearbyStations(nearbyPath(40 + i, -120)!)).toEqual([value === directory ? { ...crofton, directory } : crofton]);
+    }
+  });
+
+
   const crofton = { kind: "tide", name: "Crofton", url: "https://openwaters.io/tides/en/ca/bc/crofton/" };
 
   it("asks the Worker once per position, and answers from what it heard after that", async () => {
@@ -24,7 +34,7 @@ describe("askNearbyStations", () => {
     const path = "/ais/vessels/slackwater/48.87,-123.64";
     await expect(askNearbyStations(path)).resolves.toEqual([crofton]);
     await expect(askNearbyStations(path)).resolves.toEqual([crofton]);
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(path);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(path, { signal: expect.any(AbortSignal) });
   });
 
   it("shares one request between pages asking at once", async () => {

@@ -1,6 +1,6 @@
 import { createQueryClient, SlackwaterProvider, TideConditions } from "@slackwater/react";
 import { Component, useCallback, useEffect, useState, type ReactNode } from "react";
-import { slackwaterHandoff, TIDES_API, type NearbyStation } from "../lib/slackwater";
+import { directoryPath, slackwaterHandoff, TIDES_API, type NearbyStation } from "../lib/slackwater";
 import { Tile } from "./ui/Section";
 
 const outbound = { target: "_blank", rel: "noopener noreferrer" } as const;
@@ -158,6 +158,7 @@ export function SlackwaterCard({ ferry, stations = [] }: { ferry: boolean; stati
     (credit: string | undefined) => setCredited(credit && headline ? { id: headline, credit } : undefined),
     [headline],
   );
+  const guide = stations.find(s => s.directory);
   const credit = credited && credited.id === headline ? credited.credit : undefined;
   const app = (
     <a
@@ -193,6 +194,17 @@ export function SlackwaterCard({ ferry, stations = [] }: { ferry: boolean; stati
             </li>
           ))}
         </ul>
+        {guide?.directory && (
+          <>
+            <a href={directoryPath(guide.url)} {...outbound} className="flex min-h-11 w-fit items-center text-subhead wrap-anywhere" onClick={track} onAuxClick={track}>
+              Browse {guide.kind} stations in {guide.directory.name}
+            </a>
+            <details className="text-footnote text-fg-muted wrap-anywhere">
+              <summary className="cursor-pointer py-2">Location credits</summary>
+              <p>{guide.directory.attribution}</p>
+            </details>
+          </>
+        )}
         <p className="text-footnote text-fg-muted">{app}</p>
         {credit && (
           <details className="text-footnote text-fg-muted wrap-anywhere">
