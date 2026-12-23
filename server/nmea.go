@@ -85,6 +85,7 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.CloseNow()
 	defer p.streams.openWebSocket("nmea", websocketCompressed(w))()
+	(&subscriptionLog{p: p, r: r}).accepted(cl, http.StatusSwitchingProtocols, boxes, nil, nil)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	p.watchAccess(ctx, cancel, fixedClaims(cl))

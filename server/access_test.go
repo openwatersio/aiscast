@@ -4,16 +4,23 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"maps"
+	"math"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // readAccess shuts the access log down and reads back every line it wrote.
@@ -36,6 +43,7 @@ func readAccess(t *testing.T, p *Pipeline, dir string) (lines []accessLine, raw 
 			t.Fatal(err)
 		}
 		sc := bufio.NewScanner(zr)
+		sc.Buffer(nil, 1<<20) // a subscription's vessels can outgrow the default line
 		for sc.Scan() {
 			all.WriteString(stableAccessLine(t, sc.Bytes()))
 			var l accessLine
@@ -43,6 +51,9 @@ func readAccess(t *testing.T, p *Pipeline, dir string) (lines []accessLine, raw 
 				t.Fatalf("%v: %s", err, sc.Text())
 			}
 			lines = append(lines, l)
+		}
+		if err := sc.Err(); err != nil {
+			t.Fatal(err)
 		}
 		fh.Close()
 	}
@@ -318,5 +329,242 @@ func TestAccessLogCountsLinesAfterShutdown(t *testing.T) {
 	p.logAccess(r, n, "/health", 200, 0, time.Now(), time.Now())
 	if p.accessDropped.Load() != 1 {
 		t.Fatalf("dropped %d after shutdown", p.accessDropped.Load())
+	}
+}
+
+// subscribeLines are the subscriptions among lines.
+func subscribeLines(lines []accessLine) (out []accessLine) {
+	for _, l := range lines {
+		if strings.HasSuffix(l.Route, subscribeSuffix) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestAccessLogSubscriptions(t *testing.T) {
+	p := testPipeline(t)
+	noAuth = false
+	defer func() { noAuth = true }()
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	kid, priv := testIssuer(t, p)
+	tok, _ := signToken(priv, Claims{Kid: kid, Sub: "fleet-co", Role: "partner", Exp: time.Now().Add(time.Hour).Unix()})
+	srv := httptest.NewServer(httpHandler(p))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	dial := func(path string) *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.Dial(ctx, srv.URL+path, &websocket.DialOptions{HTTPHeader: http.Header{"X-Request-Id": {"req-" + path[:3]}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.CloseNow() })
+		return c
+	}
+	read := func(c *websocket.Conn) string {
+		t.Helper()
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	send := func(c *websocket.Conn, frame string) {
+		t.Helper()
+		if err := c.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An unknown frame is answered once every frame before it is handled.
+	settle := func(c *websocket.Conn) {
+		t.Helper()
+		send(c, `{"type":"sync"}`)
+		for !strings.Contains(read(c), "unknown type") {
+		}
+	}
+
+	v0 := dial("/v0/stream")
+	send(v0, `{"APIKey":"`+tok+`","BoundingBoxes":[[[60.01234,11],[59,10]]],"FiltersShipMMSI":["257000002","257000001"]}`)
+	read(v0) // the confirmation
+
+	v1 := dial("/v1/stream?key=" + tok)
+	send(v1, `{"type":"subscribe","bbox":[[59.91234,10.71234,60.5,11.5]]}`)
+	send(v1, `{"type":"subscribe","bbox":[[59.91235,10.71235,60.5,11.5]]}`) // the same once rounded
+	send(v1, `{"type":"subscribe","bbox":[[5,5,6,6],[1,1,2,2]],"mmsi":[257000001]}`)
+	send(v1, `{"type":"subscribe"}`)
+	settle(v1)
+
+	anon := dial("/v1/stream")
+	send(anon, `{"type":"subscribe","bbox":[[-90,-180,90,180]]}`) // refused: past the area cap
+	send(anon, `{"type":"subscribe","bbox":[[40,-70,41,-69]]}`)
+	settle(anon)
+
+	res, err := http.Get(srv.URL + "/v1/stream?bbox=59.91234,10.71234,60,11&key=" + tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	bufio.NewReader(res.Body).ReadString('\n') // the welcome, sent after the line
+
+	listening := func() int {
+		p.smu.RLock()
+		defer p.smu.RUnlock()
+		return len(p.subs)
+	}
+	before := listening()
+	dial("/v1/nmea?bbox=30.04321,20,31,21&key=" + tok)
+	for listening() == before { // it joins the fan-out after its line is written
+		if ctx.Err() != nil {
+			t.Fatal("the nmea stream never opened")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Read while every stream is still open, as at a restart.
+	lines, raw := readAccess(t, p, dir)
+	for _, leak := range []string{tok, "127.0.0.1", "anon:", "60.012", "59.912", "10.712", "30.043"} {
+		if strings.Contains(raw, leak) {
+			t.Errorf("%s reached the log:\n%s", leak, raw)
+		}
+	}
+	var got []string
+	for _, l := range subscribeLines(lines) {
+		q, _ := url.QueryUnescape(l.Query)
+		got = append(got, strings.Join([]string{l.Route, l.Path, l.ID, l.Sub, l.Role, strconv.Itoa(l.Status), q}, " "))
+	}
+	want := []string{
+		"/v0/stream#subscribe /v0/stream req-/v0 fleet-co partner 101 bbox=59.0,10.0,60.0,11.0&mmsi=257000001,257000002",
+		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 bbox=59.9,10.7,60.5,11.5",
+		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 bbox=1.0,1.0,2.0,2.0&bbox=5.0,5.0,6.0,6.0&mmsi=257000001",
+		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 ",
+		"/v1/stream#subscribe /v1/stream req-/v1   101 bbox=40.0,-70.0,41.0,-69.0",
+		"/v1/stream#subscribe /v1/stream  fleet-co partner 200 bbox=59.9,10.7,60.0,11.0",
+		"/v1/nmea#subscribe /v1/nmea req-/v1 fleet-co partner 101 bbox=30.0,20.0,31.0,21.0",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A line says what the stream accepted, not what the URL held.
+func TestAccessLogSubscriptionMatchesTheStream(t *testing.T) {
+	p := testPipeline(t)
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	h := httpHandler(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // each stream ends as soon as it is accepted
+	for _, target := range []string{
+		"/v1/stream?bbox=60,11,59,-0.01&snapshot=1&q=59.91234,10.71234",
+		"/v1/stream?mmsi=257000002,257000001&mmsi=257000003",
+		"/v1/stream?imo=9241061",
+	} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", target, nil).WithContext(ctx))
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	c, _, err := websocket.Dial(context.Background(), srv.URL+"/v1/nmea?bbox=1,1,2,2&mmsi=257000001", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close(websocket.StatusNormalClosure, "") // answered only after the line is written
+
+	lines, _ := readAccess(t, p, dir)
+	var got []string
+	for _, l := range subscribeLines(lines) {
+		q, _ := url.QueryUnescape(l.Query)
+		got = append(got, q)
+	}
+	want := []string{"bbox=59.0,0.0,60.0,11.0", "mmsi=257000001,257000002", "imo=9241061", "bbox=1.0,1.0,2.0,2.0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+// Neither a socket that resubscribes in a loop nor an outsized frame or header can fill the disk.
+func TestAccessLogBoundsSubscriptions(t *testing.T) {
+	p := testPipeline(t)
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	subscriptionLogLimit = newLimiter("subscription_log", 3)
+	defer func() { subscriptionLogLimit = newLimiter("subscription_log", httpPerMinute) }()
+	r := httptest.NewRequest("GET", "/v1/stream", nil)
+	r.Pattern = "/v1/stream"
+	r.Header.Set("User-Agent", strings.Repeat("a", 10*maxLoggedHeader))
+	s := subscriptionLog{p: p, r: r}
+	points := []bbox{{math.MaxFloat64, 5, math.MaxFloat64, 5}}
+	for i := range 3 * maxLoggedBoxes {
+		lat := float64(i) / 10
+		points = append(points, bbox{lat, 5, lat, 5})
+	}
+	var vessels []uint32
+	for i := range uint32(2 * maxLoggedVessels) {
+		vessels = append(vessels, 200000000+i)
+	}
+	c := &Claims{Role: "anonymous"}
+	s.accepted(c, 101, points, vessels, vessels)
+	for i := range uint32(10) {
+		s.accepted(c, 101, nil, []uint32{i}, nil)
+	}
+	if n := p.accessDropped.Load(); n != 8 {
+		t.Errorf("%d counted as dropped, want 8", n)
+	}
+	lines, _ := readAccess(t, p, dir)
+	if len(lines) != 3 {
+		t.Fatalf("%d lines, want 3", len(lines))
+	}
+	q, _ := url.ParseQuery(lines[0].Query)
+	if n := len(q["bbox"]); n != maxLoggedBoxes {
+		t.Errorf("%d boxes on a line, want %d", n, maxLoggedBoxes)
+	}
+	for _, k := range []string{"mmsi", "imo"} {
+		if n := len(strings.Split(q.Get(k), ",")); n != maxLoggedVessels {
+			t.Errorf("%d %s on a line, want %d", n, k, maxLoggedVessels)
+		}
+	}
+	if n := len(lines[0].UA); n != maxLoggedHeader {
+		t.Errorf("%d bytes of user agent, want %d", n, maxLoggedHeader)
+	}
+}
+
+func TestSubscriptionQueryStaysOnTheGlobe(t *testing.T) {
+	got := subscriptionQuery([]bbox{{-math.MaxFloat64, -400, math.MaxFloat64, 400}}, nil, nil)["bbox"]
+	if want := []string{"-90.0,-180.0,90.0,180.0"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A subscription the writer had no room for is logged when the client asks again.
+func TestAccessLogRetriesADroppedSubscription(t *testing.T) {
+	p := testPipeline(t)
+	p.access = &archive{dir: "x", ch: make(chan Reception, 1)} // no writer draining it
+	s := subscriptionLog{p: p, r: httptest.NewRequest("GET", "/v1/stream", nil)}
+	c := &Claims{Role: "anonymous"}
+	s.accepted(c, 101, nil, []uint32{1}, nil)
+	s.accepted(c, 101, nil, []uint32{2}, nil) // dropped
+	<-p.access.ch
+	s.accepted(c, 101, nil, []uint32{2}, nil)
+	select {
+	case rx := <-p.access.ch:
+		if !strings.Contains(rx.Body, `"query":"mmsi=2"`) {
+			t.Errorf("logged %s", rx.Body)
+		}
+	default:
+		t.Error("the subscription was not logged again")
+	}
+}
+
+func TestAccessLogLeavesOutTheProbe(t *testing.T) {
+	p := testPipeline(t)
+	p.access = &archive{dir: "x", ch: make(chan Reception, 1)}
+	p.probeKey = newProbeKey()
+	r := httptest.NewRequest("GET", "/v1/stream", nil)
+	r.Header.Set("Authorization", "Bearer "+p.probeKey)
+	(&subscriptionLog{p: p, r: r}).accepted(&Claims{Role: "anonymous"}, 101, nil, nil, nil)
+	if n := len(p.access.ch); n != 0 {
+		t.Errorf("%d lines for the probe", n)
 	}
 }

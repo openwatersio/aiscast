@@ -288,7 +288,7 @@ DMA (`DMA`) is the Danish Maritime Authority's archive: every report its shore s
 
 ## Access log
 
-Every HTTP request is one JSON line in the access log, written when the response finishes, so a stream is logged once, when it closes. A stream still open when the server stops is not logged. With `ACCESS_DIR` set, lines go into hourly gzip files under it and upload to `access/v1/YYYY/MM/DD/HH.gz` in `ACCESS_BUCKET`, through the same rotation and disk sweep as the archive. It is a private bucket of its own and never the archive's, because the raw archive is meant to become publicly mirrorable and R2 makes a whole bucket public at once. Its keys have the shape of raw hours, so `aiscast replay` skips `access/` by name if a copy ever lands beside the raw archive.
+Every HTTP request is one JSON line in the access log, written when the response finishes, so a stream is logged when it closes, and one still open when the server stops is not. Each subscription a stream accepts is also a line of its own, written as it starts ([below](#subscriptions)). With `ACCESS_DIR` set, lines go into hourly gzip files under it and upload to `access/v1/YYYY/MM/DD/HH.gz` in `ACCESS_BUCKET`, through the same rotation and disk sweep as the archive. It is a private bucket of its own and never the archive's, because the raw archive is meant to become publicly mirrorable and R2 makes a whole bucket public at once. Its keys have the shape of raw hours, so `aiscast replay` skips `access/` by name if a copy ever lands beside the raw archive.
 
 A line holds:
 
@@ -306,4 +306,19 @@ A line never holds a token, a full address, or a precise location. The bucket de
 ```sql
 SELECT route, count(*) AS n, quantile_cont(ms, 0.99) AS p99_ms, count(DISTINCT client) AS clients
 FROM read_json_auto('access/v1/2026/10/02/*.gz') GROUP BY route ORDER BY n DESC;
+```
+
+### Subscriptions
+
+A subscription accepted on `/v0/stream`, `/v1/stream` (WebSocket or SSE), or `/v1/nmea` is a line whose `route` ends in `#subscribe`, such as `/v1/stream#subscribe`, so counts by route keep it apart from requests. It carries the stream's own `id`, `t` is when it started, and `ms` and `bytes` are 0. `query` holds the area and vessels asked for, whichever protocol asked, as the query string that asks `/v1/stream` for the same: `bbox`, rounded to 0.1° like any other, `mmsi`, and `imo`. An empty `query` is every vessel. On `/v0/stream` a vessel must match both `bbox` and `mmsi`; on `/v1/stream` either is enough. A box sent over a WebSocket is kept as sent, clamped to the globe, so one with its corners swapped, which matches nothing on `/v1/stream` or `/v1/nmea`, reads swapped here. Filters that do not name an area or a vessel, such as message types and `own`, are not kept.
+
+A refused subscription is not logged, nor is one that asks for the same as the stream's last line, nor the server's own health probe. The size of a line is capped (`maxLoggedBoxes`, `maxLoggedVessels`, and `maxLoggedHeader` in [access.go](access.go)), and so are an address's lines a minute (`httpPerMinute`), since a socket can resubscribe as often as it likes. Subscriptions past that rate, repeats included, are counted in `aiscast_access_dropped_total`.
+
+One client can write many of these lines, as a map does when it is panned, so count clients and not lines:
+
+```sql
+SELECT url_decode(param[6:]) AS bbox, count(DISTINCT coalesce(sub, client)) AS clients
+FROM (SELECT sub, client, unnest(string_split(query, '&')) AS param
+      FROM read_json_auto('access/v1/2026/12/*/*.gz') WHERE route LIKE '%#subscribe')
+WHERE param LIKE 'bbox=%' GROUP BY bbox ORDER BY clients DESC;
 ```

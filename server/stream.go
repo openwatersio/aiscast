@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -292,6 +293,7 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		}
 		return slot.claims()
 	}
+	accessLog := subscriptionLog{p: p, r: r}
 	readSub := func(timeout time.Duration) bool {
 		rctx := ctx
 		if timeout > 0 {
@@ -369,6 +371,7 @@ func (p *Pipeline) serveV0(w http.ResponseWriter, r *http.Request) {
 		if sub == nil {
 			sub = p.subscribe() // before the confirmation, so nothing after it is missed
 		}
+		accessLog.accepted(cl, http.StatusSwitchingProtocols, f.boxes, slices.Collect(maps.Keys(f.mmsi)), nil)
 		return wsWrite(ctx, c, confirm) == nil // aisstream confirms every accepted subscription, whatever its type filter
 	}
 	if !readSub(3 * time.Second) { // aisstream's subscribe deadline
@@ -637,6 +640,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer cancel()
 		client := clientProduct(r.Header.Get("User-Agent"))
+		accessLog := subscriptionLog{p: p, r: r}
 		for {
 			_, data, err := c.Read(ctx)
 			if err != nil {
@@ -727,6 +731,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 				subscription.Store(s)
 				trackCompression(true)
+				accessLog.accepted(cl, http.StatusSwitchingProtocols, f.BBox, f.MMSI, f.IMO)
 				if f.Snapshot { // replay after storing the live sub: a duplicate is possible, a gap is not
 					for _, ev := range p.snapshotEvents(s) { // unpaced; bounded by the area claim like /v1/vessels
 						if s.own != "" && (ev.Source == s.own || ev.Source == s.ownRelayed) {
@@ -853,6 +858,8 @@ type v1Sub struct {
 	everything bool
 	boxes      []bbox
 	mmsi       map[uint32]bool
+	// what a query string asked for, for the access log: mmsi also holds the vessels its IMOs resolved to
+	askedMMSI, askedIMO []uint32
 	// imo counts the vessels followed for each IMO asked for, and joined holds the ones that reported it after
 	// the subscription was made. Only the goroutine calling match may touch either.
 	imo    map[uint32]int
@@ -1056,6 +1063,7 @@ func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Su
 	if !cl.allowsMMSIs(len(s.mmsi) + len(imos) + len(enis)) {
 		return bad(tooManyVessels(len(imos), len(enis)))
 	}
+	s.askedMMSI, s.askedIMO = slices.Collect(maps.Keys(s.mmsi)), imos
 	err := p.followIMOs(s, imos)
 	if err == nil {
 		err = p.followENIs(s, enis)
@@ -1107,6 +1115,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 	cl = slot.claims()
 	p.watchAccess(ctx, cancel, fixedClaims(cl))
 	defer p.streams.open("sse", cl)()
+	(&subscriptionLog{p: p, r: r}).accepted(cl, http.StatusOK, s.boxes, s.askedMMSI, s.askedIMO)
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")

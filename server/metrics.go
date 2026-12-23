@@ -325,7 +325,7 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	for _, a := range archives {
 		fmt.Fprintf(w, "aiscast_archive_upload_failures_total{archive=%q} %d\n", a.name, a.a.uploadFailures.Load())
 	}
-	metricHead(w, "aiscast_access_dropped_total", "counter", "access log lines dropped because the writer fell behind the requests")
+	metricHead(w, "aiscast_access_dropped_total", "counter", "access log lines dropped because the writer fell behind, or a subscription's because its address resubscribed too often")
 	fmt.Fprintf(w, "aiscast_access_dropped_total %d\n", p.accessDropped.Load())
 	metricHead(w, "aiscast_archive_staged_bytes", "gauge", "archive bytes on local disk at the last hourly sweep, not yet reclaimed after upload")
 	for _, a := range archives {
