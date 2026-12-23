@@ -530,6 +530,47 @@ func TestAccessLogBoundsSubscriptions(t *testing.T) {
 	}
 }
 
+// A subscription past the caps says so, and a change past them is still a new subscription.
+func TestAccessLogMarksTruncatedSubscriptions(t *testing.T) {
+	var boxes []bbox
+	for i := range maxLoggedBoxes + 2 {
+		lat := 10 + float64(i)/10
+		boxes = append(boxes, bbox{lat, 5, lat, 5})
+	}
+	var ids []uint32
+	for i := range uint32(maxLoggedVessels + 2) {
+		ids = append(ids, 200000000+i)
+	}
+	const b, v = maxLoggedBoxes, maxLoggedVessels
+	for name, ask := range map[string]func(s *subscriptionLog, c *Claims, n int){
+		"bbox": func(s *subscriptionLog, c *Claims, n int) { s.accepted(c, 101, boxes[:b+n], nil, nil) },
+		"mmsi": func(s *subscriptionLog, c *Claims, n int) { s.accepted(c, 101, nil, ids[:v+n], nil) },
+		"imo":  func(s *subscriptionLog, c *Claims, n int) { s.accepted(c, 101, nil, nil, ids[:v+n]) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := testPipeline(t)
+			dir := t.TempDir()
+			p.access = newAccessArchive(dir, nil)
+			s := subscriptionLog{p: p, r: httptest.NewRequest("GET", "/v1/stream", nil)}
+			c := &Claims{Role: "anonymous"}
+			for _, n := range []int{0, 1, 2, 2} { // the last is a repeat
+				ask(&s, c, n)
+			}
+			lines, _ := readAccess(t, p, dir)
+			var got []bool
+			for _, l := range lines {
+				got = append(got, l.Truncated)
+				if l.Query != lines[0].Query { // a cut line keeps the first of the sorted list, all the uncut one held
+					t.Errorf("a cut line kept %.80s, want %.80s", l.Query, lines[0].Query)
+				}
+			}
+			if want := []bool{false, true, true}; !slices.Equal(got, want) {
+				t.Errorf("truncated %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestSubscriptionQueryStaysOnTheGlobe(t *testing.T) {
 	got := subscriptionQuery([]bbox{{-math.MaxFloat64, -400, math.MaxFloat64, 400}}, nil, nil)["bbox"]
 	if want := []string{"-90.0,-180.0,90.0,180.0"}; !slices.Equal(got, want) {
