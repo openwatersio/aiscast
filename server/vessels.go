@@ -43,8 +43,13 @@ const jumpBoxDeg = implausibleJumpNM / 61 / math.Sqrt2
 // jumped is the jump test between two positions dt seconds apart, either way round: more than implausibleJumpNM
 // at more than implausibleKnots. Under a second counts as a second.
 func jumped(lat1, lon1, lat2, lon2, dt float64) bool {
+	return jumpedOver(lat1, lon1, lat2, lon2, dt, implausibleKnots)
+}
+
+// jumpedOver is jumped with its own speed limit.
+func jumpedOver(lat1, lon1, lat2, lon2, dt, knots float64) bool {
 	d := nm(lat1, lon1, lat2, lon2)
-	return d > implausibleJumpNM && d/(max(math.Abs(dt), 1)/3600) > implausibleKnots
+	return d > implausibleJumpNM && d/(max(math.Abs(dt), 1)/3600) > knots
 }
 
 // vessel is the per-MMSI state folded from every message seen. Fields keep AIS "not available" sentinels
@@ -298,8 +303,17 @@ func (p *Pipeline) updateVessel(ev *Event) {
 	long := hasPos && isLongRange(ev.Packet)
 	if hasPos && !stale && v.HasPos && (long == v.long || long && ev.Time.Sub(v.PosAt) < vesselTTL) {
 		// The box first: nm() is trig, and most reports are metres from the last.
+		//
+		// A SAR aircraft's own report (type 9) is held to an aircraft's speed, not a vessel's. At a vessel's limit, a
+		// coastguard plane at 200 kn passed while its reports came seconds apart, but the first one after a
+		// few minutes' gap was a jump, and then so was every later one, measured from the position it was held at.
+		// On 2026-12-20 one such flight gave three stations jumps and dropped the rest of its track.
+		knots := implausibleKnots
+		if u.Kind == "sar" {
+			knots = implausibleAircraftKnots
+		}
 		if math.Abs(u.Lat-v.Lat) > jumpBoxDeg || math.Abs(u.Lon-v.Lon) > jumpBoxDeg {
-			if jumped(v.Lat, v.Lon, u.Lat, u.Lon, ev.Time.Sub(v.PosAt).Seconds()) {
+			if jumpedOver(v.Lat, v.Lon, u.Lat, u.Lon, ev.Time.Sub(v.PosAt).Seconds(), knots) {
 				ev.Implausible = true
 				if v.lastPos != nil {
 					ev.against = disputed(v.lastPos.Station, ev.Station)
