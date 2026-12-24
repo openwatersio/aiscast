@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -957,5 +958,55 @@ func TestStoreAddsTheENIColumn(t *testing.T) {
 			t.Errorf("vessels_eni: %d, %v", n, err)
 		}
 		st.close()
+	}
+}
+
+// A read held open keeps every checkpoint from emptying the log, so the writes beside it grow the file. Once
+// the read ends and a checkpoint empties the log, the next write cuts the file back to storeWALLimit.
+func TestStoreCutsTheWriteAheadLogBackAfterALongRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "aiscast.db")
+	st, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	walSize := func() int64 {
+		t.Helper()
+		fi, err := os.Stat(path + "-wal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+	if _, err := st.db.Exec("CREATE TABLE filler (id INTEGER PRIMARY KEY, body BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(n int) {
+		t.Helper()
+		for range n {
+			if _, err := st.db.Exec("INSERT INTO filler (body) VALUES (zeroblob(1 << 20))"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write(1)
+	read, err := st.db.Query("SELECT id FROM filler")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !read.Next() {
+		t.Fatal("the read has a row to hold its snapshot on")
+	}
+	write(storeWALLimit>>20 + 16)
+	if n := walSize(); n <= storeWALLimit {
+		t.Fatalf("the log grows past the limit while a read holds the checkpoint back: %d bytes", n)
+	}
+	if err := read.Close(); err != nil {
+		t.Fatal(err)
+	}
+	write(4) // each commit starts a checkpoint, the log being past 1,000 pages, and nothing reads it now
+	write(1) // the first write into the emptied log cuts the file back
+	if n := walSize(); n > storeWALLimit {
+		t.Errorf("the log is cut back to the limit: %d bytes", n)
 	}
 }

@@ -339,7 +339,10 @@ func addPageAt(db *sql.DB) error {
 func openStore(path string) (*store, error) {
 	// WAL lets the API read while the writer commits; NORMAL sync is durable across a process crash, and a
 	// power loss costs at most the last commits, which the next folds rewrite.
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")
+	// The log grows while a read holds a checkpoint back, and by the size of any one transaction, and SQLite
+	// keeps a log file at its largest size unless a limit is set. The limit does not bound that growth: it cuts
+	// the file back on the first write after a checkpoint has emptied the log.
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=journal_size_limit(%d)", path, storeWALLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -561,6 +564,11 @@ func deriveStoredKinds(db *sql.DB) error {
 	}
 	return tx.Commit()
 }
+
+// storeWALLimit is the size the record's write-ahead log is cut back to once a checkpoint has emptied it. A
+// checkpoint starts at 1,000 pages, about 4 MB, and the once-a-second flush in production takes the log to
+// about 10 MB between them, so the limit leaves the file alone unless something held a checkpoint back.
+const storeWALLimit = 64 << 20
 
 // storeConns bounds the vessel record's connections: the writer and the requests reading beside it.
 const storeConns = 8
