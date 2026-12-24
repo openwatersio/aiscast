@@ -37,7 +37,7 @@ var attributions = map[string]string{
 	"kystverket":   "Contains data under the Norwegian licence for Open Government data (NLOD) distributed by the Norwegian Coastal Administration.",
 	"barentswatch": "Data delivered by BarentsWatch. Contains data under the Norwegian licence for Open Government data (NLOD) distributed by the Norwegian Coastal Administration.",
 	"digitraffic":  "Source: Fintraffic / digitraffic.fi, license CC 4.0 BY",
-	"aishub":       "AISHub (https://www.aishub.net)",
+	"aishub":       "Data: AISHub contributors (https://www.aishub.net)",
 	"aisstream":    "aisstream.io",
 	// a historical archive: its rows reach tracks, never the stream
 	"marinecadastre": "U.S. Coast Guard Nationwide AIS, via MarineCadastre.gov (NOAA and BOEM).",

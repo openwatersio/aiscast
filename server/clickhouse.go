@@ -321,6 +321,8 @@ type ownKey struct {
 // chReader reads one vessel's history; tests fake it.
 type chReader interface {
 	history(ctx context.Context, mmsi uint32, from, to time.Time, step time.Duration, limit int, now time.Time) ([]trackPoint, error)
+	// archiveFrom is the earliest report of the vessel in any archive loaded into vessel_statics, false when none holds it.
+	archiveFrom(ctx context.Context, mmsi uint32) (time.Time, bool, error)
 }
 
 // chStore is the attached ClickHouse: the writer, the reader, the batch waiting to be sent again, and what
@@ -581,6 +583,20 @@ func (c *chConn) history(ctx context.Context, mmsi uint32, from, to time.Time, s
 	}
 	slices.Reverse(points)
 	return points, rows.Err()
+}
+
+// archiveFrom reads the earliest first_ts any source gave the vessel. Live receptions are not in
+// vessel_statics, so a vessel only heard live has none, and a purged source's rows take its bound with them.
+func (c *chConn) archiveFrom(ctx context.Context, mmsi uint32) (time.Time, bool, error) {
+	var n uint64
+	var first time.Time
+	if err := c.conn.QueryRow(ctx, "SELECT count(), min(first_ts) FROM "+c.db+".vessel_statics WHERE mmsi = ?", mmsi).Scan(&n, &first); err != nil {
+		return time.Time{}, false, err
+	}
+	if n == 0 { // min over no rows is the type's default, the epoch, which is not a time anything was heard
+		return time.Time{}, false, nil
+	}
+	return first.UTC(), true, nil
 }
 
 func (c *chConn) insert(ctx context.Context, token string, points []trackPoint) error {
