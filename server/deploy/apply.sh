@@ -146,6 +146,16 @@ if [ "$ch_sum" != "$(cat "$ch_stamp" 2>/dev/null)" ]; then
 else
 	systemctl --no-block start clickhouse-server || echo 'clickhouse-server did not start' >&2
 fi
+# A log the config stops keeping stays on disk with what it held, and one whose TTL the config changes is
+# renamed with a number and replaced. Nothing reads either. ClickHouse renames a log at its first flush, not at
+# start, so the flush comes first. A ClickHouse that is not up answers nothing, and the next deploy drops them.
+# No size limit on the drop: a log that grew past ClickHouse's 50 GB limit is the one that most needs to go.
+clickhouse-client -q "SYSTEM FLUSH LOGS" 2>/dev/null || true
+clickhouse-client -q "SELECT name FROM system.tables WHERE database = 'system' AND (name IN ('processors_profile_log', 'query_views_log') OR match(name, '^part_log_[0-9]+\$'))" 2>/dev/null |
+	while read -r log; do
+		clickhouse-client -q "DROP TABLE IF EXISTS system.$log SETTINGS max_table_size_to_drop = 0" ||
+			echo "::warning title=clickhouse::apply.sh: system.$log was not dropped and still holds disk"
+	done
 if [ -f /etc/clickhouse-server/config.d/r2.xml ]; then
 	systemctl start clickhouse-backup.timer
 fi
