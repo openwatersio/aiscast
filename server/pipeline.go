@@ -79,6 +79,7 @@ type Pipeline struct {
 	// access log: a line per HTTP request (access.go); no-op unless configured
 	access        *archive
 	accessDropped atomic.Int64 // lines dropped because the writer fell behind
+	accessCapped  atomic.Int64 // subscriptions past subscriptionLogLimit
 	codec         *ais.Codec
 
 	mu      sync.Mutex         // ponytail: one lock around parse+dedupe; shard per station if it shows up in profiles
