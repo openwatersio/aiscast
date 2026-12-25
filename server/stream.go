@@ -1010,7 +1010,7 @@ func (p *Pipeline) parseSub(vals url.Values, cl *Claims, needFilter bool) (*v1Su
 		// Corners are normalised, as /v0 normalises them: an inverted box has negative area and would
 		// otherwise subtract from the total the area claim is checked against.
 		b := bbox{min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])}
-		if b[0] < -90 || b[2] > 90 || b[1] < -180 || b[3] > 180 {
+		if !(b[0] >= -90 && b[2] <= 90 && b[1] >= -180 && b[3] <= 180) { // negated so NaN, which fails every comparison, is refused
 			return bad("bbox out of range")
 		}
 		if !cl.allowsBox(b) {

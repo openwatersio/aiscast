@@ -509,8 +509,11 @@ func TestAccessLogBoundsSubscriptions(t *testing.T) {
 	for i := range uint32(10) {
 		s.accepted(c, 101, nil, []uint32{i}, nil)
 	}
-	if n := p.accessDropped.Load(); n != 8 {
-		t.Errorf("%d counted as dropped, want 8", n)
+	if n := p.accessCapped.Load(); n != 8 {
+		t.Errorf("%d counted as capped, want 8", n)
+	}
+	if n := p.accessDropped.Load(); n != 0 {
+		t.Errorf("%d counted as dropped by a writer that kept up", n)
 	}
 	lines, _ := readAccess(t, p, dir)
 	if len(lines) != 3 {
@@ -527,6 +530,25 @@ func TestAccessLogBoundsSubscriptions(t *testing.T) {
 	}
 	if n := len(lines[0].UA); n != maxLoggedHeader {
 		t.Errorf("%d bytes of user agent, want %d", n, maxLoggedHeader)
+	}
+}
+
+// Comparing a repeat costs as much as logging it, so repeats count toward the cap.
+func TestAccessLogCapsRepeatedSubscriptions(t *testing.T) {
+	p := testPipeline(t)
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	subscriptionLogLimit = newLimiter("subscription_log", 3)
+	defer func() { subscriptionLogLimit = newLimiter("subscription_log", httpPerMinute) }()
+	s := subscriptionLog{p: p, r: httptest.NewRequest("GET", "/v1/stream", nil)}
+	for range 10 {
+		s.accepted(&Claims{Role: "anonymous"}, 101, nil, []uint32{1}, nil)
+	}
+	if n := p.accessCapped.Load(); n != 7 {
+		t.Errorf("%d counted as capped, want 7", n)
+	}
+	if lines, _ := readAccess(t, p, dir); len(lines) != 1 {
+		t.Errorf("%d lines, want 1", len(lines))
 	}
 }
 

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -33,7 +35,7 @@ func (p *Pipeline) serveNMEA(w http.ResponseWriter, r *http.Request) {
 	badBox := false
 	for _, q := range r.URL.Query()["bbox"] {
 		var b bbox
-		if n, _ := fmt.Sscanf(q, "%f,%f,%f,%f", &b[0], &b[1], &b[2], &b[3]); n != 4 {
+		if n, _ := fmt.Sscanf(q, "%f,%f,%f,%f", &b[0], &b[1], &b[2], &b[3]); n != 4 || slices.ContainsFunc(b[:], func(v float64) bool { return math.IsNaN(v) || math.IsInf(v, 0) }) {
 			badBox = true
 		}
 		boxes = append(boxes, b)

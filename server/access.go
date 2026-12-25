@@ -310,12 +310,15 @@ type subscriptionLog struct {
 
 // accepted logs a subscription as it starts, since a stream still open when the server stops has no other line.
 func (s *subscriptionLog) accepted(c *Claims, status int, boxes []bbox, mmsis, imos []uint32) {
-	if s.p.access.dir == "" || s.p.isProbe(requestToken(s.r)) {
+	if s.p.access.dir == "" {
 		return
 	}
-	addr := limitKey(s.r)
-	if subscriptionLogLimit.spent(addr, subscriptionLogLimit.max) { // before the work of building a line
-		s.p.accessDropped.Add(1)
+	// First, and counting repeats: finding the token parses the whole URL, and comparing a repeat costs as much as logging it.
+	if !subscriptionLogLimit.allow(limitKey(s.r)) {
+		s.p.accessCapped.Add(1)
+		return
+	}
+	if s.p.isProbe(requestToken(s.r)) {
 		return
 	}
 	n := &accessNote{}
@@ -334,10 +337,6 @@ func (s *subscriptionLog) accepted(c *Claims, status int, boxes []bbox, mmsis, i
 	l.Truncated = truncated
 	for _, h := range []*string{&l.UA, &l.Origin, &l.Referer} {
 		*h = (*h)[:min(len(*h), maxLoggedHeader)]
-	}
-	if !subscriptionLogLimit.allow(addr) {
-		s.p.accessDropped.Add(1)
-		return
 	}
 	if s.p.offerAccess(l, now) {
 		s.last = key
