@@ -321,7 +321,8 @@ func TestIMOCountsAgainstTheMMSICap(t *testing.T) {
 		t.Errorf("mcp placeholder: %q %+v", msg, out)
 	}
 	// a key that follows vessels only by list may name them by IMO, even an IMO that matches nothing
-	kid, priv := testIssuer(t, p) // new keys: the tokens above stop verifying
+	p = imoScene(t) // another pipeline, since the open socket's watcher reads the first one's auth
+	kid, priv := testIssuer(t, p)
 	fleet, _ := signToken(priv, Claims{Kid: kid, Sub: "fleet2", Role: "partner", Area: -1, Exp: time.Now().Add(time.Hour).Unix()})
 	for _, imo := range []string{"9241061", "7654321"} {
 		if w := get(t, p, withKey("/v1/vessels/tiles/0/0/0?imo="+imo, fleet)); w.Code != 200 {
