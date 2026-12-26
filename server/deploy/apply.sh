@@ -41,12 +41,40 @@ fi
 if ! command -v clickhouse-server >/dev/null; then
 	apt-get install -yq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold clickhouse-client clickhouse-server
 fi
-# Validate both narrowly scoped ops rules before either can replace its installed copy.
+# Snapshot both the full applied configuration and the restart-required subset before replacement. If only the
+# live-reloaded ops user file changes, migrate the existing stamp after confirming the effective grants instead
+# of interrupting ClickHouse.
+clickhouse_config_sum() {
+	cat /etc/clickhouse-server/config.d/aiscast.xml /etc/systemd/system/clickhouse-server.service.d/10-aiscast.conf \
+		/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/users.d/loader.xml \
+		/etc/clickhouse-server/users.d/ops-readonly.xml /etc/clickhouse-server/config.d/r2.xml \
+		/etc/clickhouse-server/r2.env 2>/dev/null | md5sum
+}
+clickhouse_restart_sum() {
+	cat /etc/clickhouse-server/config.d/aiscast.xml /etc/systemd/system/clickhouse-server.service.d/10-aiscast.conf \
+		/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/users.d/loader.xml \
+		/etc/clickhouse-server/config.d/r2.xml /etc/clickhouse-server/r2.env 2>/dev/null | md5sum
+}
+ch_stamp=/var/lib/aiscast/clickhouse-config.md5
+ch_sum_before=$(clickhouse_config_sum)
+ch_restart_sum_before=$(clickhouse_restart_sum)
+ch_stamp_before=$(cat "$ch_stamp" 2>/dev/null || true)
+# Validate the narrowly scoped ops rules and persistent legacy denial before any can replace installed policy.
 command -v visudo >/dev/null || apt-get install -yq sudo
 visudo -cf rootfs/etc/sudoers.d/aiscast-clickhouse-read >/dev/null
+visudo -cf rootfs/etc/sudoers.d/zz-aiscast-clickhouse-read-legacy-deny >/dev/null
 visudo -cf aiscast-ops.sudoers >/dev/null
+# Only the first upgrade from the legacy clickhouse-run wrapper needs to drain pre-lock client processes.
+legacy_ops_client=false
+legacy_sudoers=/etc/sudoers.d/aiscast-clickhouse-read
+legacy_state=$(sh rootfs/usr/local/sbin/aiscast-clickhouse-read-legacy-detect "$legacy_sudoers")
+if [ "$legacy_state" = legacy ]; then
+	legacy_ops_client=true
+fi
 
 id aiscast >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin aiscast
+# This identity can connect only through the fixed local client command and owns only its serialization lock.
+id aiscast-ch-read >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin aiscast-ch-read
 # ops reads the journal for investigating alerts and changes nothing; its keys are in rootfs/etc/ssh/authorized_keys.d/ops.
 id ops >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash ops
 usermod -aG systemd-journal ops
@@ -54,33 +82,103 @@ usermod -aG systemd-journal ops
 # than appending, so a user removed from this policy cannot keep reading the logs after the next deploy.
 getent group caddy-log >/dev/null || groupadd --system caddy-log
 gpasswd -M ops caddy-log
+command -v nft >/dev/null || apt-get install -yq nftables
+# Check the complete transaction before it can replace the installed boot-time ruleset.
+nft -c -f rootfs/etc/aiscast/ops-egress.nft
 
-# The sshd drop-in is the one file that can lock everyone out of the box, and a bad one
-# only bites on the next reboot, so roll it back if it does not validate.
-drop=/etc/ssh/sshd_config.d/10-hardening.conf
-if [ -f "$drop" ]; then
-	cp "$drop" "$drop.bak"
+# Stage the new wrapper's prerequisites before replacing its executable or sudo rule. A failed setup leaves
+# the currently installed diagnostic intact, and a deploy interrupted during the later copy fails closed.
+install -d -o root -g root -m 0755 /etc/clickhouse-client
+sh rootfs/usr/local/sbin/aiscast-clickhouse-read-lock-setup
+legacy_drain_marker=/var/lib/aiscast-locks/legacy-client-drain
+if [ "$legacy_ops_client" = true ]; then
+	install -o root -g root -m 0600 /dev/null "$legacy_drain_marker"
 fi
-cp -R rootfs/. /
-chown root:root /etc/sudoers.d/aiscast-clickhouse-read /usr/local/sbin/aiscast-clickhouse-read
-chmod 0440 /etc/sudoers.d/aiscast-clickhouse-read
-chmod 0755 /usr/local/sbin/aiscast-clickhouse-read
-if ! sshd -t; then
-	if [ -f "$drop.bak" ]; then
-		mv "$drop.bak" "$drop"
-	else
-		rm -f "$drop"
+
+# Exclude security-sensitive activation files from the unordered rootfs copy. The fixed wrapper is installed
+# atomically before its sudo rule; sshd sees the ops key only through the runtime copy published by the firewall.
+wrapper_stage=rootfs/usr/local/sbin/aiscast-clickhouse-read
+sudoers_stage=rootfs/etc/sudoers.d/aiscast-clickhouse-read
+ops_keys_stage=rootfs/etc/ssh/authorized_keys.d/ops
+ops_grants_stage=rootfs/etc/clickhouse-server/users.d/ops-readonly.xml
+client_config_stage=rootfs/etc/clickhouse-client/ops-readonly.xml
+sshd_stage=rootfs/etc/ssh/sshd_config.d/10-hardening.conf
+
+# Validate the candidate independently before it can enter sshd's active include directory. The later rename is
+# atomic, so interruption leaves either the previous validated drop-in or this validated replacement.
+sshd -t -f "$sshd_stage"
+# Copy the ordinary rootfs with the previous cp semantics while leaving security-sensitive files for the
+# ordered atomic activations below. A disposable filtered tree keeps the extracted deployment re-runnable.
+rootfs_copy=$(mktemp -d /tmp/aiscast-rootfs.XXXXXX)
+cleanup_rootfs_copy() {
+	if [ -n "${rootfs_copy:-}" ]; then
+		rm -rf -- "$rootfs_copy"
 	fi
-	echo 'sshd config invalid: rolled back the drop-in' >&2
-	exit 1
+}
+trap cleanup_rootfs_copy EXIT HUP INT TERM
+cp -R rootfs/. "$rootfs_copy"/
+rm -f "$rootfs_copy/usr/local/sbin/aiscast-clickhouse-read" \
+	"$rootfs_copy/etc/sudoers.d/aiscast-clickhouse-read" \
+	"$rootfs_copy/etc/ssh/authorized_keys.d/ops" \
+	"$rootfs_copy/etc/clickhouse-server/users.d/ops-readonly.xml" \
+	"$rootfs_copy/etc/clickhouse-client/ops-readonly.xml" \
+	"$rootfs_copy/etc/ssh/sshd_config.d/10-hardening.conf"
+cp -R "$rootfs_copy"/. /
+cleanup_rootfs_copy
+rootfs_copy=
+trap - EXIT HUP INT TERM
+chown root:root /usr/local/sbin/aiscast-clickhouse-read-lock-setup \
+	/usr/local/sbin/aiscast-clickhouse-read-legacy-detect /usr/local/sbin/aiscast-clickhouse-read-legacy-drain
+chown root:root /etc/sudoers.d/zz-aiscast-clickhouse-read-legacy-deny
+chmod 0440 /etc/sudoers.d/zz-aiscast-clickhouse-read-legacy-deny
+chmod 0755 /usr/local/sbin/aiscast-clickhouse-read-lock-setup /usr/local/sbin/aiscast-clickhouse-read-legacy-detect \
+	/usr/local/sbin/aiscast-clickhouse-read-legacy-drain
+# The wrapper always sees either the previous complete client config or this complete replacement.
+install -o root -g root -m 0644 "$client_config_stage" /etc/clickhouse-client/ops-readonly.xml.new
+mv /etc/clickhouse-client/ops-readonly.xml.new /etc/clickhouse-client/ops-readonly.xml
+# Renames on the destination filesystem make each activation atomic. Wrapper-first fails closed under the old
+# clickhouse sudo identity because only aiscast-ch-read can open the staged lock.
+install -o root -g root -m 0755 "$wrapper_stage" /usr/local/sbin/aiscast-clickhouse-read.new
+mv /usr/local/sbin/aiscast-clickhouse-read.new /usr/local/sbin/aiscast-clickhouse-read
+install -o root -g root -m 0440 "$sudoers_stage" /etc/sudoers.d/aiscast-clickhouse-read.new
+mv /etc/sudoers.d/aiscast-clickhouse-read.new /etc/sudoers.d/aiscast-clickhouse-read
+# Once no new legacy wrapper can start, converge any durable first-upgrade drain left by this or an interrupted
+# attempt. It drains both an old shell that already opened the wrapper and an established client. Only procps
+# status 1 means no match; inspection or signalling errors leave the marker and grants intact.
+ops_grants_ready=true
+if [ -e "$legacy_drain_marker" ]; then
+	command -v pgrep >/dev/null || apt-get install -yq procps
+	if ! /usr/local/sbin/aiscast-clickhouse-read-legacy-drain; then
+		echo 'legacy ops diagnostic did not drain; continuing the application deploy without expanded grants' >&2
+		ops_grants_ready=false
+	fi
 fi
-rm -f "$drop.bak"
+# ClickHouse live-reloads user grants, so expose them only after the hardened wrapper, sudo identity, and drain.
+if [ "$ops_grants_ready" = true ]; then
+	install -o root -g root -m 0644 "$ops_grants_stage" /etc/clickhouse-server/users.d/ops-readonly.xml.new
+	mv /etc/clickhouse-server/users.d/ops-readonly.xml.new /etc/clickhouse-server/users.d/ops-readonly.xml
+fi
+install -o root -g root -m 0644 "$sshd_stage" /etc/ssh/sshd_config.d/10-hardening.conf.new
+mv /etc/ssh/sshd_config.d/10-hardening.conf.new /etc/ssh/sshd_config.d/10-hardening.conf
+# Switch the running daemon to runtime-only ops authentication while that key is absent. Root and CI keys keep
+# their global paths, so a later firewall failure leaves ops denied without blocking recovery access.
+rm -f /run/aiscast-ops/authorized_keys
+systemctl reload ssh
 # ops reaches only /metrics and pprof directly (ops-egress.nft). Its exact sudo rule runs one
 # fixed, read-only source-overlap report as aiscast; it does not open ClickHouse to ops.
-command -v nft >/dev/null || apt-get install -yq nftables
+# The running daemon already reads the absent runtime path. Replace the persistent source; only a successful
+# firewall start/reload below can publish it for new ops authentication.
+install -o root -g root -m 0644 "$ops_keys_stage" /etc/ssh/authorized_keys.d/ops.new
+mv /etc/ssh/authorized_keys.d/ops.new /etc/ssh/authorized_keys.d/ops
 systemctl daemon-reload
-systemctl enable ops-egress.service
-systemctl restart ops-egress.service
+# reenable removes obsolete dependency symlinks before recreating only this unit's current install links.
+systemctl reenable ops-egress.service
+if systemctl is-active --quiet ops-egress.service; then
+	# ExecReload applies one nft transaction; a parse/apply failure leaves the previous table installed.
+	systemctl reload ops-egress.service
+else
+	systemctl start ops-egress.service
+fi
 systemctl reload ssh
 
 mkdir -p /opt/aiscast /var/lib/aiscast/archive /var/lib/alloy/textfile
@@ -127,18 +225,37 @@ fi
 systemctl daemon-reload
 systemctl restart systemd-journald
 systemctl enable aiscast caddy clickhouse-server fail2ban
-# ClickHouse restarts only when its own files differ from the ones it last restarted with, recorded in a
-# stamp, so a deploy does not interrupt it for nothing and one that stopped partway is caught up by the next.
+# ClickHouse restarts only when restart-required files differ from the applied state. Its ops user file reloads
+# live; after its grants are confirmed, the full stamp advances without interrupting the server.
 # aiscast runs without ClickHouse, answering tracks with 503, so a ClickHouse that will not start warns and
-# never fails the deploy. A changed config uses a synchronous restart: write the stamp only after systemd has
-# confirmed that ClickHouse started, so a rejected config is retried by the next deploy.
-ch_sum=$(cat /etc/clickhouse-server/config.d/aiscast.xml /etc/systemd/system/clickhouse-server.service.d/10-aiscast.conf \
-	/etc/clickhouse-server/users.d/s3.xml /etc/clickhouse-server/users.d/loader.xml \
-	/etc/clickhouse-server/users.d/ops-readonly.xml /etc/clickhouse-server/config.d/r2.xml \
-	/etc/clickhouse-server/r2.env 2>/dev/null | md5sum)
-ch_stamp=/var/lib/aiscast/clickhouse-config.md5
-if [ "$ch_sum" != "$(cat "$ch_stamp" 2>/dev/null)" ]; then
-	if systemctl restart clickhouse-server && systemctl is-active --quiet clickhouse-server; then
+# never fails the deploy. Other changed config uses a synchronous restart: write the stamp only after systemd
+# has confirmed that ClickHouse started, so a rejected config is retried by the next deploy.
+ch_sum=$(clickhouse_config_sum)
+ch_restart_sum=$(clickhouse_restart_sum)
+if [ "$ch_sum" != "$ch_stamp_before" ]; then
+	if [ "$ch_stamp_before" = "$ch_sum_before" ] && [ "$ch_restart_sum" = "$ch_restart_sum_before" ] && \
+		systemctl is-active --quiet clickhouse-server; then
+		# The only changed ClickHouse input is the automatically reloaded ops user file. Confirm all five grants
+		# are effective before advancing the stamp; failure leaves the old stamp so the next deploy retries.
+		i=0
+		while [ "$i" -lt 100 ]; do
+			if grants=$(/usr/bin/clickhouse-client --host 127.0.0.1 --port 9000 --query 'SHOW GRANTS FOR ops_readonly' 2>/dev/null) &&
+				printf '%s\n' "$grants" | grep -q 'system.query_log' &&
+				printf '%s\n' "$grants" | grep -q 'system.processes' &&
+				printf '%s\n' "$grants" | grep -q 'system.merges' &&
+				printf '%s\n' "$grants" | grep -q 'system.parts' &&
+				printf '%s\n' "$grants" | grep -q 'system.disks'; then
+				echo "$ch_sum" >"$ch_stamp"
+				break
+			fi
+			i=$((i + 1))
+			sleep 0.1
+		done
+		if [ "$i" -eq 100 ]; then
+			echo 'ClickHouse did not live-reload the expanded ops grants; config will be retried on the next deploy' >&2
+			exit 1
+		fi
+	elif systemctl restart clickhouse-server && systemctl is-active --quiet clickhouse-server; then
 		echo "$ch_sum" >"$ch_stamp"
 	else
 		echo 'clickhouse-server did not restart; config will be retried on the next deploy' >&2

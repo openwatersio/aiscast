@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- The wrapper supplies every connection and database identity option explicitly. This trusted empty
+         config prevents clickhouse-client from discovering configuration in an operator-controlled cwd. -->
+</clickhouse>

@@ -1,15 +1,121 @@
 #!/bin/sh
-# Run read-only AIS history queries from stdin. sudoers fixes this command to the clickhouse Unix user, and the
-# ClickHouse profile fixes its database grants and resource limits; accepting no arguments keeps both identities
+# Run bounded read-only AIS diagnostics from stdin. sudoers fixes this command to a dedicated Unix identity,
+# and the ClickHouse profile fixes its database grants and resource limits; no arguments keeps both identities
 # out of the caller's control.
 set -eu
 if [ "$#" -ne 0 ]; then
 	echo 'usage: aiscast-clickhouse-read < query.sql' >&2
 	exit 2
 fi
-exec /usr/bin/clickhouse-client \
+# Never let clickhouse-client discover configuration in the invoking operator's working directory.
+cd /
+
+umask 077
+input=$(mktemp /tmp/aiscast-clickhouse-read.XXXXXX)
+child=
+starting=0
+cleanup() {
+	rm -f -- "$input"
+}
+interrupt() {
+	code=$1
+	trap - HUP INT TERM
+	target=$child
+	# $! is already set in the tiny interval after '&' starts the reader but before child=$! assigns it.
+	if [ -z "$target" ] && [ "$starting" -eq 1 ]; then
+		target=$!
+	fi
+	if [ -n "$target" ]; then
+		kill -TERM "$target" 2>/dev/null || true
+		wait "$target" 2>/dev/null || true
+	fi
+	exit "$code"
+}
+trap cleanup EXIT
+trap 'interrupt 129' HUP
+trap 'interrupt 130' INT
+trap 'interrupt 143' TERM
+
+# Buffer at most 1 MiB plus one byte before taking the lock. A private file preserves every input byte and
+# propagates read failures; a 30-second read deadline prevents stalled callers from accumulating indefinitely.
+# An explicit duplicate is required because POSIX shells otherwise attach /dev/null to a background job's stdin.
+exec 8<&0
+starting=1
+timeout --foreground --signal=TERM --kill-after=1s 30s \
+	dd iflag=fullblock bs=1048577 count=1 of="$input" 2>/dev/null <&8 &
+child=$!
+starting=0
+if wait "$child"; then
+	:
+else
+	status=$?
+	child=
+	echo "could not read query input (exit $status)" >&2
+	exit 74
+fi
+child=
+exec 8<&-
+bytes=$(wc -c <"$input")
+if [ "$bytes" -gt 1048576 ]; then
+	echo 'query input exceeds 1 MiB' >&2
+	exit 65
+fi
+# ClickHouse SQL is text. Reject NUL rather than allowing any client or shell layer to reinterpret it.
+text_bytes=$(tr -d '\000' <"$input" | wc -c)
+if [ "$text_bytes" -ne "$bytes" ]; then
+	echo 'query input contains NUL' >&2
+	exit 65
+fi
+# INTO OUTFILE and FROM INFILE are implemented by clickhouse-client on the local filesystem, outside server
+# grants. Conservatively reject those standalone words anywhere in a diagnostic, including literals/comments.
+if LC_ALL=C grep -Eiq '(^|[^[:alnum:]_])(infile|outfile)([^[:alnum:]_]|$)' "$input"; then
+	echo 'client-side file words are not allowed' >&2
+	exit 65
+else
+	status=$?
+	if [ "$status" -ne 1 ]; then
+		echo "could not validate query input (grep exit $status)" >&2
+		exit 74
+	fi
+fi
+# In noninteractive mode clickhouse-client treats input beginning with \i as a local SQL-file include before
+# parsing SQL. Reject it on every line (more conservative than the client's first-line check) so all executed
+# query text has passed the byte, NUL and local-file validation above.
+if LC_ALL=C grep -Eq '^[[:space:]]*\\i' "$input"; then
+	echo 'client-side SQL includes are not allowed' >&2
+	exit 65
+else
+	status=$?
+	if [ "$status" -ne 1 ]; then
+		echo "could not validate query includes (grep exit $status)" >&2
+		exit 74
+	fi
+fi
+
+# ClickHouse exempts system.processes-first queries from its per-user concurrency limit. The root-controlled
+# directory prevents this dedicated account and client output features from replacing the locked inode.
+exec 9>/var/lib/aiscast-locks/clickhouse-read.lock
+if flock -n -E 75 9; then
+	:
+else
+	status=$?
+	if [ "$status" -eq 75 ]; then
+		echo 'another ops_readonly query is already running' >&2
+	else
+		echo "could not lock ops_readonly query slot (flock exit $status)" >&2
+	fi
+	exit "$status"
+fi
+
+# Open then unlink the validated input so normal completion, disconnects, and forced client termination leave
+# no buffered SQL behind. exec makes this wrapper PID become timeout, eliminating a shell/client signal race.
+exec 8<"$input"
+rm -f -- "$input"
+trap - EXIT HUP INT TERM
+exec timeout --foreground --signal=TERM --kill-after=10s 1900s /usr/bin/clickhouse-client \
+	--config-file=/etc/clickhouse-client/ops-readonly.xml \
 	--host 127.0.0.1 \
 	--port 9000 \
 	--user ops_readonly \
 	--database aiscast \
-	--multiquery
+	--multiquery <&8
