@@ -46,7 +46,7 @@ The peer answers with a `welcome` frame carrying the token's `sub`, its `role`, 
 { "type": "subscribe", "own": false }
 ```
 
-A `subscribe` with no `bbox`, `mmsi` or `imo` asks for everything. `own: false` leaves out events whose `source` is the subscriber's own, `station:<sub>` or `peer:<sub>`, which covers all of a node's stations. The node already has those receptions. Without `own`, or with `own: true`, the peer sends them as it does to any client.
+A `subscribe` with no `bbox`, `mmsi` or `imo` asks for everything. `own: false` leaves out events whose `source` is the subscriber's own, `station:<sub>` or `peer:<sub>`, which covers all of a node's stations. The node already has those receptions. The exception is a report under the [test MMSI](../server/README.md#testing-a-publisher), which `own: false` does not leave out. Without `own`, or with `own: true`, the peer sends them as it does to any client.
 
 A node SHOULD NOT ask for a `snapshot`. It replays each vessel's last report, however old, and a node with no newer report would take it as the vessel's current position. A peer that has just restored its vessels from storage also sends those reports without NMEA.
 
