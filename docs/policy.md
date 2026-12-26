@@ -49,7 +49,7 @@ IMO MSC 79's 2004 condemnation is non-binding and universally ignored.
 
 Volunteer data comes in under the [contributor agreement](contributor-agreement.md), written in plain language. Its summary:
 
-> You dedicate the data you share to the public domain. We publish the aggregate under an open license and keep it open, even if the project is sold. You confirm that the data is your station's own reception. You can stop sharing at any time. Changes to this agreement arrive as public pull requests.
+> You dedicate the data you share to the public domain. We publish the aggregate under an open license and keep it open, even if the project is sold. You confirm that the data is your station's own reception, apart from marked test reports. You can stop sharing at any time. Changes to this agreement arrive as public pull requests.
 
 Anonymous UDP senders on port 10110 may never have seen the agreement, so its representations do not bind them. Their receptions are still treated as CC0: receptions of a public broadcast are facts in which no rights subsist, and to the extent a sender holds any, deliberately sending them here is the dedication. Do not send data you have no right to send. Cross-source dedupe drops reports already received from another feed, which limits relaying another network's data through this lane, and anything suspect is purgeable per source. A token, and with it the agreement, is the price of a named and credited station.
 

@@ -173,7 +173,7 @@ func (p *Pipeline) trackShape(ctx context.Context, mmsi uint32, from, to time.Ti
 		return shape{}, 0, errNoTracks
 	}
 	step, silence := shapeRead(from, to, now)
-	if !validMMSI(mmsi) {
+	if !vesselMMSI(mmsi) {
 		return shape{}, step, nil // see trackPoints
 	}
 	points, err := r.history(ctx, mmsi, from, to, step, shapeRows, now)
@@ -199,7 +199,7 @@ func (p *Pipeline) trackPoints(ctx context.Context, mmsi uint32, from, to time.T
 		return shape{}, errNoTracks
 	}
 	// ClickHouse can hold rows under an MMSI the fold keeps out, several boats' positions as one track.
-	if !validMMSI(mmsi) {
+	if !vesselMMSI(mmsi) {
 		return shape{}, nil
 	}
 	points, err := r.history(ctx, mmsi, from, to, interval, limit, now)

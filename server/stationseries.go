@@ -420,17 +420,9 @@ var seriesVersions struct {
 	last time.Time
 }
 
-// chValidMMSI is validMMSI in SQL: live ingest keeps other MMSIs out of receptions, but rows written before it
+// chValidMMSI is vesselMMSI in SQL: live ingest keeps other MMSIs out of receptions, but rows written before it
 // did can hold them, and a backfill must not count them as vessels heard.
-var chValidMMSI = func() string {
-	var conds []string
-	for _, r := range invalidMMSIRanges {
-		conds = append(conds, fmt.Sprintf("mmsi BETWEEN %d AND %d", r[0], r[1]))
-	}
-	defaults := slices.Sorted(maps.Keys(defaultMMSIs))
-	conds = append(conds, "mmsi IN ("+strings.Trim(strings.Join(strings.Fields(fmt.Sprint(defaults)), ", "), "[]")+")")
-	return "NOT (" + strings.Join(conds, " OR ") + ")"
-}()
+var chValidMMSI = "NOT (" + invalidMMSIWhere("mmsi") + ")"
 
 // binHoursFails, when set by a test, fails the binning of the day it names.
 var binHoursFails func(day time.Time) error

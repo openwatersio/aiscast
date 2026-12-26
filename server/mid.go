@@ -31,6 +31,14 @@ func flagOf(mmsi uint32) string {
 	return midFlag[mid]
 }
 
+// testMMSI is reserved for developers testing a publisher: a report under it comes back to the connections of the
+// account that sent it and goes nowhere else (echoTest). It is a ship's tender's number, 98MIDxxxx, under MID 007,
+// which can name no country since a MID starts with 2 to 7, so no real station is assigned it.
+const testMMSI = 980_070_007
+
+// vesselMMSI reports whether an MMSI may be kept as a vessel's or station's own: it names one, and it is not testMMSI.
+func vesselMMSI(mmsi uint32) bool { return validMMSI(mmsi) && mmsi != testMMSI }
+
 // validMMSI reports whether an MMSI can name one station. The rest are shared by unrelated transmitters, so a
 // vessel keyed by one would merge several boats.
 func validMMSI(mmsi uint32) bool {

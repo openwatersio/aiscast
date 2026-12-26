@@ -291,7 +291,7 @@ func (c *chConn) seedStatics(ctx context.Context, record *sql.DB) error {
 			&k.destination, &eta, &staticAt, &seen); err != nil {
 			return err
 		}
-		if !validMMSI(k.mmsi) {
+		if !vesselMMSI(k.mmsi) {
 			continue
 		}
 		k.source, k.station, k.message = "record", "record", "record"

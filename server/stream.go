@@ -633,6 +633,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 	// Register with the fan-out before frames are read: an event broadcast between a snapshot replay
 	// and a later registration would be in neither.
 	sub = p.subscribe()
+	sub.opened(cl)
 	defer p.unsubscribe(sub)
 	go func() {
 		defer cancel()
@@ -805,6 +806,7 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 				p.watchAccess(ctx, cancel, slot.claims) // an anonymous socket was not watched
 				cl, canPublish = ncl, ncl.may("publish")
+				sub.opened(cl)
 				key := map[string]any{"type": "key", "token": tok, "claims": nc, "signed": true} // as on /v1/keys
 				if nameErr != "" {
 					key["name_error"] = nameErr
@@ -864,7 +866,8 @@ type v1Sub struct {
 }
 
 func (s *v1Sub) match(ev *Event) bool {
-	if s.own != "" && (ev.Source == s.own || ev.Source == s.ownRelayed) {
+	// A test report reaches only its own account (echoTest), so leaving out the sender's own would hide it from all.
+	if s.own != "" && ev.MMSI != testMMSI && (ev.Source == s.own || ev.Source == s.ownRelayed) {
 		return false
 	}
 	if s.everything || s.mmsi[ev.MMSI] || s.joined[ev.MMSI] || s.joins(ev) {
@@ -887,7 +890,7 @@ func (s *v1Sub) joins(ev *Event) bool {
 		return false
 	}
 	sd, ok := ev.Packet.(ais.ShipStaticData)
-	if !ok {
+	if !ok || ev.MMSI == testMMSI { // a test report must not take a vessel's place in the count
 		return false
 	}
 	n, ok := s.imo[sd.ImoNumber]
@@ -1132,6 +1135,7 @@ func (p *Pipeline) serveV1SSE(w http.ResponseWriter, r *http.Request) {
 	// Subscribed before the snapshot replay, as on the socket: an event broadcast between the replay and a
 	// later registration would be in neither.
 	fan := p.subscribe()
+	fan.opened(cl)
 	defer p.unsubscribe(fan)
 	defer p.noteSlow(fan, "sse", cl, r)
 	if send(welcomeFor(cl, false, false)) != nil {

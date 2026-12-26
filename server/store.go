@@ -479,7 +479,7 @@ func openStore(path string) (*store, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
-	// The fold and the import skip MMSIs validMMSI rejects; this clears the rows a file already holds under them,
+	// The fold and the import skip MMSIs vesselMMSI rejects; this clears the rows a file already holds under them,
 	// a few range scans of the primary key each boot, any station's own vessel chosen under one, which
 	// decideOwn would otherwise keep until the station sends a valid one, and the station a UDP sender was
 	// relabeled to by claiming one as its own, which merged every sender that claimed it.
@@ -567,14 +567,14 @@ const storeConns = 8
 
 func (s *store) close() error { return s.db.Close() }
 
-// invalidMMSIWhere matches the MMSIs in col that validMMSI rejects, spelled from the same tables, in SQL that
+// invalidMMSIWhere matches the MMSIs in col that vesselMMSI rejects, spelled from the same tables, in SQL that
 // SQLite and ClickHouse both read.
 func invalidMMSIWhere(col string) string {
 	var or []string
 	for _, r := range invalidMMSIRanges {
 		or = append(or, fmt.Sprintf("%s BETWEEN %d AND %d", col, r[0], r[1]))
 	}
-	defaults := make([]string, 0, len(defaultMMSIs))
+	defaults := []string{strconv.Itoa(testMMSI)}
 	for _, m := range slices.Sorted(maps.Keys(defaultMMSIs)) { // sorted, so the text is the same each time
 		defaults = append(defaults, strconv.FormatUint(uint64(m), 10))
 	}
