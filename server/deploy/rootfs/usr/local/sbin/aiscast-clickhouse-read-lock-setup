@@ -1,0 +1,17 @@
+#!/bin/sh
+# Create or repair the wrapper lock without replacing an inode that a running wrapper may hold.
+set -eu
+
+dir=/var/lib/aiscast-locks
+lock=$dir/clickhouse-read.lock
+install -d -o root -g root -m 0755 "$dir"
+if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -f "$lock" ]; }; then
+	echo "$lock must be a regular file" >&2
+	exit 1
+fi
+if [ ! -e "$lock" ]; then
+	install -o aiscast-ch-read -g aiscast-ch-read -m 0600 /dev/null "$lock"
+else
+	chown aiscast-ch-read:aiscast-ch-read "$lock"
+	chmod 0600 "$lock"
+fi

@@ -1,14 +1,19 @@
 [Unit]
 Description=Limit the ops user's network access to /metrics and pprof
-# Before sshd, so no ops session ever runs without it.
+# Start before sshd. Only this unit publishes ops's runtime authorized key, and only after nft succeeds;
+# root and CI SSH remain available for recovery if the restriction cannot load.
 Before=ssh.service
 After=network-pre.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f /etc/aiscast/ops-egress.nft
-ExecStop=/usr/sbin/nft delete table inet ops_egress
+RuntimeDirectory=aiscast-ops
+RuntimeDirectoryMode=0755
+ExecStart=/bin/sh -c '/usr/bin/rm -f /run/aiscast-ops/authorized_keys && /usr/bin/install -d -o root -g root -m 0755 /run/aiscast-ops && /usr/sbin/nft -f /etc/aiscast/ops-egress.nft && /usr/bin/install -o root -g root -m 0644 /etc/ssh/authorized_keys.d/ops /run/aiscast-ops/authorized_keys'
+ExecReload=/bin/sh -c '/usr/bin/rm -f /run/aiscast-ops/authorized_keys && /usr/bin/install -d -o root -g root -m 0755 /run/aiscast-ops && /usr/sbin/nft -f /etc/aiscast/ops-egress.nft && /usr/bin/install -o root -g root -m 0644 /etc/ssh/authorized_keys.d/ops /run/aiscast-ops/authorized_keys'
+# Withdraw new authentication but retain kernel rules for already-authenticated sessions until replacement or shutdown.
+ExecStop=/usr/bin/rm -f /run/aiscast-ops/authorized_keys
 
 [Install]
 WantedBy=multi-user.target

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Classify the installed sudo rule without treating an inspection error as a harmless nonmatch.
+set -eu
+if [ "$#" -gt 1 ]; then
+	echo 'usage: aiscast-clickhouse-read-legacy-detect [sudoers-file]' >&2
+	exit 2
+fi
+rule=${1:-/etc/sudoers.d/aiscast-clickhouse-read}
+if [ ! -e "$rule" ]; then
+	echo absent
+	exit 0
+fi
+if grep -Fqx 'ops ALL=(clickhouse) NOPASSWD: /usr/local/sbin/aiscast-clickhouse-read' "$rule"; then
+	echo legacy
+else
+	status=$?
+	if [ "$status" -eq 1 ]; then
+		echo current
+		exit 0
+	fi
+	echo "could not inspect $rule (grep exit $status)" >&2
+	exit "$status"
+fi

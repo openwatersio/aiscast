@@ -1,0 +1,63 @@
+#!/bin/sh
+# Complete the one-time transition from the legacy clickhouse-run wrapper before expanded grants activate.
+set -eu
+if [ "$#" -ne 0 ]; then
+	echo 'usage: aiscast-clickhouse-read-legacy-drain' >&2
+	exit 2
+fi
+marker=/var/lib/aiscast-locks/legacy-client-drain
+[ -e "$marker" ] || exit 0
+legacy_client='^/usr/bin/clickhouse-client --host 127[.]0[.]0[.]1 --port 9000 --user ops_readonly --database aiscast --multiquery$'
+legacy_wrapper='^/bin/sh /usr/local/sbin/aiscast-clickhouse-read$'
+pattern_running() {
+	pattern=$1
+	if pgrep -u clickhouse -f "$pattern" >/dev/null; then
+		return 0
+	else
+		status=$?
+		if [ "$status" -eq 1 ]; then
+			return 1
+		fi
+		echo "could not inspect legacy ops_readonly processes (pgrep exit $status)" >&2
+		exit "$status"
+	fi
+}
+legacy_running() {
+	if pattern_running "$legacy_wrapper"; then
+		return 0
+	fi
+	pattern_running "$legacy_client"
+}
+signal_pattern() {
+	signal=$1
+	pattern=$2
+	if pkill "-$signal" -u clickhouse -f "$pattern" 2>/dev/null; then
+		return 0
+	else
+		status=$?
+		if [ "$status" -eq 1 ]; then
+			return 0
+		fi
+		echo "could not signal legacy ops_readonly processes (pkill exit $status)" >&2
+		exit "$status"
+	fi
+}
+signal_legacy() {
+	signal_pattern "$1" "$legacy_wrapper"
+	signal_pattern "$1" "$legacy_client"
+}
+signal_legacy TERM
+i=0
+while legacy_running && [ "$i" -lt 100 ]; do
+	i=$((i + 1))
+	sleep 0.1
+done
+if legacy_running; then
+	signal_legacy KILL
+	sleep 0.1
+fi
+if legacy_running; then
+	echo 'legacy ops_readonly client did not exit; grants remain unchanged' >&2
+	exit 1
+fi
+rm -f "$marker"

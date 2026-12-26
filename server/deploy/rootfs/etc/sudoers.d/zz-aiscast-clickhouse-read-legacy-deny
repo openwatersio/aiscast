@@ -1,0 +1,3 @@
+# Persist across additive old-release deploys: never let the legacy clickhouse-account wrapper regain access.
+# The current rule uses the separate aiscast-ch-read identity and is unaffected.
+ops ALL=(clickhouse) !/usr/local/sbin/aiscast-clickhouse-read

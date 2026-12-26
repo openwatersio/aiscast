@@ -1,6 +1,6 @@
-<!-- Read-only AIS history access for the ops SSH account. The ops UID remains blocked from ClickHouse by
-     nftables; the sudo wrapper runs the fixed client as the clickhouse Unix user, so it cannot select one of
-     ClickHouse's passwordless write users. Limits keep an analysis from starving the live writer. -->
+<!-- Read-only AIS and bounded operational system-table access for the ops SSH account. The ops UID remains
+     blocked from ClickHouse by nftables; the sudo wrapper runs a fixed client as the dedicated aiscast-ch-read
+     Unix user, so it cannot select one of ClickHouse's passwordless write users. Limits protect the live writer. -->
 <clickhouse>
     <profiles>
         <ops_readonly>
@@ -15,7 +15,7 @@
             <result_overflow_mode>throw</result_overflow_mode>
             <max_concurrent_queries_for_user>1</max_concurrent_queries_for_user>
             <allow_introspection_functions>0</allow_introspection_functions>
-            <!-- Higher is later: the live writer and archive loader go first when they wait. -->
+            <!-- Higher is later: the live writer goes first; diagnostics share the bounded loader's priority. -->
             <priority>10</priority>
         </ops_readonly>
     </profiles>
@@ -30,6 +30,19 @@
             <quota>default</quota>
             <grants>
                 <query>GRANT SELECT ON aiscast.*</query>
+                <!-- Diagnose query CPU and resource use without exposing SQL literals, settings or client metadata. -->
+                <query>GRANT SELECT(type, event_time, query_start_time, query_duration_ms, read_rows, read_bytes, written_rows, written_bytes, result_rows, result_bytes, memory_usage, normalized_query_hash, query_kind, databases, tables, columns, exception_code, is_initial_query, user, peak_threads_usage, ProfileEvents) ON system.query_log</query>
+                <query>GRANT SHOW COLUMNS ON system.query_log</query>
+                <query>GRANT SELECT(is_initial_query, user, elapsed, is_cancelled, is_all_data_sent, read_rows, read_bytes, total_rows_approx, written_rows, written_bytes, memory_usage, peak_memory_usage, normalized_query_hash, query_kind, peak_threads_usage, ProfileEvents, current_database, is_internal) ON system.processes</query>
+                <query>GRANT SHOW COLUMNS ON system.processes</query>
+                <!-- Current MergeTree work, excluding filesystem paths. -->
+                <query>GRANT SELECT(database, table, elapsed, progress, num_parts, source_part_names, result_part_name, partition_id, partition, is_mutation, total_size_bytes_compressed, total_size_bytes_uncompressed, total_size_marks, bytes_read_uncompressed, rows_read, bytes_written_uncompressed, rows_written, columns_written, memory_usage, thread_id, merge_type, merge_algorithm) ON system.merges</query>
+                <query>GRANT SHOW COLUMNS ON system.merges</query>
+                <!-- Part and disk capacity metadata, excluding paths, hashes and TTL expressions. -->
+                <query>GRANT SELECT(partition, name, part_type, active, marks, rows, files, bytes_on_disk, data_compressed_bytes, data_uncompressed_bytes, modification_time, remove_time, refcount, min_time, max_time, partition_id, min_block_number, max_block_number, level, data_version, database, table, engine, disk_name) ON system.parts</query>
+                <query>GRANT SHOW COLUMNS ON system.parts</query>
+                <query>GRANT SELECT(name, free_space, total_space, unreserved_space, keep_free_space, type, object_storage_type, metadata_type, is_encrypted, is_read_only, is_write_once, is_remote, is_broken) ON system.disks</query>
+                <query>GRANT SHOW COLUMNS ON system.disks</query>
             </grants>
         </ops_readonly>
     </users>

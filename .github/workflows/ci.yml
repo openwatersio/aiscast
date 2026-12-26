@@ -41,6 +41,9 @@ jobs:
       - run: go test . -run '^TestSourceOverlapQuery$' -count=1
         env:
           CLICKHOUSE_TEST_URL: clickhouse://default:test@127.0.0.1:9000
+      - run: sh deploy/test-ops-readonly.sh
+      - run: sudo visudo -cf deploy/rootfs/etc/sudoers.d/aiscast-clickhouse-read
+      - run: sudo visudo -cf deploy/rootfs/etc/sudoers.d/zz-aiscast-clickhouse-read-legacy-deny
       - run: sudo visudo -cf deploy/aiscast-ops.sudoers
       - run: npx --yes @redocly/cli@2.56.1 lint openapi.json
       # The runner is linux/amd64 like the box, so the build is native.
