@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -246,10 +247,11 @@ func TestEgressMonitoringIsPerHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, threshold := range []string{"7e6", "11.2e6"} {
-		want := `sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > ` + threshold
+	for alert, threshold := range map[string]string{"EgressHigh": "7e6", "EgressCritical": "13.6e6"} {
+		want := "      - alert: " + alert + "\n        expr: " +
+			`sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > ` + threshold + "\n"
 		if !strings.Contains(string(rules), want) {
-			t.Errorf("rules lack per-host threshold %q", want)
+			t.Errorf("rules lack per-host %s threshold %q", alert, want)
 		}
 	}
 
@@ -265,5 +267,58 @@ func TestEgressMonitoringIsPerHost(t *testing.T) {
 		if !strings.Contains(string(dashboard), want) {
 			t.Errorf("dashboard lacks per-host query %q", want)
 		}
+	}
+	var config struct {
+		Panels []struct {
+			Title       string `json:"title"`
+			FieldConfig struct {
+				Overrides []struct {
+					Matcher struct {
+						Options string `json:"options"`
+					} `json:"matcher"`
+					Properties []struct {
+						ID    string          `json:"id"`
+						Value json.RawMessage `json:"value"`
+					} `json:"properties"`
+				} `json:"overrides"`
+			} `json:"fieldConfig"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(dashboard, &config); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, panel := range config.Panels {
+		if panel.Title != "Network" {
+			continue
+		}
+		for _, override := range panel.FieldConfig.Overrides {
+			if override.Matcher.Options != "/.* sent, 24 h mean/" {
+				continue
+			}
+			for _, property := range override.Properties {
+				if property.ID != "thresholds" {
+					continue
+				}
+				var thresholds struct {
+					Steps []struct {
+						Color string   `json:"color"`
+						Value *float64 `json:"value"`
+					} `json:"steps"`
+				}
+				if err := json.Unmarshal(property.Value, &thresholds); err != nil {
+					t.Fatal(err)
+				}
+				if len(thresholds.Steps) != 3 || thresholds.Steps[0].Color != "green" || thresholds.Steps[0].Value != nil ||
+					thresholds.Steps[1].Color != "orange" || thresholds.Steps[1].Value == nil || *thresholds.Steps[1].Value != 7e6 ||
+					thresholds.Steps[2].Color != "red" || thresholds.Steps[2].Value == nil || *thresholds.Steps[2].Value != 13.6e6 {
+					t.Errorf("dashboard egress thresholds = %+v, want green, orange 7 MB/s, red 13.6 MB/s", thresholds.Steps)
+				}
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Error("dashboard lacks thresholds for the Network panel's 24-hour sent series")
 	}
 }
