@@ -220,6 +220,39 @@ func TestImportMergesHistoryIntoTheRecord(t *testing.T) {
 	}
 }
 
+// The live writer commits every few seconds, so an import page that starts during one of its commits must wait for
+// it rather than fail and send the whole import back to the start.
+func TestImportWaitsForAnotherWriter(t *testing.T) {
+	p, _ := trackPipeline(t)
+	other, err := p.store.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback()
+	if _, err := other.Exec(`INSERT INTO meta (key, value) VALUES ('writer', 'busy')`); err != nil {
+		t.Fatal(err)
+	}
+	month := time.Now().UTC().AddDate(0, -1, 0).Truncate(time.Second)
+	done := make(chan error, 1)
+	go func() {
+		done <- p.store.importRows([]historyRow{{mmsi: 257000001, name: "NORDIC STAR", first: month, updated: month}})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the import did not wait for the other writer: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := other.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("import after the other writer finished: %v", err)
+	}
+	if _, ok, err := p.store.get(257000001); err != nil || !ok {
+		t.Errorf("the imported vessel is missing from the record: %v", err)
+	}
+}
+
 func TestImportSchedule(t *testing.T) {
 	f := &fakeVesselHistory{}
 	p := historyPipeline(t, f)
