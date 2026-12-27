@@ -24,7 +24,7 @@ import { cn } from "../lib/cn";
 import { mediaKey, type Photo } from "../lib/media";
 import { particularsFacts } from "../lib/particulars";
 import { ferryIdentity } from "../lib/ferries";
-import type { NearbyStation } from "../lib/slackwater";
+import { nearbyPath, type NearbyStation } from "../lib/slackwater";
 import { useNearbyStations } from "../lib/useNearbyStations";
 import { useMedia } from "../lib/useMedia";
 import type { TrackRange } from "../lib/trackRange";
@@ -112,7 +112,8 @@ export function VesselDetail({
   );
   const media = useMedia((feature || heard) && !gear ? mediaKey(imo, mmsi) : undefined);
   // Only a vessel's card links stations, so only a vessel's position is asked about.
-  const nearby = useNearbyStations(stations, kind === "vessel" ? lat : undefined, kind === "vessel" ? lon : undefined);
+  const cell = kind === "vessel" ? nearbyPath(lat, lon) : undefined;
+  const nearby = useNearbyStations(mmsi, stations, nearbyPath(recordLat, recordLon), cell);
 
   // Draw, follow, and frame the vessel. The record's position seeds the stream, so the map
   // shows the vessel even when the stream is refused, which happens per address.

@@ -74,17 +74,17 @@ describe("nearestStations", () => {
   });
 
   it("keeps the nearest current station among the links however many tide stations are nearer", () => {
-    const tides = Array.from({ length: 6 }, (_, i) => ({ kind: "tide" as const, path: `/tides/en/ca/bc/s${i}/`, name: `S${i}`, latitude: 48.8657 + i / 1000, longitude: -123.63606 }));
+    const tides = Array.from({ length: 9 }, (_, i) => ({ kind: "tide" as const, path: `/tides/en/ca/bc/s${i}/`, name: `S${i}`, latitude: 48.8657 + i / 1000, longitude: -123.63606 }));
     const current = { kind: "current" as const, path: "/currents/en/ca/bc/far/", name: "Far", latitude: 48.9, longitude: -123.63606 };
-    expect(nearestStations({ ...INDEX, stations: [current, ...tides] }, ...QUINSAM).map((s) => s.name)).toEqual(["S0", "S1", "S2", "S3", "Far"]);
+    expect(nearestStations({ ...INDEX, stations: [current, ...tides] }, ...QUINSAM).map((s) => s.name)).toEqual(["S0", "S1", "S2", "S3", "S4", "S5", "S6", "Far"]);
   });
 
-  it("lists five stations at most", () => {
+  it("lists eight stations at most", () => {
     const many: StationIndex = {
       ...INDEX,
       stations: Array.from({ length: 9 }, (_, i) => ({ kind: "tide" as const, path: `/tides/en/ca/bc/s${i}/`, name: `S${i}`, latitude: 48.8657 + i / 100, longitude: -123.63606 })),
     };
-    expect(nearestStations(many, ...QUINSAM).map((s) => s.name)).toEqual(["S0", "S1", "S2", "S3", "S4"]);
+    expect(nearestStations(many, ...QUINSAM).map((s) => s.name)).toEqual(["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"]);
   });
 
   it("leaves out what is beyond reach", () => {
@@ -112,6 +112,30 @@ describe("nearestStations", () => {
 describe("slackwaterStations", () => {
   beforeEach(() => forgetStationIndex());
   afterEach(() => vi.unstubAllGlobals());
+
+  it("offers the nearest current directory, or a tide directory when only tides are nearby", async () => {
+    const directories = {
+      "/currents/en/ca/bc/": "British Columbia, Canada",
+      "/tides/en/ca/bc/": "British Columbia, Canada",
+      "/tides/en/us/wa/": "Washington, United States",
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...INDEX, directories, directoryAttribution: "Location credit" })));
+    const near = await slackwaterStations(...QUINSAM);
+    expect(near?.map(({ directory, ...station }) => station)).toEqual(nearestStations(INDEX, ...QUINSAM));
+    expect(near?.filter(s => s.directory)).toEqual([expect.objectContaining({ name: "Porlier Pass", directory: { name: "British Columbia, Canada", attribution: "Location credit" } })]);
+    expect((await slackwaterStations(47.6, -122.34))?.[0]?.directory?.name).toBe("Washington, United States");
+  });
+
+  it("keeps station links when place names are absent or malformed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const directories = { "/currents/en/ca/bc/": { name: "British Columbia, Canada" } };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...INDEX, directories, directoryAttribution: "Location credit" })));
+    const near = await slackwaterStations(...QUINSAM);
+    expect(near).toEqual(nearestStations(INDEX, ...QUINSAM));
+    expect(near?.some(s => s.directory)).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("incomplete directory"));
+    warn.mockRestore();
+  });
 
   it("fetches the index once and answers from it after that", async () => {
     const fetch = vi.fn(async () => Response.json(INDEX));
@@ -207,6 +231,21 @@ describe("slackwaterStations", () => {
 
   describe("over time", () => {
     beforeEach(() => vi.useFakeTimers());
+
+    it("ignores a late response after a newer index arrives", async () => {
+      let resolveOld!: (value: Response) => void;
+      vi.stubGlobal("fetch", vi.fn()
+        .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveOld = resolve; }))
+        .mockResolvedValueOnce(Response.json(INDEX)));
+      const first = slackwaterStations(...QUINSAM);
+      await vi.advanceTimersByTimeAsync(10001);
+      await first;
+      await slackwaterStations(...QUINSAM);
+      resolveOld(Response.json({ ...INDEX, stations: [INDEX.stations.at(-1)] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await slackwaterStations(...QUINSAM))?.map(s => s.name)).toEqual(NEAR);
+    });
+
     afterEach(() => vi.useRealTimers());
 
     it("keeps no page waiting more than two seconds, and shares one fetch between pages", async () => {

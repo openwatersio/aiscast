@@ -1108,11 +1108,11 @@ func TestFeedReplacesTokens(t *testing.T) {
 	if p.auth.isRevoked("ed25519:me") {
 		t.Error("replacing a token revoked its key")
 	}
-	p.auth.spared = map[string]bool{"ed25519:me": true}
-	if _, err := p.auth.verify(old, time.Now()); err != nil {
+	node := *p.auth // a copy, since the open stream's watcher reads p.auth
+	node.spared = map[string]bool{"ed25519:me": true}
+	if _, err := node.verify(old, time.Now()); err != nil {
 		t.Errorf("the feed replaced a node's token: %v", err)
 	}
-	p.auth.spared = nil
 	setFeed(t, p, `{"complete":true,"subs":{}}`, time.Now())
 	if _, err := p.auth.verify(old, time.Now()); err != nil {
 		t.Errorf("a token stayed refused after the feed left its replacement out: %v", err)

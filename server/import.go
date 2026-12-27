@@ -194,7 +194,10 @@ func (p *Pipeline) importVessels(ctx context.Context) (int, error) {
 		}
 		after = batch[len(batch)-1].mmsi
 		// History can hold MMSIs the fold keeps out: those it wrote before validMMSI, and the archive loads.
-		batch = slices.DeleteFunc(batch, func(h historyRow) bool { return !validMMSI(h.mmsi) })
+		batch = slices.DeleteFunc(batch, func(h historyRow) bool { return !vesselMMSI(h.mmsi) })
+		if len(batch) == 0 {
+			continue // nothing to write, so don't wait for the write lock
+		}
 		if err := p.store.importRows(batch); err != nil {
 			return total, err
 		}

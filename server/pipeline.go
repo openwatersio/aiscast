@@ -71,6 +71,14 @@ type Event struct {
 type subscriber struct {
 	ch       chan *Event
 	overflow atomic.Bool
+	token    atomic.Pointer[string] // the subject of the token it opened with, for echoTest; nil gets no test reports
+}
+
+// opened records the token a stream belongs to. An anonymous caller has none: its subject is only its address.
+func (s *subscriber) opened(c *Claims) {
+	if c.Role != "anonymous" {
+		s.token.Store(&c.Sub)
+	}
 }
 
 type Pipeline struct {
@@ -175,9 +183,9 @@ type Pipeline struct {
 	refusals     refusalCounter // requests refused by a limit, by limit and tier
 	bans         banTable       // strikes and penalties (bans.go)
 	stats        struct {
-		keysMinted, keysRefusedUnsigned                                                                                                                                  atomic.Int64 // personal-token mints, and requests refused for not being signed
-		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, blocked, longRangeYielded, pingTimeouts, invalidMMSI atomic.Int64
-		bySource                                                                                                                                                         sync.Map // source → *counterT
+		keysMinted, keysRefusedUnsigned                                                                                                                                            atomic.Int64 // personal-token mints, and requests refused for not being signed
+		parseErr, decodeFail, dup, echoes, events, clientDrops, rateLimited, replayed, thinned, implausible, stale, blocked, longRangeYielded, pingTimeouts, invalidMMSI, testMMSI atomic.Int64
+		bySource                                                                                                                                                                   sync.Map // source → *counterT
 	}
 }
 
@@ -402,7 +410,7 @@ func (p *Pipeline) ingestLine(rx Reception) {
 	if strings.HasPrefix(source, "udp:") {
 		p.mu.Lock()
 		if vdm.Type == "VDO" {
-			if id := pkt.Packet.GetHeader().UserID; validMMSI(id) { // a default would give unrelated senders one label
+			if id := pkt.Packet.GetHeader().UserID; vesselMMSI(id) { // a default or the test MMSI would give unrelated senders one label
 				p.ownOf[source] = fmt.Sprintf("mmsi:%d", id)
 			}
 		}
@@ -496,6 +504,10 @@ func (p *Pipeline) emit(ev *Event) {
 	}
 	if p.blocked[ev.Station] || ev.Sender != "" && p.blocked[ev.Sender] {
 		p.stats.blocked.Add(1) // the raw archive holds the reception; nothing else does
+		return
+	}
+	if ev.Packet.GetHeader().UserID == testMMSI {
+		p.echoTest(ev)
 		return
 	}
 	if p.longRangeYields(ev) {
@@ -778,14 +790,53 @@ func (p *Pipeline) broadcast(ev *Event) {
 	}
 	p.smu.RLock()
 	for s := range p.subs {
-		select {
-		case s.ch <- ev:
-		default:
-			s.overflow.Store(true) // slow client: its writer disconnects it
-			p.stats.clientDrops.Add(1)
-		}
+		p.queue(s, ev)
 	}
 	p.smu.RUnlock()
+}
+
+// queue hands s one event, with p.smu held.
+func (p *Pipeline) queue(s *subscriber, ev *Event) {
+	select {
+	case s.ch <- ev:
+	default:
+		s.overflow.Store(true) // slow client: its writer disconnects it
+		p.stats.clientDrops.Add(1)
+	}
+}
+
+// echoTest returns a report under testMMSI to the streams of the account whose token sent it, and to nothing else.
+// It runs before dedupe, so two developers sending the same example sentence each get theirs back.
+func (p *Pipeline) echoTest(ev *Event) {
+	p.stats.testMMSI.Add(1)
+	sender, ok := strings.CutPrefix(ev.Source, "station:")
+	if !ok { // no token vouches for the sender, so there is no account to return it to
+		return
+	}
+	ev.ID, ev.Type, ev.MMSI = eventID(string(ev.Payload)+string(ev.Channel)), typeName(ev.Packet), testMMSI
+	if u, hasPos, _ := foldOf(ev.Packet); hasPos {
+		ev.Lat, ev.Lon, ev.HasPos = u.Lat, u.Lon, true
+	}
+	same := p.sameOwner(time.Now())
+	p.smu.RLock()
+	defer p.smu.RUnlock()
+	for s := range p.subs {
+		if tok := s.token.Load(); tok != nil && same(*tok, sender) {
+			p.queue(s, ev)
+		}
+	}
+}
+
+// sameOwner returns a test of whether two token subjects are one, or are keys of one account. It answers from the
+// feed held now: read again per subject, a feed replaced in between could match keys that never shared an account.
+func (p *Pipeline) sameOwner(now time.Time) func(a, b string) bool {
+	var owners map[string]*account
+	if p.auth != nil {
+		if s := p.auth.entitlements.fresh(now); s != nil {
+			owners = s.owners
+		}
+	}
+	return func(a, b string) bool { return a == b || owners[a] != nil && owners[a] == owners[b] }
 }
 
 func (p *Pipeline) logStats() {

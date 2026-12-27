@@ -297,12 +297,12 @@ func TestOwnStations(t *testing.T) {
 	}
 
 	// Revoking the node's token removes its stations with it, as for an operator-issued peer token's.
-	b.auth.revoked["acme-node"] = true
-	if !b.auth.revokedStation("station:acme-node/station:ed25519:x") || b.auth.revokedStation("station:acme-node/x") {
+	auth := &verifier{revoked: map[string]bool{"acme-node": true}} // not b.auth, which the open streams' watchers read
+	if !auth.revokedStation("station:acme-node/station:ed25519:x") || auth.revokedStation("station:acme-node/x") {
 		t.Error("revoking an operator-issued node")
 	}
-	b.auth.revoked[nodeSub(key)] = true
-	if !b.auth.revokedStation(want) || b.auth.revokedStation("station:ed25519:x") || !b.auth.revokedStation(stationSource(nodeSub(key))+"/rx1") || !b.auth.revokedStation(relayed+"/udp:abc") || !b.auth.revokedStation(relayed) || b.auth.revokedStation("peer:openwaters/udp:abc") {
+	auth.revoked[nodeSub(key)] = true
+	if !auth.revokedStation(want) || auth.revokedStation("station:ed25519:x") || !auth.revokedStation(stationSource(nodeSub(key))+"/rx1") || !auth.revokedStation(relayed+"/udp:abc") || !auth.revokedStation(relayed) || auth.revokedStation("peer:openwaters/udp:abc") {
 		t.Error("revoking a node does not cover its stations alone")
 	}
 }

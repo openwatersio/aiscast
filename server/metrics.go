@@ -287,6 +287,7 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	counter("aiscast_implausible_total", "positions dropped for implying an impossible speed", p.stats.implausible.Load())
 	counter("aiscast_stale_total", "events withheld from the stream for being older than the vessel's newest", p.stats.stale.Load())
 	counter("aiscast_invalid_mmsi_total", "messages archived but kept off the map because their MMSI cannot name one station", p.stats.invalidMMSI.Load())
+	counter("aiscast_test_mmsi_events_total", "reports under the reserved test MMSI, returned to the sender's account and otherwise kept off the map", p.stats.testMMSI.Load())
 
 	p.vmu.RLock()
 	nv := len(p.vessels)

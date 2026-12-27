@@ -12,6 +12,8 @@ export interface NearbyStation {
   kind: "tide" | "current";
   name: string;
   url: string;
+  /** The one station whose parent directory the card offers. */
+  directory?: { name: string; attribution: string };
   /** The tides API's ID, on the one station whose tide the vessel page draws. */
   id?: string;
 }
@@ -35,6 +37,10 @@ export function nearbyPath(lat: number | undefined, lon: number | undefined): st
   return `/ais/vessels/slackwater/${lat.toFixed(2)},${lon.toFixed(2)}`;
 }
 
+export const directoryPath = (station: string) => station.replace(/[^/]+\/$/, "");
+
+export const nonblank = (value: unknown): value is string => typeof value === "string" && !!value.trim();
+
 const STATION_URL = /^https:\/\/openwaters\.io\/(tides|currents)\/[a-z-]+\//;
 const isNearby = (s: Partial<NearbyStation> | null): s is NearbyStation =>
   (s?.kind === "tide" || s?.kind === "current") && typeof s.name === "string" && typeof s.url === "string" && STATION_URL.test(s.url)
@@ -46,10 +52,13 @@ const asked = new Map<string, Promise<NearbyStation[] | undefined>>();
 
 async function ask(path: string): Promise<NearbyStation[] | undefined> {
   try {
-    const res = await fetch(path);
+    const res = await fetch(path, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) return undefined;
     const listed = ((await res.json()) as { stations?: unknown }).stations;
-    return Array.isArray(listed) ? listed.filter(isNearby) : [];
+    if (!Array.isArray(listed)) return [];
+    return listed.filter(isNearby).map(({ directory, ...station }) =>
+      nonblank(directory?.name) && nonblank(directory?.attribution) ? { ...station, directory } : station
+    );
   } catch {
     return undefined;
   }
