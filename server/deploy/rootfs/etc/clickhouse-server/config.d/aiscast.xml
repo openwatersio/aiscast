@@ -18,7 +18,14 @@
     <asynchronous_metric_log remove="1"/>
     <trace_log remove="1"/>
     <text_log remove="1"/>
+    <!-- Written per query and per view an insert feeds, so they grow with the insert rate, and nothing reads them. -->
+    <processors_profile_log remove="1"/>
+    <query_views_log remove="1"/>
     <query_log>
         <ttl>event_date + INTERVAL 7 DAY</ttl>
     </query_log>
+    <!-- Names the merge or move behind a change in disk use. ClickHouse keeps it forever unless told otherwise. -->
+    <part_log>
+        <ttl>event_date + INTERVAL 14 DAY</ttl>
+    </part_log>
 </clickhouse>
