@@ -339,7 +339,13 @@ func addPageAt(db *sql.DB) error {
 func openStore(path string) (*store, error) {
 	// WAL lets the API read while the writer commits; NORMAL sync is durable across a process crash, and a
 	// power loss costs at most the last commits, which the next folds rewrite.
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")
+	// Every transaction here writes, so each takes the write lock as it begins. A deferred one that reads first,
+	// like the import's, fails at its first write if another writer is busy: SQLite skips busy_timeout there.
+	//
+	// The log grows while a read holds a checkpoint back, and by the size of any one transaction, and SQLite
+	// keeps a log file at its largest size unless a limit is set. The limit does not bound that growth: it cuts
+	// the file back on the first write after a checkpoint has emptied the log.
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=journal_size_limit(%d)", path, storeWALLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -479,7 +485,7 @@ func openStore(path string) (*store, error) {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
-	// The fold and the import skip MMSIs validMMSI rejects; this clears the rows a file already holds under them,
+	// The fold and the import skip MMSIs vesselMMSI rejects; this clears the rows a file already holds under them,
 	// a few range scans of the primary key each boot, any station's own vessel chosen under one, which
 	// decideOwn would otherwise keep until the station sends a valid one, and the station a UDP sender was
 	// relabeled to by claiming one as its own, which merged every sender that claimed it.
@@ -562,19 +568,24 @@ func deriveStoredKinds(db *sql.DB) error {
 	return tx.Commit()
 }
 
+// storeWALLimit is the size the record's write-ahead log is cut back to once a checkpoint has emptied it. A
+// checkpoint starts at 1,000 pages, about 4 MB, and the once-a-second flush in production takes the log to
+// about 10 MB between them, so the limit leaves the file alone unless something held a checkpoint back.
+const storeWALLimit = 64 << 20
+
 // storeConns bounds the vessel record's connections: the writer and the requests reading beside it.
 const storeConns = 8
 
 func (s *store) close() error { return s.db.Close() }
 
-// invalidMMSIWhere matches the MMSIs in col that validMMSI rejects, spelled from the same tables, in SQL that
+// invalidMMSIWhere matches the MMSIs in col that vesselMMSI rejects, spelled from the same tables, in SQL that
 // SQLite and ClickHouse both read.
 func invalidMMSIWhere(col string) string {
 	var or []string
 	for _, r := range invalidMMSIRanges {
 		or = append(or, fmt.Sprintf("%s BETWEEN %d AND %d", col, r[0], r[1]))
 	}
-	defaults := make([]string, 0, len(defaultMMSIs))
+	defaults := []string{strconv.Itoa(testMMSI)}
 	for _, m := range slices.Sorted(maps.Keys(defaultMMSIs)) { // sorted, so the text is the same each time
 		defaults = append(defaults, strconv.FormatUint(uint64(m), 10))
 	}

@@ -160,6 +160,7 @@ func TestStaticsFromClickHouse(t *testing.T) {
 			10<<24|14<<16|8<<8|30, staticAt, staticAt, staticAt),
 		fmt.Sprintf("INSERT INTO vessels (mmsi, ship_type, seen, first_seen) VALUES (257000003, 52, %d, %d)", staticAt, staticAt), // no static time
 		fmt.Sprintf("INSERT INTO vessels (mmsi, seen, first_seen) VALUES (257000004, %d, %d)", staticAt, staticAt),                // no static data
+		fmt.Sprintf("INSERT INTO vessels (mmsi, name, seen, first_seen) VALUES (%d, 'TEST', %d, %d)", testMMSI, staticAt, staticAt),
 	} {
 		if _, err := st.db.Exec(q); err != nil {
 			t.Fatal(err)

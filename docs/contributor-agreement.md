@@ -4,7 +4,7 @@ This agreement is between you and Open Water Software, LLC ("us"/"we"). You oper
 
 ## Summary
 
-You dedicate the data you share to the public domain. We publish the aggregate under an open license and keep it open, even if the project is sold. You confirm that the data is your station's own reception. You can stop sharing at any time. Changes to this agreement arrive as public pull requests.
+You dedicate the data you share to the public domain. We publish the aggregate under an open license and keep it open, even if the project is sold. You confirm that the data is your station's own reception, apart from marked test reports. You can stop sharing at any time. Changes to this agreement arrive as public pull requests.
 
 ## Your dedication
 
@@ -25,8 +25,14 @@ The dedication is permanent for data already released. If you stop sharing, we r
 
 We ask little of you, deliberately:
 
-1. Send only data that your station received over the air. Do not send fabricated traffic. Do not send replayed data or third-party feeds as your own reception.
+1. Send only data that your station received over the air. Do not send fabricated traffic. Do not send replayed data or third-party feeds as your own reception. The one exception is test reports, described below.
 2. You have the right to send the data to us. Reception and sharing of broadcast AIS is lawful in the jurisdictions that matter for this network. If your local law is different, you must check it yourself.
+
+## Test reports
+
+You may send made-up reports to develop and test software that shares data with us. Every made-up report must use the MMSI `980070007`, which we reserve for testing.
+
+We send test reports only to connections that use your account's tokens. We do not show them on the public map or add them to vessel history. They do not count toward contributor access. The raw archive keeps them with everything else you send, so your dedication covers them.
 
 ## Leaving
 

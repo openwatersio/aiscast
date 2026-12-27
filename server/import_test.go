@@ -101,8 +101,8 @@ func TestOpenStoreRemovesInvalidMMSIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The SQL and validMMSI must agree on every edge of every range and on every default.
-	all := []uint32{1234567, 2573104, 25700001, 257000001, 1 << 30}
+	// The SQL and vesselMMSI must agree on every edge of every range, on every default, and on the test MMSI.
+	all := []uint32{1234567, 2573104, 25700001, 257000001, 1 << 30, testMMSI - 1, testMMSI, testMMSI + 1}
 	for _, r := range invalidMMSIRanges {
 		all = append(all, r[0], r[1])
 		if r[0] > 0 {
@@ -122,7 +122,7 @@ func TestOpenStoreRemovesInvalidMMSIs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for id, own := range map[string]uint32{"a": 555555555, "b": 257000001, "c": 0, "mmsi:123456789": 0, "mmsi:257000001": 0, "mmsi:2573104": 0} {
+	for id, own := range map[string]uint32{"a": 555555555, "b": 257000001, "c": 0, "d": testMMSI, "mmsi:123456789": 0, "mmsi:980070007": 0, "mmsi:257000001": 0, "mmsi:2573104": 0} {
 		if _, err := st.db.Exec(`INSERT INTO stations (id, own) VALUES (?, ?)`, id, own); err != nil {
 			t.Fatal(err)
 		}
@@ -132,19 +132,19 @@ func TestOpenStoreRemovesInvalidMMSIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.close()
-	for id, want := range map[string]uint32{"a": 0, "b": 257000001, "c": 0, "mmsi:257000001": 0, "mmsi:2573104": 0} {
+	for id, want := range map[string]uint32{"a": 0, "b": 257000001, "c": 0, "d": 0, "mmsi:257000001": 0, "mmsi:2573104": 0} {
 		var own uint32
 		if err := st.db.QueryRow(`SELECT own FROM stations WHERE id = ?`, id).Scan(&own); err != nil || own != want {
 			t.Errorf("station %s own vessel %d (%v), want %d", id, own, err, want)
 		}
 	}
 	var merged int
-	if st.db.QueryRow(`SELECT count() FROM stations WHERE id = 'mmsi:123456789'`).Scan(&merged); merged != 0 {
-		t.Error("the station UDP senders were merged into under a default MMSI is kept")
+	if st.db.QueryRow(`SELECT count() FROM stations WHERE id IN ('mmsi:123456789', 'mmsi:980070007')`).Scan(&merged); merged != 0 {
+		t.Error("a station UDP senders were merged into under a default or the test MMSI is kept")
 	}
 	for _, m := range all {
-		if _, ok, _ := st.get(m); ok != validMMSI(m) {
-			t.Errorf("row for %d kept=%v, want %v", m, ok, validMMSI(m))
+		if _, ok, _ := st.get(m); ok != vesselMMSI(m) {
+			t.Errorf("row for %d kept=%v, want %v", m, ok, vesselMMSI(m))
 		}
 	}
 }
@@ -217,6 +217,39 @@ func TestImportMergesHistoryIntoTheRecord(t *testing.T) {
 	rec, _, _ = p.store.get(257000002)
 	if rec.v.Lat != 59.6 || rec.v.NavStatus != 15 || !rec.v.Seen.Equal(month.Add(4*time.Hour)) {
 		t.Errorf("a newer position from history: %+v", rec.v)
+	}
+}
+
+// The live writer commits every few seconds, so an import page that starts during one of its commits must wait for
+// it rather than fail and send the whole import back to the start.
+func TestImportWaitsForAnotherWriter(t *testing.T) {
+	p, _ := trackPipeline(t)
+	other, err := p.store.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback()
+	if _, err := other.Exec(`INSERT INTO meta (key, value) VALUES ('writer', 'busy')`); err != nil {
+		t.Fatal(err)
+	}
+	month := time.Now().UTC().AddDate(0, -1, 0).Truncate(time.Second)
+	done := make(chan error, 1)
+	go func() {
+		done <- p.store.importRows([]historyRow{{mmsi: 257000001, name: "NORDIC STAR", first: month, updated: month}})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the import did not wait for the other writer: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := other.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Errorf("import after the other writer finished: %v", err)
+	}
+	if _, ok, err := p.store.get(257000001); err != nil || !ok {
+		t.Errorf("the imported vessel is missing from the record: %v", err)
 	}
 }
 
