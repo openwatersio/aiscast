@@ -18,31 +18,34 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// accessLine is one request. Stream routes log once, when the stream closes, so ms is how long it stayed open.
+// accessLine is one request. Stream routes log when the stream closes, so ms is how long it stayed open; each
+// subscription a stream accepts is a line of its own, with subscribeSuffix on its route.
 type accessLine struct {
-	T        string  `json:"t"`            // when the response finished, UTC
-	ID       string  `json:"id,omitempty"` // Caddy's request id, also in its access log
-	Method   string  `json:"method"`
-	Route    string  `json:"route"`           // the mux pattern; "other" when none matched
-	Path     string  `json:"path"`            // canonical: the route with numeric path values, a deep tile as its z12 ancestor
-	Z        int     `json:"z,omitempty"`     // the zoom of a tile request
-	Query    string  `json:"query,omitempty"` // without key, coordinates rounded to 0.1°
-	Status   int     `json:"status"`
-	Ms       float64 `json:"ms"`
-	Bytes    int64   `json:"bytes"`              // body bytes written; a WebSocket's frames bypass the writer
-	Net      string  `json:"net,omitempty"`      // the client's /24 or /48
-	Client   string  `json:"client,omitempty"`   // keyed hash of the client's address
-	Sub      string  `json:"sub,omitempty"`      // the verified token's subject
-	Role     string  `json:"role,omitempty"`     // and its role
-	UA       string  `json:"ua,omitempty"`       // User-Agent
-	Origin   string  `json:"origin,omitempty"`   // Origin, for browser clients
-	Referer  string  `json:"referer,omitempty"`  // Referer without its query, which can carry a token
-	Distinct int     `json:"distinct,omitempty"` // the address's distinct tiles, or area boxes, in the last 8 to 10 minutes (distinct.go)
+	T         string  `json:"t"`            // when the response finished or the subscription started, UTC
+	ID        string  `json:"id,omitempty"` // Caddy's request id, also in its access log
+	Method    string  `json:"method"`
+	Route     string  `json:"route"`           // the mux pattern; "other" when none matched
+	Path      string  `json:"path"`            // canonical: the route with numeric path values, a deep tile as its z12 ancestor
+	Z         int     `json:"z,omitempty"`     // the zoom of a tile request
+	Query     string  `json:"query,omitempty"` // without key, coordinates rounded to 0.1°
+	Status    int     `json:"status"`
+	Ms        float64 `json:"ms"`
+	Bytes     int64   `json:"bytes"`               // body bytes written; a WebSocket's frames bypass the writer
+	Net       string  `json:"net,omitempty"`       // the client's /24 or /48
+	Client    string  `json:"client,omitempty"`    // keyed hash of the client's address
+	Sub       string  `json:"sub,omitempty"`       // the verified token's subject
+	Role      string  `json:"role,omitempty"`      // and its role
+	UA        string  `json:"ua,omitempty"`        // User-Agent
+	Origin    string  `json:"origin,omitempty"`    // Origin, for browser clients
+	Referer   string  `json:"referer,omitempty"`   // Referer without its query, which can carry a token
+	Truncated bool    `json:"truncated,omitempty"` // a subscription named more boxes or vessels than query holds
+	Distinct  int     `json:"distinct,omitempty"`  // the address's distinct tiles, or area boxes, in the last 8 to 10 minutes (distinct.go)
 }
 
 // accessNote collects what the handler learns about a request's caller, for its access line.
@@ -76,11 +79,11 @@ func withAccessNote(r *http.Request) (*http.Request, *accessNote) {
 	return r.WithContext(context.WithValue(r.Context(), accessNoteKey{}, n)), n
 }
 
-// accessLineFor builds a finished request's line.
-func accessLineFor(r *http.Request, n *accessNote, route string, status int, bytes int64, start, end time.Time) []byte {
+// accessLineFor builds a request's line, with query in place of the URL's own.
+func accessLineFor(r *http.Request, n *accessNote, route string, query url.Values, status int, bytes int64, start, end time.Time) accessLine {
 	// Only the parameters the server reads are kept: any other may be a token under another name.
 	vals := url.Values{}
-	for k, vs := range r.URL.Query() {
+	for k, vs := range query {
 		if accessParams[k] {
 			vals[k] = vs
 		}
@@ -104,8 +107,7 @@ func accessLineFor(r *http.Request, n *accessNote, route string, status int, byt
 		l.ID = r.Header.Get("X-Request-Id")
 	}
 	l.Net, l.Client = clientNet(clientIP(r))
-	b, _ := json.Marshal(l)
-	return b
+	return l
 }
 
 // clientNet keys its hash under its own label, so it cannot be matched against UDP station ids.
@@ -206,7 +208,7 @@ func coarseCoords(s string) string {
 	out := parts[:0]
 	for _, p := range parts {
 		if f, err := strconv.ParseFloat(strings.TrimSpace(p), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-			out = append(out, strconv.FormatFloat(math.Round(f*10)/10, 'f', 1, 64))
+			out = append(out, strconv.FormatFloat(math.Round(f*10)/10+0, 'f', 1, 64)) // +0 turns -0 into 0
 		}
 	}
 	return strings.Join(out, ",")
@@ -267,13 +269,116 @@ func newAccessArchive(dir string, s3 *s3Client) *archive {
 	return a
 }
 
-// logAccess drops a line rather than make the request wait on the disk.
+// logAccess logs a finished request.
 func (p *Pipeline) logAccess(r *http.Request, n *accessNote, route string, status int, bytes int64, start, end time.Time) {
 	if p.access.dir == "" {
 		return
 	}
-	line := accessLineFor(r, n, route, status, bytes, start, end)
-	if !p.access.offer(Reception{RecvTime: end, Body: string(line)}) {
+	p.offerAccess(accessLineFor(r, n, route, r.URL.Query(), status, bytes, start, end), end)
+}
+
+// offerAccess drops a line, and says so, rather than make the request wait on the disk.
+func (p *Pipeline) offerAccess(l accessLine, at time.Time) bool {
+	b, _ := json.Marshal(l)
+	ok := p.access.offer(Reception{RecvTime: at, Body: string(b)})
+	if !ok {
 		p.accessDropped.Add(1)
 	}
+	return ok
+}
+
+// subscribeSuffix marks the route of a subscription's line, so counts by route keep requests apart from it.
+const subscribeSuffix = "#subscribe"
+
+// These bound a subscription's line: a frame or a header can be far larger than any real client sends, and a
+// socket can repeat both on every subscription.
+const (
+	maxLoggedBoxes   = 200
+	maxLoggedVessels = 5000 // of each kind of number
+	maxLoggedHeader  = 256  // bytes
+)
+
+// subscriptionLogLimit is per address. A socket may resubscribe without limit, and each line costs disk.
+var subscriptionLogLimit = newLimiter("subscription_log", httpPerMinute)
+
+// subscriptionLog logs the subscriptions one stream accepts. Calls to accepted must not overlap.
+type subscriptionLog struct {
+	p    *Pipeline
+	r    *http.Request
+	last [sha256.Size]byte // of the caller and the whole subscription last logged
+}
+
+// accepted logs a subscription as it starts, since a stream still open when the server stops has no other line.
+func (s *subscriptionLog) accepted(c *Claims, status int, boxes []bbox, mmsis, imos []uint32) {
+	if s.p.access.dir == "" {
+		return
+	}
+	// First, and counting repeats: finding the token parses the whole URL, and comparing a repeat costs as much as logging it.
+	if !subscriptionLogLimit.allow(limitKey(s.r)) {
+		s.p.accessCapped.Add(1)
+		return
+	}
+	if s.p.isProbe(requestToken(s.r)) {
+		return
+	}
+	n := &accessNote{}
+	if c.Role != "anonymous" { // its subject holds the address
+		n.sub, n.role = c.Sub, c.Role
+	}
+	query := subscriptionQuery(boxes, mmsis, imos)
+	key := sha256.Sum256([]byte(n.sub + "?" + query.Encode()))
+	truncated := truncateSubscription(query)
+	if key == s.last {
+		return
+	}
+	now := time.Now()
+	l := accessLineFor(s.r, n, s.r.Pattern, query, status, 0, now, now)
+	l.Route += subscribeSuffix
+	l.Truncated = truncated
+	for _, h := range []*string{&l.UA, &l.Origin, &l.Referer} {
+		*h = (*h)[:min(len(*h), maxLoggedHeader)]
+	}
+	if s.p.offerAccess(l, now) {
+		s.last = key
+	}
+}
+
+// subscriptionQuery is a subscription as the query string that asks /v1/stream for the same. Boxes are clamped
+// to the globe, since a socket's are not checked against it, and sorted, so the same view always reads the same.
+func subscriptionQuery(boxes []bbox, mmsis, imos []uint32) url.Values {
+	q := url.Values{}
+	var bs []string
+	for _, b := range boxes {
+		lat, lon := func(v float64) float64 { return max(-90, min(90, v)) }, func(v float64) float64 { return max(-180, min(180, v)) }
+		bs = append(bs, coarseCoords(fmt.Sprintf("%g,%g,%g,%g", lat(b[0]), lon(b[1]), lat(b[2]), lon(b[3]))))
+	}
+	slices.Sort(bs)
+	if bs = slices.Compact(bs); len(bs) > 0 {
+		q["bbox"] = bs
+	}
+	for k, ids := range map[string][]uint32{"mmsi": mmsis, "imo": imos} {
+		ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+		var list []string
+		for _, id := range ids {
+			list = append(list, strconv.FormatUint(uint64(id), 10))
+		}
+		if len(list) > 0 {
+			q.Set(k, strings.Join(list, ","))
+		}
+	}
+	return q
+}
+
+// truncateSubscription cuts a subscription's query to what a line holds, and reports whether it cut any.
+func truncateSubscription(q url.Values) (cut bool) {
+	if bs := q["bbox"]; len(bs) > maxLoggedBoxes {
+		q["bbox"], cut = bs[:maxLoggedBoxes], true
+	}
+	for _, k := range []string{"mmsi", "imo"} {
+		if ids := strings.Split(q.Get(k), ","); len(ids) > maxLoggedVessels {
+			q.Set(k, strings.Join(ids[:maxLoggedVessels], ","))
+			cut = true
+		}
+	}
+	return cut
 }

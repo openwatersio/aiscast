@@ -100,7 +100,7 @@ To find the address behind load, take the busiest clients for the window from th
 
 ```sql
 SELECT client, net, sub, any_value(ua) AS ua, count(*) AS n, sum(ms) / 1000 AS busy_s, any_value(id) AS id
-FROM read_json_auto('access/v1/2026/10/02/*.gz') GROUP BY ALL ORDER BY busy_s DESC LIMIT 10;
+FROM read_json_auto('access/v1/2026/10/02/*.gz') WHERE route NOT LIKE '%#subscribe' GROUP BY ALL ORDER BY busy_s DESC LIMIT 10;
 ```
 
 Then look one of its request ids up on the box:

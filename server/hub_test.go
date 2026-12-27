@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ func testPipeline(t *testing.T) *Pipeline {
 	tokenAreaLimit = newLimiter("area", tokenAreaLimit.max)
 	anonTrackLimit = newLimiter("track", anonTrackLimit.max)
 	tileLimit = newLimiter("tiles", tileLimit.max)
+	subscriptionLogLimit = newLimiter("subscription_log", subscriptionLogLimit.max)
 	distinctTiles, distinctBoxes = newDistinctBudget("tiles", distinctTiles.max), newDistinctBudget("boxes", distinctBoxes.max)
 	return newPipeline(newArchive("", nil))
 }
@@ -627,6 +629,11 @@ func TestNMEAFeed(t *testing.T) {
 	if _, res, err := websocket.Dial(ctx, base, nil); err == nil || res == nil || res.StatusCode != 401 {
 		t.Errorf("tokenless caller accepted on /v1/nmea: %v", err)
 	}
+	for _, q := range []string{"NaN,10,60,11", "10,10,Inf,11"} {
+		if _, res, err := websocket.Dial(ctx, base+"?key="+feeder+"&bbox="+q, nil); err == nil || res == nil || res.StatusCode/100 != 4 {
+			t.Errorf("bbox=%s accepted on /v1/nmea: %v", q, err)
+		}
+	}
 	// a tokenless caller from a network that feeds by UDP has the feeder tier, raw feed included
 	for i := 0; i < feederMinEvents24h; i++ {
 		p.stations.event(&Event{Station: udpStation("127.0.0.1"), Source: udpStation("127.0.0.1"), Time: time.Now(), MMSI: 1})
@@ -749,6 +756,16 @@ func TestV1SSE(t *testing.T) {
 	}
 	if m := read(); m["type"] != "event" || m["mmsi"] != float64(227006760) {
 		t.Fatalf("want replayed event, got %v", m)
+	}
+}
+
+// An unrestricted caller has no area cap to stop a box that is not a number.
+func TestParseSubRefusesNonFiniteBoxes(t *testing.T) {
+	p := testPipeline(t)
+	for _, q := range []string{"NaN,10,60,11", "50,10,60,NaN", "NaN,NaN,NaN,NaN", "10,10,Inf,11"} {
+		if _, status, _ := p.parseSub(url.Values{"bbox": {q}}, &Claims{Role: "admin"}, true); status != 400 {
+			t.Errorf("bbox=%s: status %d, want 400", q, status)
+		}
 	}
 }
 
