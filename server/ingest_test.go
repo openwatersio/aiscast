@@ -253,6 +253,8 @@ func TestMultipartCarriesOnlyItsOwnSentences(t *testing.T) {
 	}{
 		{"stale fragment before a whole message", append([]string{stale}, seq9...), seq9},
 		{"fragments in reverse order", reversed, reversed},
+		{"the end of a longer message before a whole message", append([]string{nmeaSentence("AIVDM,3,3,9,B,000000,0")}, seq9...), seq9},
+		{"an impossible fragment number before a whole message", append([]string{nmeaSentence("AIVDM,2,3,9,B,000000,0")}, seq9...), seq9},
 	} {
 		p := testPipeline(t)
 		sub := p.subscribe()
