@@ -18,6 +18,7 @@ import {
 } from "./ais";
 import { GEAR_FILTER, MOVING_FILTER, STILL_FILTER } from "./vesselFilters";
 import { publicApiBase, type CoverageTiles } from "./api";
+import { creditHtml } from "./credits";
 import { coverageCellStations, coverageColor, coverageOpacity, coverageSummary, type CoverageMeasure } from "./coverage";
 import { reportError } from "./report";
 import type { BBox, Stream } from "./stream";
@@ -84,6 +85,8 @@ export interface MapController {
     breaks?: ReadonlySet<number>,
     /** How long a silence after the track, into the stream's positions, is drawn as the vessel unheard. */
     gap?: number,
+    /** The credits of the sources whose positions are drawn, shown beside the stream's own. */
+    credits?: string[],
   ): void;
   /**
    * Reveal the track as far as this moment and mark the vessel's position there. Null
@@ -536,6 +539,8 @@ export function createMap(
   // Bumped whenever the track is replaced, so the dashed line redraws for any new one: two
   // ranges thinned to the same point count and ending at the same report look alike otherwise.
   let historyRevision = 0;
+  // The credits of the sources the focused vessel's track draws, which the stream may never have heard.
+  let historyCredits: string[] = [];
   let historyTimes: number[] = [];
   let historyEnd = 0;
   let historyLive = true;
@@ -592,14 +597,7 @@ export function createMap(
 
   function updateAttribution() {
     if (attribution) map.removeControl(attribution);
-    const esc = (s: string) =>
-      s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-    const custom = ["Not for navigation", ...new Set(stream.credits.values())].map((s) =>
-      esc(s).replace(
-        /https?:\/\/[^\s)]+/g,
-        (u) => `<a href="${u}" rel="noopener">${u}</a>`,
-      ),
-    );
+    const custom = ["Not for navigation", ...new Set([...stream.credits.values(), ...historyCredits])].map(creditHtml);
     attribution = new maplibregl.AttributionControl({
       compact: true,
       customAttribution: custom,
@@ -1323,7 +1321,11 @@ export function createMap(
       ready = false;
       map.setStyle(BASEMAP[theme], { diff: false });
     },
-    setTrack(coords, times, live, breaks, gap = TRACK_GAP_MS) {
+    setTrack(coords, times, live, breaks, gap = TRACK_GAP_MS, credits = []) {
+      if (credits.join("\n") !== historyCredits.join("\n")) {
+        historyCredits = credits;
+        updateAttribution();
+      }
       historyBreaks = breaks;
       historyGap = gap;
       history = coords;
@@ -1417,6 +1419,10 @@ export function createMap(
         historyLive = true;
         historyBreaks = undefined;
         historyGap = TRACK_GAP_MS;
+        if (historyCredits.length) {
+          historyCredits = [];
+          updateAttribution();
+        }
         scrubAt = null;
       }
       focus = mmsi;

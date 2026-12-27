@@ -4,7 +4,7 @@ import { speedAt } from "../lib/ais";
 import { cn } from "../lib/cn";
 import { publicApiBase, storedToken, trackPath } from "../lib/api";
 import { useLive } from "../lib/live";
-import { earlier, later, rangeBounds, rangeLabel, timeTicks, TRACK_RANGES, utcMoment, type TrackRange, type TrackSpan } from "../lib/trackRange";
+import { atEarliest as pagedToEarliest, earlier, later, rangeBounds, rangeLabel, timeTicks, TRACK_RANGES, utcMoment, type TrackRange, type TrackSpan } from "../lib/trackRange";
 import type { LoadedTrack, TrackFailure } from "../lib/useTrack";
 import { IconButton } from "./ui/IconButton";
 import { Menu, MenuRadioGroup, MenuRadioItem } from "./ui/Menu";
@@ -37,7 +37,7 @@ export function VesselTrack({
   loading: boolean;
   failure: TrackFailure | undefined;
   range: TrackRange;
-  /** The earliest the network heard the vessel, before which there is nothing to page back to. */
+  /** The earliest the live record heard the vessel; the track adds how far back the archives reach. */
   firstSeen: number | undefined;
   onRangeChange(range: TrackRange): void;
 }) {
@@ -49,7 +49,7 @@ export function VesselTrack({
   // range is somewhere the reader asked to go, so the map goes there.
   useEffect(() => {
     if (!live) return;
-    live.ctl.setTrack(track?.coords ?? [], track?.times ?? [], track?.live ?? true, track?.breaks, track?.gap);
+    live.ctl.setTrack(track?.coords ?? [], track?.times ?? [], track?.live ?? true, track?.breaks, track?.gap, Object.values(track?.attribution ?? {}));
     if (track && !track.live) live.ctl.fitTrack();
   }, [live, track]);
   useEffect(() => live?.ctl.scrubTo(scrubAt), [live, scrubAt]);
@@ -77,9 +77,8 @@ export function VesselTrack({
     setScrubAt(null);
     onRangeChange(next);
   };
-  const { from } = rangeBounds(range);
-  // Before the vessel was first heard, an earlier page can only be empty.
-  const atEarliest = firstSeen != null && from <= firstSeen;
+  // Before the vessel's earliest report, live or archived, an earlier page can only be empty.
+  const atEarliest = pagedToEarliest(range, firstSeen, track?.trackFrom);
 
   const speeds = (track?.sog ?? []).filter((s): s is number => s != null);
   const avg = speeds.length ? speeds.reduce((a, b) => a + b, 0) / speeds.length : undefined;

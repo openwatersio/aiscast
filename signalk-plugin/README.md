@@ -32,7 +32,7 @@ Signal K App Store → `signalk-aiscast`, or `npm install signalk-aiscast` in `~
 MarineTraffic, AISHub, and similar networks take a receiving station's feed as NMEA 0183 over UDP. Register a station with the network, and it gives you a host and a port:
 
 - [MarineTraffic: My Stations](https://www.marinetraffic.com/en/users/my_account/stations/index)
-- [AISHub: Join Us](https://www.aishub.net/join-us)
+- [AISHub terms](https://www.aishub.net/terms)
 
 Add each one under Share → Also send to other AIS networks. Anything that listens for AIS on a UDP port works, such as OpenCPN on another computer.
 

@@ -61,7 +61,8 @@ func dmaSelect(from string) string {
 		if(Length IS NULL OR Length <= 0 OR Length > 1000, 0, toUInt16(round(Length))) AS length,
 		if(Width IS NULL OR Width <= 0 OR Width > 1000, 0, toUInt16(round(Width))) AS beam,
 		if(Draught IS NULL OR Draught <= 0 OR Draught > 50, 0, toUInt16(round(Draught * 10))) AS draught10,
-		if(Destination = 'Unknown', '', Destination) AS destination
+		if(Destination = 'Unknown', '', Destination) AS destination,
+		toUInt16(0) AS to_bow, toUInt16(0) AS to_stern, toUInt8(0) AS to_port, toUInt8(0) AS to_starboard, '' AS eta
 	FROM ` + from + `
 	SETTINGS input_format_skip_unknown_fields = 1`
 }

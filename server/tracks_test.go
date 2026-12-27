@@ -64,6 +64,10 @@ func (m *memCH) view(mmsi uint32, from, to time.Time) []trackPoint {
 	return own
 }
 
+func (m *memCH) archiveFrom(context.Context, uint32) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
+
 func (m *memCH) history(_ context.Context, mmsi uint32, from, to time.Time, step time.Duration, limit int, _ time.Time) ([]trackPoint, error) {
 	out := m.view(mmsi, from, to)
 	if ms := step.Milliseconds(); ms > 0 {
@@ -117,6 +121,7 @@ type testTrack struct {
 	} `json:"geometry"`
 	Properties struct {
 		From, To  string
+		TrackFrom string `json:"track_from"`
 		Points    int
 		Interval  int64
 		Truncated bool

@@ -176,6 +176,7 @@ func TestArchiveSweepSkipsOpenFiles(t *testing.T) {
 func TestLicenseAndAttribution(t *testing.T) {
 	cases := []struct{ source, license, attribution string }{
 		{"kystverket", "NLOD-2.0", ownCredit + ". " + attributions["kystverket"]},
+		{"aishub:history", "aishub-terms", ownCredit + ". Data: AISHub contributors (https://www.aishub.net)"},
 		{"station:ed25519:abc", "CC0-1.0", ownCredit},
 		{"udp:7f3a2b", "CC0-1.0", ownCredit},
 		{"mystery", "unspecified", ownCredit},

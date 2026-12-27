@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { earlier, later, rangeBounds, rangeLabel, timeTicks, utcMoment } from "./trackRange";
+import { atEarliest, earlier, later, rangeBounds, rangeLabel, timeTicks, utcMoment } from "./trackRange";
 
 const now = Date.UTC(2026, 8, 30, 14, 20);
 const utc = (d: number, h = 0) => Date.UTC(2026, 8, d, h);
@@ -19,6 +19,31 @@ describe("earlier and later", () => {
     expect(later({ span: 24, end: utc(29) }, now)).toEqual({ span: 24, end: utc(30) });
     expect(later({ span: 24, end: utc(30) }, now)).toEqual({ span: 24, end: null });
     expect(later({ span: 24, end: null }, now)).toEqual({ span: 24, end: null });
+  });
+});
+
+describe("atEarliest", () => {
+  // A page ending on the 20th covers the 19th, so it is the one holding a report at noon on the 19th.
+  const day = (d: number) => ({ span: 24 as const, end: utc(d) });
+  it("stops at the page holding the vessel's first_seen when no archive holds it", () => {
+    expect(atEarliest(day(21), utc(19, 12), undefined, now)).toBe(false);
+    expect(atEarliest(day(20), utc(19, 12), undefined, now)).toBe(true);
+    expect(atEarliest(day(20), undefined, undefined, now)).toBe(false);
+  });
+  it("pages on to where the archives begin, past first_seen, and stops there", () => {
+    const first = utc(29);
+    const archive = Date.UTC(2025, 9, 2, 8, 30);
+    expect(atEarliest({ span: 24, end: utc(20) }, first, archive, now)).toBe(false);
+    expect(atEarliest({ span: 24, end: Date.UTC(2025, 9, 4) }, first, archive, now)).toBe(false);
+    expect(atEarliest({ span: 24, end: Date.UTC(2025, 9, 3) }, first, archive, now)).toBe(true);
+  });
+  it("is not held back by an archive that starts after first_seen", () => {
+    expect(atEarliest(day(20), utc(19, 12), utc(25), now)).toBe(true);
+    expect(atEarliest(day(21), utc(19, 12), utc(25), now)).toBe(false);
+  });
+  it("reads the earliest report from the archives alone when first_seen is unknown", () => {
+    expect(atEarliest(day(20), undefined, utc(19, 12), now)).toBe(true);
+    expect(atEarliest(day(21), undefined, utc(19, 12), now)).toBe(false);
   });
 });
 

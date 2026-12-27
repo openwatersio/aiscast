@@ -250,6 +250,7 @@ export async function vesselsInArea(auth: ApiAuth, params: string): Promise<Vess
 
 export interface Track {
   type: "Feature";
+  attribution: Record<string, string>;
   /** A Point when the vessel was heard once in the range. */
   geometry: { type: "LineString"; coordinates: Array<[number, number]> } | { type: "Point"; coordinates: [number, number] } | null;
   properties: {
@@ -258,6 +259,8 @@ export interface Track {
     points: number;
     from: string;
     to: string;
+    /** The earliest report in the historical archives, whatever the range; absent when none holds the vessel. */
+    track_from?: string;
     /** Seconds between positions at most, the step the server thinned to; 0 is every position. */
     interval?: number;
     /** Positions that start a stretch after the vessel went unheard. */
