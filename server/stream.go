@@ -759,20 +759,26 @@ func (p *Pipeline) serveV1(w http.ResponseWriter, r *http.Request) {
 				}
 				now := time.Now()
 				src := stationSource(cl.Sub)
-				n, fed := 0, false
+				n, undecoded, fed := 0, 0, false
 				for _, line := range f.NMEA {
 					if n >= maxPublishFrame || (cl.Role != "peer" && !publishLimit.allow(cl.Sub)) { // a peer carries a whole network
 						p.refuse("publish", tierOf(cl))
 						break
 					}
-					p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true, Stations: cl.Role == "peer"})
+					taken, bad := p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: line, Buffered: f.Replay, Published: true, Stations: cl.Role == "peer"})
+					if !taken { // shutting down: left out of n, so a publisher that reads n keeps it
+						break
+					}
+					if bad {
+						undecoded++
+					}
 					n++
 					fed = fed || strings.TrimSpace(line) != ""
 				}
 				if fed { // every frame, so a station another client fed meanwhile shows this one again
 					p.names.noteFeed(src, "ws", client)
 				}
-				wsWriteJSON(ctx, c, map[string]any{"type": "ack", "n": n})
+				wsWriteJSON(ctx, c, map[string]any{"type": "ack", "n": n, "undecoded": undecoded})
 			case "register":
 				// In-band twin of POST /v1/keys, for clients that can't POST (sandboxed plugins). Mints a
 				// personal token and upgrades this connection in place, so no reconnect is needed.

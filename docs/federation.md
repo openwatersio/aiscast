@@ -111,7 +111,7 @@ For a node with the `peer` role, the peer files each sentence by its `s:`, so th
 
 For a node without that role, the peer files an `s:udp:...` or `s:mmsi:...` as the single station `peer:<sub>`, and every other `s:` as a path inside one receiver, `station:<sub>`. A node SHOULD tag a UDP sender by its address rather than by an MMSI its own-ship reports claim, since a sender can claim any MMSI.
 
-A frame may carry up to `publish_frame` sentences, from the welcome's limits. The peer drops any past that and counts only the ones it took in the `ack`. The node SHOULD batch sentences and SHOULD flush at least once a second. aiscast flushes at 500 sentences or every second.
+A frame may carry up to `publish_frame` sentences, from the welcome's limits. The peer drops any past that and counts only the ones it took in the `ack`, as `n`. aiscast adds `undecoded`, how many of the `n` it could not read as AIS: a bad checksum, text that is not an AIS sentence, or a payload that does not decode. A multipart message that does not decode counts once, on the sentence that completes it, and one still missing a part does not count. A sentence too old to serve live is archived without decoding its payload, so a bad payload there does not count either. The node SHOULD batch sentences and SHOULD flush at least once a second. aiscast flushes at 500 sentences or every second.
 
 ### What a node publishes
 

@@ -237,15 +237,15 @@ func (p *Pipeline) sourceAge(source string) time.Duration {
 
 var bootTime = time.Now()
 
-// Ingest archives a reception and feeds it to the pipeline.
-func (p *Pipeline) Ingest(rx Reception) {
-	var ok bool
-	if rx.RecvTime, ok = p.admit(rx.RecvTime); !ok {
-		return
+// Ingest archives a reception and feeds it to the pipeline. It reports whether the reception was taken, which it is
+// not once shutdown has begun, and whether a taken one could not be read, as ingestLine does.
+func (p *Pipeline) Ingest(rx Reception) (taken, undecoded bool) {
+	if rx.RecvTime, taken = p.admit(rx.RecvTime); !taken {
+		return false, false
 	}
 	defer p.release()
 	p.arch.write(rx)
-	p.ingestLine(rx)
+	return true, p.ingestLine(rx)
 }
 
 // admit holds the intake read lock for one reception, or refuses it once shutdown has begun, and
@@ -305,25 +305,33 @@ func addFragment(have []fragment, f fragment) []fragment {
 	return append(have, f)
 }
 
-// ingestLine parses one NMEA sentence (callers archive separately when the body isn't line-per-sentence).
-func (p *Pipeline) ingestLine(rx Reception) {
+// ingestLine parses one NMEA sentence (callers archive separately when the body isn't line-per-sentence). It reports
+// whether the sentence could not be read as AIS, for a publisher's ack. A fragment waiting for the rest of its
+// message, a backlog too old to emit, and a report that is read and then dropped, a corrupt base station report
+// included, are not that.
+func (p *Pipeline) ingestLine(rx Reception) (undecoded bool) {
 	line := strings.TrimSpace(rx.Body)
 	if line == "" {
-		return
+		return true
 	}
 	line = stripTrailingFields(line)
 	s, err := nmea.Parse(line)
 	if err != nil {
 		p.stats.parseErr.Add(1)
-		return
+		return true
 	}
 	vdm, ok := s.(nmea.VDMVDO)
 	if !ok {
-		return
+		return true
 	}
 	if st := tagTime(vdm.TagBlock.Time); rx.Buffered && !st.IsZero() && rx.RecvTime.Sub(st) > replayAge {
 		p.stats.replayed.Add(1)
-		return
+		return false
+	}
+	// The assembler ignores these without saying so. Kept as fragments, they would go out with the next message to
+	// use their sequence id.
+	if vdm.NumFragments < 1 || vdm.NumFragments > 9 || vdm.FragmentNumber < 1 || vdm.FragmentNumber > vdm.NumFragments {
+		return true
 	}
 	station := rx.Station
 	if vdm.TagBlock.Source != "" {
@@ -338,8 +346,8 @@ func (p *Pipeline) ingestLine(rx Reception) {
 	}
 	var sentences []string
 	// By type too, as the assembler keeps them: a station may send one message with its token as VDO and to its port,
-	// where it becomes VDM.
-	pk := fmt.Sprintf("%s\x00%s\x00%d\x00%s", station, vdm.Type, vdm.MessageID, vdm.Channel)
+	// where it becomes VDM. By length too: the end of a longer message whose start was lost is not part of this one.
+	pk := fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", station, vdm.Type, vdm.NumFragments, vdm.MessageID, vdm.Channel)
 	if vdm.NumFragments > 1 {
 		p.pending[pk] = addFragment(p.pending[pk], fragment{vdm.FragmentNumber, line})
 	}
@@ -355,12 +363,15 @@ func (p *Pipeline) ingestLine(rx Reception) {
 		}
 	}
 	p.mu.Unlock()
-	if err != nil || pkt == nil {
-		return
+	if err != nil {
+		return true
+	}
+	if pkt == nil { // a fragment, held for the rest
+		return false
 	}
 	if pkt.Packet == nil {
 		p.stats.decodeFail.Add(1)
-		return
+		return true
 	}
 
 	t := rx.RecvTime
@@ -423,6 +434,7 @@ func (p *Pipeline) ingestLine(rx Reception) {
 	// TAG s:self on an own-ship sentence is signalk-aiscast building reports from GPS on a boat with no
 	// transponder: not a VHF reception. VDO-only, so the tag cannot mislabel received traffic as synthesized.
 	p.emit(&Event{Time: t, RecvTime: rx.RecvTime, Source: source, Station: station, Channel: ch, Payload: pkt.Payload, Packet: pkt.Packet, Sentences: sentences, Synthesized: rx.Synthesized || vdm.Type == "VDO" && vdm.TagBlock.Source == "self", rebuilt: rx.Synthesized, Own: vdm.Type == "VDO", Sender: sender})
+	return false
 }
 
 // ingestPacket takes an already-decoded message from a non-NMEA source (Digitraffic JSON, a peer's structs).
