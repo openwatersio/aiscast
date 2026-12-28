@@ -309,9 +309,10 @@ A line holds:
 - `sub` and `role` of a token that verified. An anonymous request has neither.
 - `ua`, `origin`, and `referer` without its query, which can carry a token.
 - `distinct`: on a vessel tile, how many different tiles the address (an IPv4 address or an IPv6 /64) asked for in the last 8 to 10 minutes, this one included; on an area query below the feeder tier, to `/v1/vessels` or an `/mcp` area tool, how many different boxes. Tiles skip a token with `rpm` 0, as the tile rate limit does, and boxes skip any token with its own `rpm`, as the area limit does. A box counts as the cell holding its center on a grid scaled to the box, so panning around one area counts a few and a sweep counts one per box. The count is an estimate, with a standard error of about 2% at the budgets in `tiers.go`. An address past a budget is counted in `aiscast_distinct_over_total` and `aiscast_distinct_crossings_total`; nothing is refused.
-- `truncated`: on a [subscription](#subscriptions) that named more boxes or vessels than a line holds. `query` keeps the first of each in sorted order, so counts by area miss the rest.
+- `vessels`, `cells`, and `unplaced`: on a [subscription](#subscriptions) that named vessels, how many and where they were.
+- `truncated`: on a [subscription](#subscriptions) that named more boxes than a line holds, or more vessels than the server places. `query` keeps the first boxes in sorted order, and `cells` and `unplaced` count the vessels with the lowest numbers, so counts by area miss the rest.
 
-A line never holds a token, a full address, or a precise location. The bucket deletes hours after 90 days with a lifecycle rule; without a bucket, the sweep deletes them on disk at the same age. The full address is in Caddy's log on the box for under two weeks, joined by `id` ([deploy/README.md](deploy/README.md#access-logs)). Writing a line never holds up a request. When the writer falls behind, lines are dropped and counted in `aiscast_access_dropped_total`. The files load directly into DuckDB:
+A line never holds a token, a full address, or a precise location. A line for a stream never holds the MMSI or IMO numbers the stream named, for any tier. Other requests that name a vessel, such as `/v1/vessels?mmsi=`, keep the number. The bucket deletes hours after 90 days with a lifecycle rule; without a bucket, the sweep deletes them on disk at the same age. The full address is in Caddy's log on the box for under two weeks, joined by `id` ([deploy/README.md](deploy/README.md#access-logs)). Writing a line never holds up a request. When the writer falls behind, lines are dropped and counted in `aiscast_access_dropped_total`. The files load directly into DuckDB:
 
 ```sql
 SELECT route, count(*) AS n, quantile_cont(ms, 0.99) AS p99_ms, count(DISTINCT client) AS clients
@@ -320,9 +321,17 @@ FROM read_json_auto('access/v1/2026/10/02/*.gz') GROUP BY route ORDER BY n DESC;
 
 ### Subscriptions
 
-A subscription accepted on `/v0/stream`, `/v1/stream` (WebSocket or SSE), or `/v1/nmea` is a line whose `route` ends in `#subscribe`, such as `/v1/stream#subscribe`, so counts by route keep it apart from requests. It carries the stream's own `id`, `t` is when it started, and `ms` and `bytes` are 0. `query` holds the area and vessels asked for, whichever protocol asked, as the query string that asks `/v1/stream` for the same: `bbox`, rounded to 0.1° like any other, `mmsi`, and `imo`. An empty `query` is every vessel. On `/v0/stream` a vessel must match both `bbox` and `mmsi`; on `/v1/stream` either is enough. Boxes are clamped to the globe. `/v0/stream` and SSE put swapped corners in order; a `/v1/stream` WebSocket and `/v1/nmea` do not, so a swapped box, which matches nothing there, reads swapped here. Filters that do not name an area or a vessel, such as message types and `own`, are not kept.
+A subscription accepted on `/v0/stream`, `/v1/stream` (WebSocket or SSE), or `/v1/nmea` is a line whose `route` ends in `#subscribe`, such as `/v1/stream#subscribe`, so counts by route keep it apart from requests. It carries the stream's own `id`, `t` is when it started, and `ms` and `bytes` are 0. `query` holds the area asked for, whichever protocol asked, as the query string that asks `/v1/stream` for the same: `bbox`, rounded to 0.1° like any other.
 
-A refused subscription is not logged, nor is one that asks for the same as the stream's last line, nor the server's own health probe. The size of a line is capped (`maxLoggedBoxes`, `maxLoggedVessels`, and `maxLoggedHeader` in [access.go](access.go)), and a line whose boxes or vessels were cut to fit has `truncated` set. An address's subscriptions a minute are capped too (`httpPerMinute`), repeats included, since a socket can resubscribe as often as it likes. Those past the rate are not logged, and are counted in `aiscast_access_subscriptions_capped_total`.
+Vessels asked for by number are counted and not named:
+
+- `vessels`: how many MMSI and IMO numbers the subscription named, repeats left out.
+- `cells`: how many of them were in each 1° cell, by last known position when the subscription started. A cell is named by its south-west corner, so `"48,-124"` is 48 to 49° N, 123 to 124° W. An IMO number counts once, at the vessel most recently heard reporting it.
+- `unplaced`: how many have no known position. They may point to gaps in coverage.
+
+A line with neither a `query` nor `vessels` asked for every vessel. A line with `vessels` but neither `cells` nor `unplaced` was written when the vessel record could not be read. On `/v0/stream` a vessel must match both the area and the list, so a client that follows vessels may send a box covering the world; on `/v1/stream` either is enough. Boxes are clamped to the globe. `/v0/stream` and SSE put swapped corners in order; a `/v1/stream` WebSocket and `/v1/nmea` do not, so a swapped box, which matches nothing there, reads swapped here. Filters that do not name an area or a vessel, such as message types and `own`, are not kept.
+
+A refused subscription is not logged, nor is one that asks for the same as the stream's last line, nor the server's own health probe. The size of a line is capped (`maxLoggedBoxes`, `maxLoggedVessels`, and `maxLoggedHeader` in [access.go](access.go)), and a line that passed the cap on boxes or vessels has `truncated` set. An address's subscriptions a minute are capped too (`httpPerMinute`), repeats included, since a socket can resubscribe as often as it likes. Those past the rate are not logged, and are counted in `aiscast_access_subscriptions_capped_total`.
 
 One client can write many of these lines, as a map does when it is panned, so count clients and not lines:
 
@@ -333,6 +342,17 @@ FROM (SELECT sub, client, unnest(string_split(query, '&')) AS param
                      columns = {route: 'VARCHAR', sub: 'VARCHAR', client: 'VARCHAR', query: 'VARCHAR'})
       WHERE route LIKE '%#subscribe')
 WHERE param LIKE 'bbox=%' GROUP BY bbox ORDER BY clients DESC;
+```
+
+And by where the vessels they follow are:
+
+```sql
+SELECT cell, count(DISTINCT coalesce(sub, client)) AS clients
+FROM (SELECT sub, client, unnest(map_keys(cells)) AS cell
+      FROM read_json('access/v1/2026/12/*/*.gz', format = 'newline_delimited',
+                     columns = {route: 'VARCHAR', sub: 'VARCHAR', client: 'VARCHAR', cells: 'MAP(VARCHAR, BIGINT)'})
+      WHERE route LIKE '%#subscribe')
+GROUP BY cell ORDER BY clients DESC;
 ```
 
 The columns are named because a field no line has, such as `sub` when every caller was anonymous, is missing from an inferred schema. The [deploy workflow](../.github/workflows/ci.yml) subscribes to one box to check that the event stream is compressed, so leave that box out of any count of demand. The query shows it with one decimal place, as it does every box.

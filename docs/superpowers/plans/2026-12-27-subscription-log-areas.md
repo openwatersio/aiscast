@@ -172,8 +172,6 @@ FROM (SELECT sub, client, unnest(map_keys(cells)) AS cell, unnest(map_values(cel
 GROUP BY cell ORDER BY clients DESC;
 ```
 
-`vessels` there counts a vessel again each time a client resubscribes, so say to rank by `clients`.
-
 - [ ] **Step 2: Run both queries in DuckDB** on made-up lines: two clients in one cell, one client in two cells, and one line with only a `bbox`.
 Expected: the shared cell has 2 clients, and the bbox query still counts the `bbox` line.
 
