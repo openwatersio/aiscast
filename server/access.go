@@ -278,7 +278,19 @@ func (p *Pipeline) logAccess(r *http.Request, n *accessNote, route string, statu
 	if p.access.dir == "" {
 		return
 	}
-	p.offerAccess(accessLineFor(r, n, route, r.URL.Query(), status, bytes, start, end), end)
+	query := r.URL.Query()
+	dropVessels(route, query)
+	p.offerAccess(accessLineFor(r, n, route, query, status, bytes, start, end), end)
+}
+
+// dropVessels keeps the vessels a stream's URL names out of its line; other routes keep theirs.
+func dropVessels(route string, q url.Values) {
+	switch strings.TrimSuffix(route, subscribeSuffix) {
+	case "/v0/stream", "/v1/stream", "/v1/nmea":
+		for _, k := range []string{"mmsi", "imo", "eni"} {
+			q.Del(k)
+		}
+	}
 }
 
 // offerAccess drops a line, and says so, rather than make the request wait on the disk.

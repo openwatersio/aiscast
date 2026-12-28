@@ -677,6 +677,33 @@ func TestAccessLogNamesNoVessels(t *testing.T) {
 	}
 }
 
+// A stream's URL is logged when it closes, after its subscription's own line.
+func TestAccessLogStreamRequestNamesNoVessels(t *testing.T) {
+	p := testPipeline(t)
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	h := httpHandler(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, target := range []string{"/v1/stream?mmsi=257000001&bbox=59,10,60,11", "/v1/stream?imo=9241061", "/v1/nmea?bbox=1,1,2,2&mmsi=257000001", "/v0/stream?mmsi=257000001", "/v1/vessels?mmsi=257000001"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", target, nil).WithContext(ctx))
+	}
+	lines, _ := readAccess(t, p, dir)
+	requests := 0
+	for _, l := range lines {
+		named := strings.Contains(l.Query, "257000001") || strings.Contains(l.Query, "9241061")
+		if want := l.Route == "/v1/vessels"; named != want {
+			t.Errorf("%s?%s names a vessel: %v, want %v", l.Route, l.Query, named, want)
+		}
+		if !strings.HasSuffix(l.Route, subscribeSuffix) {
+			requests++
+		}
+	}
+	if requests != 5 {
+		t.Errorf("%d request lines, want 5", requests)
+	}
+}
+
 // The record answers for vessels the cache has dropped.
 func TestAccessLogPlacesVesselsFromTheRecord(t *testing.T) {
 	p := testPipeline(t)
