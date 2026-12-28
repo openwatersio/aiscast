@@ -98,7 +98,7 @@ Public access stays off: no r2.dev URL and no custom domain. The server's R2 tok
 
 Caddy's log keeps the vessel numbers in a request's URL, an SSE stream's among them.
 
-`aiscast convert-subscriptions` replaces the vessel numbers on stream lines already in the bucket with counts by cell ([server/README.md](../README.md#subscriptions)). It places vessels where they are when it runs, not where they were when the line was written. It skips an hour still on disk, says so, and exits 1, because the sweep would upload the original again. Running it twice does no harm. On the box:
+`aiscast convert-subscriptions` replaces the vessel numbers on stream lines already in the bucket with counts by cell ([server/README.md](../README.md#subscriptions)). It places vessels where they are when it runs, not where they were when the line was written. It skips an hour still on disk, says so, and exits 1, because the sweep would upload the original again. Any other failure also leaves the hour as it was. An hour cut off by a crash fails every time, so delete it or let it expire. A list that was cut to fit its line is counted as cut, with `truncated` still set. Running the command twice does no harm. On the box:
 
 ```sh
 systemd-run --pty --property=EnvironmentFile=/etc/aiscast.env --property=User=aiscast --property=WorkingDirectory=/var/lib/aiscast \

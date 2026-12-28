@@ -685,7 +685,7 @@ func TestAccessLogStreamRequestNamesNoVessels(t *testing.T) {
 	h := httpHandler(p)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, target := range []string{"/v1/stream?mmsi=257000001&bbox=59,10,60,11", "/v1/stream?imo=9241061", "/v1/nmea?bbox=1,1,2,2&mmsi=257000001", "/v0/stream?mmsi=257000001", "/v1/vessels?mmsi=257000001"} {
+	for _, target := range []string{"/v1/stream?mmsi=257000001&bbox=59,10,60,11", "/v1/stream?imo=9241061", "/v1/nmea?bbox=1,1,2,2&mmsi=257000001", "/v0/stream?mmsi=257000001", "/v1/stream/?mmsi=257000001", "/v1/vessels?mmsi=257000001"} {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", target, nil).WithContext(ctx))
 	}
 	lines, _ := readAccess(t, p, dir)
@@ -699,8 +699,8 @@ func TestAccessLogStreamRequestNamesNoVessels(t *testing.T) {
 			requests++
 		}
 	}
-	if requests != 5 {
-		t.Errorf("%d request lines, want 5", requests)
+	if requests != 6 {
+		t.Errorf("%d request lines, want 6", requests)
 	}
 }
 

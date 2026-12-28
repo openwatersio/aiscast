@@ -285,10 +285,10 @@ func (p *Pipeline) logAccess(r *http.Request, n *accessNote, route string, statu
 	p.offerAccess(accessLineFor(r, n, route, query, status, bytes, start, end), end)
 }
 
-// dropVessels keeps the vessels a stream's URL names out of its line; other routes keep theirs.
+// dropVessels keeps the vessels a stream's URL names out of its line. An unmatched route may be a mistyped stream.
 func dropVessels(route string, q url.Values) {
 	switch strings.TrimSuffix(route, subscribeSuffix) {
-	case "/v0/stream", "/v1/stream", "/v1/nmea":
+	case "/v0/stream", "/v1/stream", "/v1/nmea", "other":
 		for _, k := range []string{"mmsi", "imo", "eni"} {
 			q.Del(k)
 		}

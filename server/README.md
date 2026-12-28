@@ -312,7 +312,7 @@ A line holds:
 - `vessels`, `cells`, and `unplaced`: on a [subscription](#subscriptions) that named vessels, how many and where they were.
 - `truncated`: on a [subscription](#subscriptions) that named more boxes than a line holds, or more vessels than the server places. `query` keeps the first boxes in sorted order, and `cells` and `unplaced` count the vessels with the lowest numbers, so counts by area miss the rest.
 
-A line never holds a token, a full address, or a precise location. A line for a stream never holds the MMSI or IMO numbers the stream named, for any tier. Other requests that name a vessel, such as `/v1/vessels?mmsi=`, keep the number. The bucket deletes hours after 90 days with a lifecycle rule; without a bucket, the sweep deletes them on disk at the same age. The full address is in Caddy's log on the box for under two weeks, joined by `id` ([deploy/README.md](deploy/README.md#access-logs)). Writing a line never holds up a request. When the writer falls behind, lines are dropped and counted in `aiscast_access_dropped_total`. The files load directly into DuckDB:
+A line never holds a token, a full address, or a precise location. A line for a stream leaves out the MMSI and IMO numbers the stream asked for, for every tier, though its `referer` can be a page with a vessel's number in its path. Lines written before 2027 may hold the numbers. Other requests that name a vessel, such as `/v1/vessels?mmsi=`, keep the number. The bucket deletes hours after 90 days with a lifecycle rule; without a bucket, the sweep deletes them on disk at the same age. The full address is in Caddy's log on the box for under two weeks, joined by `id` ([deploy/README.md](deploy/README.md#access-logs)). Writing a line never holds up a request. When the writer falls behind, lines are dropped and counted in `aiscast_access_dropped_total`. The files load directly into DuckDB:
 
 ```sql
 SELECT route, count(*) AS n, quantile_cont(ms, 0.99) AS p99_ms, count(DISTINCT client) AS clients
@@ -326,7 +326,7 @@ A subscription accepted on `/v0/stream`, `/v1/stream` (WebSocket or SSE), or `/v
 Vessels asked for by number are counted and not named:
 
 - `vessels`: how many MMSI and IMO numbers the subscription named, repeats left out.
-- `cells`: how many of them were in each 1° cell, by last known position when the subscription started. A cell is named by its south-west corner, so `"48,-124"` is 48 to 49° N, 123 to 124° W. An IMO number counts once, at the vessel most recently heard reporting it.
+- `cells`: how many of them were in each 1° cell, by last known position when the subscription started. A cell is named by its south-west corner, so `"48,-124"` is 48 to 49° N, 123 to 124° W. An IMO number counts once, at the most recently heard vessel that reported it and has a position.
 - `unplaced`: how many have no known position. They may point to gaps in coverage.
 
 A line with neither a `query` nor `vessels` asked for every vessel. A line with `vessels` but neither `cells` nor `unplaced` was written when the vessel record could not be read. On `/v0/stream` a vessel must match both the area and the list, so a client that follows vessels may send a box covering the world; on `/v1/stream` either is enough. Boxes are clamped to the globe. `/v0/stream` and SSE put swapped corners in order; a `/v1/stream` WebSocket and `/v1/nmea` do not, so a swapped box, which matches nothing there, reads swapped here. Filters that do not name an area or a vessel, such as message types and `own`, are not kept.
