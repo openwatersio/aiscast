@@ -13,7 +13,7 @@ import {
   submitTarget,
   vesselPath,
 } from "../lib/ais";
-import { browserAuth, searchVessels, vesselsInArea, type VesselFeature } from "../lib/api";
+import { browserAuth, positionTime, searchVessels, vesselsInArea, type VesselFeature } from "../lib/api";
 import { useLive, useMapView, useNow, useStreamFrame } from "../lib/live";
 import { mediaKey, smallThumb } from "../lib/media";
 import { BROWSE } from "../lib/nav";
@@ -47,7 +47,7 @@ interface Row {
   sog?: number;
   kind?: string;
   shipType?: number;
-  seen: number;
+  positionAt: number;
   flag?: string;
   imo?: number;
   eni?: string;
@@ -66,7 +66,7 @@ function fromFeature(f: VesselFeature): Row {
     sog: p.sog,
     kind: p.kind,
     shipType: p.type,
-    seen: Date.parse(p.seen),
+    positionAt: positionTime(p),
     flag: p.flag,
     imo: p.imo,
     eni: p.eni,
@@ -363,8 +363,8 @@ function InView() {
     .sort(rowOrder(filters, origin))
     .map((r) => {
       const v = live?.stream.vessels.get(r.mmsi);
-      return v && v.seen > r.seen && v.lat != null && v.lon != null
-        ? { ...r, lat: v.lat, lon: v.lon, sog: v.sog, seen: v.seen }
+      return v && v.positionAt > r.positionAt && v.lat != null && v.lon != null
+        ? { ...r, lat: v.lat, lon: v.lon, sog: v.sog, positionAt: v.positionAt }
         : r;
     })
     .filter(passes);
@@ -422,7 +422,7 @@ function InView() {
 /** How results are ordered: by distance from the middle of the map, then the most recently heard. */
 function rowOrder(filters: SearchFilters, center: [number, number] | undefined): (a: Row, b: Row) => number {
   const nearest = sortOf(filters) === "nearest" && center != null;
-  return (a, b) => (nearest ? (distanceTo(center, a) ?? Infinity) - (distanceTo(center, b) ?? Infinity) : 0) || b.seen - a.seen;
+  return (a, b) => (nearest ? (distanceTo(center, a) ?? Infinity) - (distanceTo(center, b) ?? Infinity) : 0) || b.positionAt - a.positionAt;
 }
 
 function distanceTo(center: [number, number] | undefined, v: Row): number | undefined {
@@ -498,7 +498,7 @@ function ResultList({
             trailing={
               <span className="flex flex-col items-end">
                 {nm != null && <span>{formatDistance(nm)}</span>}
-                <span>{shortAge(Math.max(0, Math.round((now - v.seen) / 1000)))}</span>
+                <span>{shortAge(Math.max(0, Math.round((now - v.positionAt) / 1000)))}</span>
               </span>
             }
           />

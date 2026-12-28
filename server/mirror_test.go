@@ -29,8 +29,9 @@ func TestMirrorMatchesSQL(t *testing.T) {
 				v.Lat, v.Lon = r.Float64()*170-85, r.Float64()*360-180
 			}
 		}
-		v.Seen = now.Add(-time.Duration(order[i]) * 7 * time.Minute) // distinct, so SQLite's order has no ties
-		v.PosAt, v.Kind, v.ShipType, v.IMO = v.Seen, kinds[i%len(kinds)], uint8(i%100), uint32(9000000+i%500)
+		v.Seen = now.Add(-time.Duration(order[i]) * 7 * time.Minute)     // distinct, so SQLite's order has no ties
+		v.PosAt = v.Seen.Add(-time.Duration(r.IntN(5)) * 20 * time.Hour) // static messages since, for most
+		v.Kind, v.ShipType, v.IMO = kinds[i%len(kinds)], uint8(i%100), uint32(9000000+i%500)
 		v.Class = []string{"", "A", "B"}[i%3]
 		v.Sog, v.NavStatus = []float64{0, 0.5, 4, 12, 102.3}[i%5], uint8([]int{0, 1, 5, 15}[i%4])
 		v.ETA, v.Dim = ais.FieldETA{Month: uint8(1 + i%12), Day: uint8(1 + i%28), Hour: uint8(i % 24), Minute: uint8(i % 60)}, ais.FieldDimension{A: uint16(i % 90), B: 10, C: 4, D: 4}
@@ -53,12 +54,12 @@ func TestMirrorMatchesSQL(t *testing.T) {
 	for name, q := range map[string]recordQuery{
 		"everything":          {},
 		"since":               {since: now.Add(-24 * time.Hour)},
-		"since and before":    {since: now.Add(-7 * 24 * time.Hour), before: now.Add(-30 * time.Minute), hasPos: true},
+		"placed in a window":  {placedSince: now.Add(-7 * 24 * time.Hour), placedBefore: now.Add(-30 * time.Minute), hasPos: true},
 		"small box":           {boxes: []bbox{{58, 6, 59, 8}}, hasPos: true},
 		"small box, limited":  {boxes: []bbox{{57, 5, 62, 12}}, hasPos: true, limit: 50},
 		"two boxes":           {boxes: []bbox{{57, 5, 59, 8}, {58, 7, 62, 12}}, hasPos: true},
 		"world box":           {boxes: []bbox{{-90, -180, 90, 180}}, hasPos: true, since: now.Add(-72 * time.Hour)},
-		"area rules":          {boxes: []bbox{{57, 5, 62, 12}}, since: now.Add(-areaWindow), before: now.Add(-vesselTTL), hasPos: true, filter: rules(""), now: now},
+		"area rules":          {boxes: []bbox{{57, 5, 62, 12}}, placedSince: now.Add(-areaWindow), placedBefore: now.Add(-vesselTTL), hasPos: true, filter: rules(""), now: now},
 		"kind filter":         {boxes: []bbox{{57, 5, 62, 12}}, hasPos: true, filter: rules("kind=aton,base&max_age_moving=all"), now: now},
 		"type and class":      {hasPos: true, filter: rules("type=10-40,70&class=B&max_age_moving=all"), now: now},
 		"min_sog":             {hasPos: true, filter: rules("min_sog=1&max_age_moving=all"), now: now},

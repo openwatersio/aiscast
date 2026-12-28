@@ -68,6 +68,9 @@ export interface VesselProps {
   first_seen?: string;
   /** The town or region nearest the position, on search results and /v1/vessels/{mmsi}. */
   near?: string;
+  /** When the position was reported. */
+  position_at?: string;
+  /** When the vessel was last heard, by any message: static data can be weeks newer than the position. */
   seen: string;
   source: string;
   station: string;
@@ -79,6 +82,9 @@ export interface VesselProps {
   /** Each contributing source's credit, license, and its page for this vessel, or its public search. */
   sources?: Record<string, SourceRef>;
 }
+
+/** When the vessel was where it is shown, in ms. Without a position, when it was last heard. */
+export const positionTime = (p: Pick<VesselProps, "position_at" | "seen">): number => Date.parse(p.position_at ?? p.seen);
 
 /**
  * The vessel as registered, merged per field from the enrichment sources: a flag state outranks

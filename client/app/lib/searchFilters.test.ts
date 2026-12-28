@@ -60,31 +60,31 @@ describe("areaParams", () => {
 });
 
 describe("filterTest", () => {
-  const seen = now.getTime();
+  const positionAt = now.getTime();
   it("matches type ranges and the heard window", () => {
     const test = filterTest({ ...NO_FILTERS, type: "Tugs & pilots", heard: "today" }, now);
-    expect(test({ kind: "vessel", shipType: 52, seen })).toBe(true);
-    expect(test({ kind: "vessel", shipType: 31, seen })).toBe(true);
-    expect(test({ kind: "vessel", shipType: 80, seen })).toBe(false);
-    expect(test({ kind: "vessel", shipType: 50, seen: new Date(2026, 8, 29, 23).getTime() })).toBe(false);
-    expect(test({ kind: "vessel", seen })).toBe(false);
+    expect(test({ kind: "vessel", shipType: 52, positionAt })).toBe(true);
+    expect(test({ kind: "vessel", shipType: 31, positionAt })).toBe(true);
+    expect(test({ kind: "vessel", shipType: 80, positionAt })).toBe(false);
+    expect(test({ kind: "vessel", shipType: 50, positionAt: new Date(2026, 8, 29, 23).getTime() })).toBe(false);
+    expect(test({ kind: "vessel", positionAt })).toBe(false);
   });
   it("keeps a ship type to vessels: a net buoy sending fishing's 30 is gear, not a fishing boat", () => {
     const test = filterTest({ ...NO_FILTERS, type: "Fishing" }, now);
-    expect(test({ kind: "vessel", shipType: 30, seen })).toBe(true);
-    expect(test({ kind: "gear", shipType: 30, seen })).toBe(false);
-    expect(test({ kind: "aton", shipType: 30, seen })).toBe(false);
+    expect(test({ kind: "vessel", shipType: 30, positionAt })).toBe(true);
+    expect(test({ kind: "gear", shipType: 30, positionAt })).toBe(false);
+    expect(test({ kind: "aton", shipType: 30, positionAt })).toBe(false);
     expect(new URLSearchParams(filterParams({ ...NO_FILTERS, type: "Fishing" }, now)).get("kind")).toBe("vessel");
     expect(new URLSearchParams(filterParams(NO_FILTERS, now)).get("kind")).toBeNull();
   });
   it("keeps to the view's boxes", () => {
     const view = { boxes: [[38, -77, 39, -76]] as Array<[number, number, number, number]> };
     const test = filterTest({ ...NO_FILTERS, where: "view" }, now, 1, view);
-    expect(test({ seen, lat: 38.5, lon: -76.5 })).toBe(true);
-    expect(test({ seen, lat: 40, lon: -76.5 })).toBe(false);
-    expect(test({ seen })).toBe(false);
+    expect(test({ positionAt, lat: 38.5, lon: -76.5 })).toBe(true);
+    expect(test({ positionAt, lat: 40, lon: -76.5 })).toBe(false);
+    expect(test({ positionAt })).toBe(false);
   });
   it("passes everything without filters", () => {
-    expect(filterTest(NO_FILTERS, now)({ seen: 0 })).toBe(true);
+    expect(filterTest(NO_FILTERS, now)({ positionAt: 0 })).toBe(true);
   });
 });

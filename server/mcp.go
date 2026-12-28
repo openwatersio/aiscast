@@ -23,7 +23,7 @@ import (
 
 // mcpVersion is the tool-set version clients see; server.json at the repo root carries the same number
 // and the two are checked against each other in mcp_test.go. Bump on any change to a tool or its schema.
-const mcpVersion = "0.20.0"
+const mcpVersion = "0.21.0"
 
 const (
 	mcpDefaultLimit    = 50  // rows per call unless asked; ~120 B of JSON each keeps a page under 10k tokens
@@ -37,7 +37,7 @@ const (
 const mcpInstructions = `Open Waters AIS (https://openwaters.io/ais/) is the open AIS network: live vessel positions from government feeds, partner aggregates, and volunteer receivers, deduplicated into one picture.
 
 - Live terrestrial coverage is strongest in the Nordics and wherever volunteer receivers are; elsewhere positions come from partner aggregates, mostly AISHub, which runs about a minute behind. get_coverage reports each source's current delay, also published at https://ais.openwaters.io/v1/stats. A region without reports may have gaps in coverage.
-- A position is the last report heard. find_vessels_in_area and find_vessels_near return vessels heard in the last 30 minutes. get_vessels and search_vessels_by_name also find vessels heard earlier, with the last position the network heard from them. Each row's seen and age_s give the time and age of its last report.
+- A position is the last one heard. find_vessels_in_area and find_vessels_near return vessels whose position was heard in the last 30 minutes. get_vessels and search_vessels_by_name also find vessels heard earlier, with the last position the network heard from them. Each row's position_at and position_age_s give the time and age of its position. seen and age_s give those of the last message of any kind, which can be static data heard long after the position.
 - Destination, ETA, draught, dimensions, call sign, and IMO come from a vessel's static data, which it sends every six minutes, so a vessel heard for the first time may lack them. Flag comes from the MMSI's maritime identification digits and is present when those are known. The ETA gives the month and day of the next expected arrival, without a year.
 - Anonymous calls may cover 100 square degrees and look up 10 vessels by MMSI per call. A free personal token from ` + mcpTokenURL + `, sent as an Authorization: Bearer header, raises that to 400 square degrees and 50 vessels. A tool says so when a call exceeds its limit, with how long until the limit allows it. A caller that keeps calling past a limit is refused every request for a penalty that grows with each repeat, from one minute to a day; the refusal gives the time left.
 - Looking vessels up by IMO number needs a feeder or partner token; every tier sees the IMO in the vessels it gets back. A feeder token is a personal token whose station feeds the network. One IMO can be reported by several vessels: a ship that changed flag keeps its IMO under a new MMSI, and some vessels send placeholder numbers such as 1234567.
@@ -134,7 +134,7 @@ func newMCPService(p *Pipeline) *mcpService {
 		Description: "Last known position and particulars of specific vessels by MMSI (Maritime Mobile Service Identity), or by IMO number with a feeder or partner token, or by ENI (the eight-digit European number of an inland vessel) with or without a token: the last report heard for each, however long ago, with destination, ETA, draught, and dimensions once its static data has been heard, and which identifiers match no vessel the network has heard. A vessel whose IMO number has a Wikidata item also carries its type, builder, year built, tonnage, registered dimensions, registry, home port, owner, operator, former names, and Wikipedia and Commons links from there, and a documented US vessel its service type, status, official number, registered dimensions, and tonnage from the US Coast Guard."},
 		p.mcpGetVessels)
 	mcp.AddTool(s, &mcp.Tool{Name: "find_vessels_in_area", Title: "Vessels in an area", Annotations: ro("Vessels in an area"),
-		Description: "Vessels currently inside a latitude/longitude bounding box, newest report first, with optional kind and ship-type filters. Anonymous calls may cover 100 square degrees per call."},
+		Description: "Vessels currently inside a latitude/longitude bounding box, by a position heard in the last 30 minutes, most recently heard first, with optional kind and ship-type filters. Anonymous calls may cover 100 square degrees per call."},
 		p.mcpFindInArea)
 	mcp.AddTool(s, &mcp.Tool{Name: "find_vessels_near", Title: "Vessels near a point or vessel", Annotations: ro("Vessels near a point or vessel"),
 		Description: "Vessels within a radius (default 10 NM, maximum 50) of a point or of another vessel's last known position, nearest first, each with distance and bearing from the centre."},
@@ -212,7 +212,9 @@ type mcpVessel struct {
 	Draught       *float64             `json:"draught,omitempty" jsonschema:"maximum static draught, metres; never for gear"`
 	Length        *uint16              `json:"length,omitempty" jsonschema:"overall length, metres; never for gear, whose size is a placeholder"`
 	Beam          *uint16              `json:"beam,omitempty" jsonschema:"beam, metres; never for gear"`
-	Seen          string               `json:"seen" jsonschema:"time of the last message heard, RFC 3339 UTC"`
+	PositionAt    string               `json:"position_at,omitempty" jsonschema:"time the position was reported, RFC 3339 UTC; absent when no position has been heard"`
+	PositionAgeS  *int64               `json:"position_age_s,omitempty" jsonschema:"seconds since position_at"`
+	Seen          string               `json:"seen" jsonschema:"time of the last message of any kind, RFC 3339 UTC; it can be static data heard long after the position"`
 	AgeS          int64                `json:"age_s" jsonschema:"seconds since seen"`
 	Source        string               `json:"source" jsonschema:"feed or station kind the last message came from"`
 	Station       string               `json:"station"`
@@ -245,6 +247,7 @@ func mcpRow(mmsi uint32, v *vessel, now time.Time) mcpVessel {
 	}
 	if v.HasPos {
 		r.Lat, r.Lon = mcpPtr(v.Lat), mcpPtr(v.Lon)
+		r.PositionAt, r.PositionAgeS = v.PosAt.UTC().Format(time.RFC3339), mcpPtr(max(int64(now.Sub(v.PosAt).Seconds()), 0))
 	}
 	if v.Cog < 360 {
 		r.Cog = mcpPtr(v.Cog)
@@ -323,13 +326,14 @@ func (p *Pipeline) mcpWithRecord(now time.Time, rows []mcpVessel, want map[uint3
 	return rows, nil
 }
 
-// mcpCollectIn is mcpCollect over the vessels positioned inside boxes, found through the spatial index.
+// mcpCollectIn is mcpCollect over the vessels placed inside boxes in the last 30 minutes, found through the spatial
+// index. Static messages alone keep a vessel cached, so the cache also holds older positions.
 func (p *Pipeline) mcpCollectIn(now time.Time, boxes []bbox, keep func(uint32, *vessel) bool) []mcpVessel {
 	var rows []mcpVessel
 	p.vmu.RLock()
 	defer p.vmu.RUnlock()
 	p.vesselsIn(boxes, func(mmsi uint32, v *vessel) {
-		if keep(mmsi, v) {
+		if now.Sub(v.PosAt) <= vesselTTL && keep(mmsi, v) {
 			rows = append(rows, mcpRow(mmsi, v, now))
 		}
 	})

@@ -101,6 +101,30 @@ test("a fleet vessel whose report has no name links its bare MMSI, and one never
   await expect(page.getByRole("link", { name: "Carnival Breeze" })).toHaveAttribute("href", "/ais/vessels/354842000-carnival-breeze");
 });
 
+test("a position from days ago shows its own age, however fresh the vessel's static data", async ({ page }) => {
+  const mmsi = 311001595;
+  await page.route(`${API}/v1/vessels/*`, (route) =>
+    route.request().url().endsWith(`/${mmsi}`)
+      ? route.fulfill({
+          headers: { "access-control-allow-origin": "*" },
+          json: {
+            type: "Feature",
+            id: mmsi,
+            geometry: { type: "Point", coordinates: [-80, 25] },
+            properties: { mmsi, position_at: new Date(Date.now() - 9 * 86400_000).toISOString(), seen: new Date().toISOString(), source: "barentswatch", station: "barentswatch/satellite", msg_type: "ShipStaticData" },
+          },
+        })
+      : route.fulfill({ status: 404, json: {}, headers: { "access-control-allow-origin": "*" } }),
+  );
+  await page.route("**/ais/vessels/media/*", (route) => route.fulfill({ json: { photos: [], links: {} } }));
+  await page.goto("/ais/fleets/cruise-ships/carnival");
+  const card = page.locator("li", { has: page.getByRole("link", { name: "Carnival Adventure" }) }).last();
+  await expect(card).toContainText("9d ago");
+  await page.getByRole("link", { name: "Carnival Adventure" }).click();
+  await expect(page).toHaveURL(new RegExp(`/ais/vessels/${mmsi}`));
+  await expect(page.getByText("9 days ago")).toBeVisible();
+});
+
 test("ferry fleets reject a reused radio and unrelated ferry membership cards", async ({ page }) => {
   await page.route(`${API}/v1/vessels/366929710`, (route) => route.fulfill({
     headers: { "access-control-allow-origin": "*" },

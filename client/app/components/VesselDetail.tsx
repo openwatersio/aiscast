@@ -15,7 +15,7 @@ import {
   vesselDimensions,
   vesselPath,
 } from "../lib/ais";
-import { publicApiBase, type SourceRef, type VesselFeature, type VesselParticulars } from "../lib/api";
+import { positionTime, publicApiBase, type SourceRef, type VesselFeature, type VesselParticulars } from "../lib/api";
 import { useLive, useLiveVessel, type Live } from "../lib/live";
 import { DEVELOPERS, SIGNALK_PLUGIN, WIKIDATA_GUIDE } from "../lib/links";
 import { SITE } from "../lib/meta";
@@ -68,8 +68,8 @@ export function VesselDetail({
   const { track, loading: trackLoading, failure: trackFailure } = useTrack(mmsi, trackRange);
 
   const p = feature?.properties;
-  const recordSeen = p ? Date.parse(p.seen) : 0;
-  const fresher = heard && heard.lat != null && heard.seen > recordSeen ? heard : undefined;
+  const recordAt = p && feature?.geometry ? positionTime(p) : 0;
+  const fresher = heard && heard.lat != null && heard.positionAt > recordAt ? heard : undefined;
 
   const name = p?.name ?? heard?.name;
   const kind = p?.kind ?? heard?.kind;
@@ -81,7 +81,7 @@ export function VesselDetail({
   const [recordLon, recordLat] = feature?.geometry?.coordinates ?? [];
   const lat = fresher?.lat ?? recordLat ?? heard?.lat;
   const lon = fresher?.lon ?? recordLon ?? heard?.lon;
-  const seen = fresher?.seen ?? (recordSeen || heard?.seen);
+  const positionAt = fresher?.positionAt ?? (recordAt || heard?.positionAt);
   const sog = fresher ? fresher.sog : (p?.sog ?? heard?.sog);
   const cog = fresher ? fresher.cog : (p?.cog ?? heard?.cog);
   const heading = fresher ? fresher.heading : (p?.heading ?? heard?.heading);
@@ -134,6 +134,7 @@ export function VesselDetail({
         heading: p.heading,
         navStatus: p.nav_status,
         seen: Date.parse(p.seen),
+        positionAt: positionTime(p),
         source: p.source,
         station: p.station,
       });
@@ -213,9 +214,9 @@ export function VesselDetail({
         <Section
           label="Last position"
           aside={
-            seen ? (
-              <time dateTime={new Date(seen).toISOString()} title={new Date(seen).toISOString()} suppressHydrationWarning>
-                {relativeTime(new Date(seen))}
+            positionAt ? (
+              <time dateTime={new Date(positionAt).toISOString()} title={new Date(positionAt).toISOString()} suppressHydrationWarning>
+                {relativeTime(new Date(positionAt))}
               </time>
             ) : undefined
           }
