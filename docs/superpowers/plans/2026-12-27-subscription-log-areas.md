@@ -193,6 +193,6 @@ These change production, so each needs @clarkbw's go-ahead when the time comes.
 - [ ] Wait 3 hours, then run `aiscast convert-subscriptions -from 2026-12-27T12 -to <the deploy's hour> -dry-run` on the box, and again without `-dry-run`.
 - [ ] Run it a third time with `-dry-run`. It should report no lines to change.
 - [ ] Rewritten objects would outlive 90 days by the days since they were written. For each converted day, add a rule such as `wrangler r2 bucket lifecycle add ais-access subscriptions-2026-12-27 access/v1/2026/12/27/ --expire-date 2027-03-27`.
-- [ ] Open the issue for `/v1/vessels?mmsi=` and other ordinary requests, and note this rule on draft PR #380.
+- [ ] Open the issue for `/v1/vessels?mmsi=` and other ordinary requests.
 
 Stream request lines from before #507 can also hold vessel numbers in an SSE URL. The conversion leaves them, and they expire within 90 days.

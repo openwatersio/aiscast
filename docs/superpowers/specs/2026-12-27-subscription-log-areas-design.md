@@ -49,7 +49,3 @@ We log stream subscriptions to learn where people want coverage. The vessel numb
 - If the vessel record can't be read, the line has `vessels` without `cells` or `unplaced`.
 - A stream still logs again when its list changes. That comparison uses a hash held in memory and never written.
 - Converted lines place vessels where they are when the conversion runs, not where they were when the line was written.
-
-## Affects
-
-Draft PR #380 sends subscription telemetry, MMSI and IMO numbers included, to Loki. It needs the same rule before it merges.
