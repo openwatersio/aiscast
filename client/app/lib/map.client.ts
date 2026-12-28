@@ -61,7 +61,7 @@ const NEARBY_ZOOM = 5;
 /** With nowhere to place the visitor, the whole world, drawn from tiles. */
 const WORLD_VIEW = { center: [0, 25] as [number, number], zoom: 1.5 };
 
-/** Seconds since the last report at which a vessel fades, and fades further. */
+/** Seconds since its position was reported at which a vessel fades, and fades further. */
 const FADE_STEPS = [600, 3600] as const;
 
 export interface MapController {
@@ -155,7 +155,7 @@ export interface SearchResult {
   kind?: string;
   shipType?: number;
   sog?: number;
-  seen: number;
+  positionAt: number;
 }
 
 function shipIcon(): ImageData {
@@ -369,7 +369,7 @@ export function createMap(
   };
 
   // One style for both sources, so a vessel looks the same whether its tile or the stream is
-  // drawing it. Both carry kind, type, hdg and age_s; shipClass() is written out here because
+  // drawing it. Both carry kind, type, hdg and position_age_s; shipClass() is written out here because
   // the tiles carry no class.
   const type: any = ["to-number", ["get", "type"], 0];
   const classExpr: any = [
@@ -398,7 +398,8 @@ export function createMap(
     "case",
     ["boolean", ["get", "focused"], false],
     1,
-    ["step", ["get", "age_s"], 1, FADE_STEPS[0], 0.65, FADE_STEPS[1], 0.4],
+    // age_s for a tile from a server that does not send position_age_s yet.
+    ["step", ["coalesce", ["get", "position_age_s"], ["get", "age_s"]], 1, FADE_STEPS[0], 0.65, FADE_STEPS[1], 0.4],
   ];
   // A tile's copy of a vessel the stream is drawing is hidden, not removed: tiles cannot be
   // edited, but feature state can be set on them by id, and it survives a tile reload.
@@ -508,13 +509,13 @@ export function createMap(
       const ahead = at ? history[Math.min(at.index + 1, history.length - 1)] : undefined;
       const hdg =
         at && ahead ? bearing(history[at.index] ?? at.point, ahead) : (v.heading ?? v.cog);
-      const ageS = at ? 0 : (now - v.seen) / 1000;
+      const ageS = at ? 0 : (now - v.positionAt) / 1000;
       const properties: Record<string, unknown> = {
         mmsi,
         kind: v.kind,
         // The fade step rather than the age, so a feature changes only when it crosses one
         // and the diff sent to the map stays small.
-        age_s: ageS < FADE_STEPS[0] ? 0 : ageS < FADE_STEPS[1] ? FADE_STEPS[0] : FADE_STEPS[1],
+        position_age_s: ageS < FADE_STEPS[0] ? 0 : ageS < FADE_STEPS[1] ? FADE_STEPS[0] : FADE_STEPS[1],
         focused: mmsi === focus,
       };
       if (v.name) properties.name = v.name;
@@ -829,7 +830,7 @@ export function createMap(
             shipType: p.type as number | undefined,
             sog: p.sog as number | undefined,
             cog: p.cog as number | undefined,
-            seen: Date.now() - Number(p.age_s ?? 0) * 1000,
+            positionAt: Date.now() - Number(p.position_age_s ?? p.age_s ?? 0) * 1000,
             lon: f.geometry.coordinates[0],
             lat: f.geometry.coordinates[1],
           }
@@ -854,7 +855,7 @@ export function createMap(
 
     const age = el.appendChild(document.createElement("div"));
     age.className = "meta";
-    const secs = Math.max(0, Math.round((Date.now() - v.seen) / 1000));
+    const secs = Math.max(0, Math.round((Date.now() - v.positionAt) / 1000));
     age.textContent = `${v.name ? `MMSI ${mmsi} · ` : ""}${secs < 60 ? `${secs}s` : `${Math.round(secs / 60)} min`} ago`;
 
     hover.setLngLat([v.lon!, v.lat!]).setDOMContent(el).addTo(map);
@@ -894,7 +895,7 @@ export function createMap(
           ...(r.name ? { name: r.name } : {}),
           ...(r.shipType ? { type: r.shipType } : {}),
           ...(r.sog != null ? { sog: r.sog } : {}),
-          age_s: Math.max(0, (now - r.seen) / 1000),
+          position_age_s: Math.max(0, (now - r.positionAt) / 1000),
         },
       })),
     };
@@ -1339,7 +1340,7 @@ export function createMap(
       // keeps whichever is newer, so this is the same merge any late report gets.
       const last = coords[coords.length - 1];
       if (live && focus && last && endedAt) {
-        stream.seed({ mmsi: focus, seen: endedAt, lon: last[0], lat: last[1] });
+        stream.seed({ mmsi: focus, seen: endedAt, positionAt: endedAt,lon: last[0], lat: last[1] });
       }
       render();
     },

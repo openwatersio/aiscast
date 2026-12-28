@@ -397,9 +397,9 @@ func (p *Pipeline) updateVessel(ev *Event) {
 		(created && v.Kind == "vessel" || u.Name != "" || u.ShipType != 0 || u.Length > 0 || u.Beam > 0 || hasPos && isBeaconMMSI(ev.MMSI)) {
 		v.Kind = derivedKind(ev.MMSI, v)
 	}
-	ev.Name, ev.Lat, ev.Lon, ev.HasPos = v.Name, v.Lat, v.Lon, v.HasPos
+	ev.Name, ev.Lat, ev.Lon, ev.HasPos, ev.PosAt = v.Name, v.Lat, v.Lon, v.HasPos, v.PosAt
 	if stale && hasPos { // the event still carries its own position; only the cache ignores it
-		ev.Lat, ev.Lon = u.Lat, u.Lon
+		ev.Lat, ev.Lon, ev.PosAt = u.Lat, u.Lon, ev.Time
 	}
 	if p.dirty != nil {
 		p.dirty[ev.MMSI] = struct{}{}
@@ -513,7 +513,8 @@ type vesselProps struct {
 	MsgType     string   `json:"msg_type"`
 	Name        string   `json:"name,omitempty"`
 	NavStatus   *uint8   `json:"nav_status,omitempty"`
-	Near        string   `json:"near,omitempty"` // the place nearest the position, on searches and /v1/vessels/{mmsi}
+	Near        string   `json:"near,omitempty"`        // the place nearest the position, on searches and /v1/vessels/{mmsi}
+	PositionAt  string   `json:"position_at,omitempty"` // when the position was reported; seen also moves on static messages
 	Seen        string   `json:"seen"`
 	Sog         *float64 `json:"sog,omitempty"`
 	Source      string   `json:"source"`
@@ -536,6 +537,9 @@ func (v *vessel) feature(mmsi uint32) vesselFeature {
 		Source: v.Source, Station: v.Station, MsgType: v.MsgType,
 		Name: v.Name, Type: v.ShipType, Flag: servedFlag(mmsi, v.Kind), IMO: v.IMO, CallSign: v.CallSign, ENI: v.ENI,
 		Destination: v.Destination, ETA: etaString(v.ETA),
+	}
+	if v.HasPos {
+		props.PositionAt = v.PosAt.UTC().Format(time.RFC3339)
 	}
 	if hasHull(v.Kind) {
 		props.Draught, props.Length, props.Beam = v.Draught, v.Length, v.Beam
@@ -679,7 +683,7 @@ func (p *Pipeline) serveVessels(w http.ResponseWriter, r *http.Request) {
 }
 
 // recordVessels reads what the record holds for a request: every followed vessel, and, for a deep request,
-// vessels last heard inside the boxes more than 30 minutes ago. more reports that the box query stopped at
+// vessels last placed inside the boxes more than 30 minutes ago. more reports that the box query stopped at
 // recordLimit.
 func (p *Pipeline) recordVessels(s *v1Sub, rules *ageRules, deep bool, now time.Time) (_ []record, more bool, _ error) {
 	var recs []record
@@ -689,7 +693,7 @@ func (p *Pipeline) recordVessels(s *v1Sub, rules *ageRules, deep bool, now time.
 			followed = append(followed, m)
 		}
 		age, vf := rules.rule(true)
-		rs, err := p.store.find(recordQuery{mmsis: followed, since: since(now, age), hasPos: true, filter: vf, now: now})
+		rs, err := p.store.find(recordQuery{mmsis: followed, placedSince: since(now, age), hasPos: true, filter: vf, now: now})
 		if err != nil {
 			return nil, false, err
 		}
@@ -697,7 +701,7 @@ func (p *Pipeline) recordVessels(s *v1Sub, rules *ageRules, deep bool, now time.
 	}
 	if deep {
 		age, vf := rules.rule(false)
-		rs, err := p.store.find(recordQuery{boxes: s.boxes, since: since(now, age), before: now.Add(-vesselTTL), hasPos: true, limit: recordLimit + 1, filter: vf, now: now})
+		rs, err := p.store.find(recordQuery{boxes: s.boxes, placedSince: since(now, age), placedBefore: now.Add(-vesselTTL), hasPos: true, limit: recordLimit + 1, filter: vf, now: now})
 		if err != nil {
 			return nil, false, err
 		}
@@ -803,7 +807,7 @@ func (p *Pipeline) serveVesselSearch(w http.ResponseWriter, vals url.Values, cl 
 		}
 	}
 	if set {
-		q.since = ageCutoff(now, age)
+		q.placedSince = ageCutoff(now, age)
 	}
 	var recs []record
 	var err error
@@ -1012,7 +1016,7 @@ type vesselFilter struct {
 	types     [][2]uint8
 	minSog    float64
 	hasMinSog bool          // min_sog=0 still asks for a known speed
-	movingAge time.Duration // a vessel last heard under way longer ago than this is left out; 0: no limit
+	movingAge time.Duration // a vessel last placed under way longer ago than this is left out; 0: no limit
 }
 
 // parseVesselFilter reads the shared filters. movingAge is max_age_moving's default.
@@ -1076,7 +1080,7 @@ func (f *vesselFilter) match(v *vessel, now time.Time) bool {
 	case f.kinds != nil && !f.kinds[v.Kind],
 		f.class != "" && v.Class != f.class,
 		f.hasMinSog && !(v.Sog < 102.3 && v.Sog >= f.minSog),
-		f.movingAge > 0 && now.Sub(v.Seen) > f.movingAge && !stationary(v):
+		f.movingAge > 0 && now.Sub(v.PosAt) > f.movingAge && !stationary(v):
 		return false
 	}
 	if f.types == nil {
@@ -1113,7 +1117,7 @@ func (f *vesselFilter) where(now time.Time) (where []string, args []any) {
 		where, args = append(where, "sog >= ? AND sog < 102.3"), append(args, f.minSog)
 	}
 	if f.movingAge > 0 {
-		where = append(where, "(seen >= ? OR kind IN ('aton', 'base') OR sog < 1 OR nav_status IN (1, 5, 6))")
+		where = append(where, "(pos_at >= ? OR kind IN ('aton', 'base') OR sog < 1 OR nav_status IN (1, 5, 6))")
 		args = append(args, unixMs(now.Add(-f.movingAge)))
 	}
 	return where, args
@@ -1123,8 +1127,10 @@ func (f *vesselFilter) where(now time.Time) (where []string, args []any) {
 // offline or it switches AIS off at its mooring, so an area shows its last known position, with its age.
 const areaWindow = 7 * 24 * time.Hour
 
-// ageRules are the age limits /v1/vessels and the tiles share. An area answers with a week of last known
-// positions, and leaves out a vessel last heard under way more than 30 minutes ago, since it has moved on.
+// ageRules are the age limits /v1/vessels and the tiles share. The age is the position's (PosAt), never Seen's:
+// a satellite feed can deliver a vessel's static data for weeks after anyone last heard where it was. An area
+// answers with a week of last known positions, and leaves out a vessel last placed under way more than 30
+// minutes ago, since it has moved on.
 // A named vessel, one given in mmsi, answers with its last known position however old. max_age and
 // max_age_moving set both.
 type ageRules struct {
@@ -1162,10 +1168,10 @@ func (r *ageRules) rule(named bool) (time.Duration, *vesselFilter) {
 
 func (r *ageRules) match(named bool, v *vessel, now time.Time) bool {
 	age, f := r.rule(named)
-	return (age == 0 || now.Sub(v.Seen) <= age) && f.match(v, now)
+	return (age == 0 || now.Sub(v.PosAt) <= age) && f.match(v, now)
 }
 
-// since is the oldest seen an age admits; zero, admitting everything, for no limit.
+// since is the oldest time an age admits; zero, admitting everything, for no limit.
 func since(now time.Time, age time.Duration) time.Time {
 	if age == 0 {
 		return time.Time{}
@@ -1246,7 +1252,7 @@ func parseMaxAge(s string) (age time.Duration, set bool, msg string) {
 	return 0, false, "max_age=<seconds>, a duration such as 24h, or all"
 }
 
-// ageCutoff is the oldest seen time an age admits; zero, which admits everything, for ageAll.
+// ageCutoff is the oldest time an age admits; zero, which admits everything, for ageAll.
 func ageCutoff(now time.Time, age time.Duration) time.Time {
 	if age == ageAll {
 		return time.Time{}
@@ -1358,7 +1364,7 @@ func (v *vessel) synthStatic(mmsi uint32) *Event {
 
 func (v *vessel) synthEvent(mmsi uint32, pkt ais.Packet, t time.Time) *Event {
 	return &Event{Time: t, Source: v.Source, Station: v.Station, Packet: pkt, Type: typeName(pkt),
-		MMSI: mmsi, Name: v.Name, Lat: v.Lat, Lon: v.Lon, HasPos: v.HasPos, Synthesized: true}
+		MMSI: mmsi, Name: v.Name, Lat: v.Lat, Lon: v.Lon, HasPos: v.HasPos, PosAt: v.PosAt, Synthesized: true}
 }
 
 // hasLengthOffsets and hasBeamOffsets report whether a pair of antenna offsets is known: it adds up to its

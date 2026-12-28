@@ -493,6 +493,7 @@ type v1Event struct {
 	MsgType     string     `json:"msg_type"`
 	Lat         *float64   `json:"lat,omitempty"`
 	Lon         *float64   `json:"lon,omitempty"`
+	PositionAt  *time.Time `json:"position_at,omitempty"` // only when lat and lon are the vessel's last known, not this message's own
 	Message     ais.Packet `json:"message"`
 	Synthesized bool       `json:"synthesized"`
 }
@@ -930,6 +931,10 @@ func renderV1(ev *Event) v1Event {
 		Station: ev.Station, Channel: channelString(ev.Channel), NMEA: ev.Sentences, MMSI: ev.MMSI, MsgType: ev.Type, Message: ev.Packet, Synthesized: ev.Synthesized}
 	if ev.HasPos {
 		out.Lat, out.Lon = &ev.Lat, &ev.Lon
+		if !ev.PosAt.Equal(ev.Time) {
+			at := ev.PosAt.UTC()
+			out.PositionAt = &at
+		}
 	}
 	return out
 }

@@ -52,6 +52,7 @@ type Event struct {
 	Name        string // from vessel cache, untrimmed
 	Lat, Lon    float64
 	HasPos      bool
+	PosAt       time.Time // when Lat, Lon was reported: Time, or earlier when the position is the vessel cache's
 	Sentences   []string
 	Synthesized bool
 	Own         bool   // an own-ship sentence (!AIVDO): the sender reporting itself, not a reception
@@ -828,7 +829,7 @@ func (p *Pipeline) echoTest(ev *Event) {
 	}
 	ev.ID, ev.Type, ev.MMSI = eventID(string(ev.Payload)+string(ev.Channel)), typeName(ev.Packet), testMMSI
 	if u, hasPos, _ := foldOf(ev.Packet); hasPos {
-		ev.Lat, ev.Lon, ev.HasPos = u.Lat, u.Lon, true
+		ev.Lat, ev.Lon, ev.HasPos, ev.PosAt = u.Lat, u.Lon, true, ev.Time
 	}
 	same := p.sameOwner(time.Now())
 	p.smu.RLock()

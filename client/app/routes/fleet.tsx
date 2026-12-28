@@ -7,7 +7,7 @@ import { PhotoCarousel } from "../components/ui/PhotoCarousel";
 import { ChipRow, MenuChip } from "../components/ui/Chip";
 import { Section } from "../components/ui/Section";
 import { parseDestination, parseEta, shortAge, vesselActivity, vesselPath } from "../lib/ais";
-import { browserAuth, getVessel, type VesselFeature } from "../lib/api";
+import { browserAuth, getVessel, positionTime, type VesselFeature } from "../lib/api";
 import { cardRows } from "../lib/cardRows";
 import { cn } from "../lib/cn";
 import { FleetCard } from "../components/FleetCard";
@@ -177,7 +177,7 @@ function FleetView({
   const [hovered, setHovered] = useState<number>();
   const [sort, setSort] = useState<Sort>("recent");
 
-  const seen = (e: Entry) => (e.report ? Date.parse(e.report.properties.seen) : 0);
+  const placed = (e: Entry) => (e.report ? positionTime(e.report.properties) : 0);
   const entries = fleet.sections.flatMap((section) =>
     section.vessels.map((vessel): Entry => {
       const report = (vessel.mmsi && reports.get(vessel.mmsi)) || undefined;
@@ -192,7 +192,7 @@ function FleetView({
   const ring = (es: Entry[]) =>
     es.flatMap(({ report: f }) =>
       f?.geometry
-        ? [{ mmsi: f.properties.mmsi, lon: f.geometry.coordinates[0]!, lat: f.geometry.coordinates[1]!, name: f.properties.name, kind: f.properties.kind, shipType: f.properties.type, seen: Date.parse(f.properties.seen) }]
+        ? [{ mmsi: f.properties.mmsi, lon: f.geometry.coordinates[0]!, lat: f.geometry.coordinates[1]!, name: f.properties.name, kind: f.properties.kind, shipType: f.properties.type, positionAt: positionTime(f.properties) }]
         : [],
     );
   useEffect(() => {
@@ -273,7 +273,7 @@ function FleetView({
             <ul className="space-y-3">
               {[...entries]
                 // Never heard sorts last, by name.
-                .sort((a, b) => (sort === "recent" ? seen(b) - seen(a) : 0) || a.vessel.name.localeCompare(b.vessel.name))
+                .sort((a, b) => (sort === "recent" ? placed(b) - placed(a) : 0) || a.vessel.name.localeCompare(b.vessel.name))
                 // Out of their sections, each row says which it is from.
                 .map((e) => row(e, e.section.title))}
             </ul>
@@ -321,7 +321,7 @@ function VesselCard({
   const now = useNow();
   const { ref, photos } = useCardPhotos(vessel, named);
   const p = report?.properties;
-  const age = p && shortAge(Math.max(0, Math.round((now - Date.parse(p.seen)) / 1000)));
+  const age = p && shortAge(Math.max(0, Math.round((now - positionTime(p)) / 1000)));
   const doing = p && vesselActivity(p);
   // Where the crew says the vessel is going, as the vessel page reads it, and when.
   const voyage = parseDestination(p?.destination);

@@ -817,9 +817,9 @@ func TestRecordQueryPlans(t *testing.T) {
 	rules, _ := parseAgeRules(url.Values{})
 	age, vf := rules.rule(false)
 	area := func(boxes ...bbox) recordQuery {
-		return recordQuery{boxes: boxes, since: since(now, age), before: now.Add(-vesselTTL), hasPos: true, limit: recordLimit + 1, filter: vf, now: now}
+		return recordQuery{boxes: boxes, placedSince: since(now, age), placedBefore: now.Add(-vesselTTL), hasPos: true, limit: recordLimit + 1, filter: vf, now: now}
 	}
-	seek := "vessels_cell (cell=? AND seen>? AND seen<?)"
+	seek := "vessels_cell (cell=? AND seen>?)"
 	for name, c := range map[string]struct {
 		q    recordQuery
 		want string
@@ -829,8 +829,8 @@ func TestRecordQueryPlans(t *testing.T) {
 		"past the budget":      {area(tileBox(3, 2, 2)), "vessels_cell (cell>? AND cell<?)"},
 		"listed and ranged":    {area(bbox{30, -60, 40, -50}, bbox{-10, -180, 10, 180}), "vessels_cell"},
 		"name search in box":   {recordQuery{prefix: "AB", boxes: []bbox{{30, -60, 40, -50}}, hasPos: true, limit: 101}, "vessels_search"},
-		"name search, max_age": {recordQuery{prefix: "CERULEAN", boxes: []bbox{{30, -60, 40, -50}}, since: now.Add(-7 * 24 * time.Hour), hasPos: true, filter: vf, now: now, limit: 101}, "vessels_search"},
-		"MMSI search, max_age": {recordQuery{prefix: "36816", boxes: []bbox{{30, -60, 40, -50}}, since: now.Add(-time.Hour), hasPos: true, filter: vf, now: now, limit: 101}, "PRIMARY KEY"},
+		"name search, max_age": {recordQuery{prefix: "CERULEAN", boxes: []bbox{{30, -60, 40, -50}}, placedSince: now.Add(-7 * 24 * time.Hour), hasPos: true, filter: vf, now: now, limit: 101}, "vessels_search"},
+		"MMSI search, max_age": {recordQuery{prefix: "36816", boxes: []bbox{{30, -60, 40, -50}}, placedSince: now.Add(-time.Hour), hasPos: true, filter: vf, now: now, limit: 101}, "PRIMARY KEY"},
 	} {
 		got := plan(t, p, c.q)
 		if !strings.Contains(got, c.want) || strings.Contains(got, "INDEX vessels_seen") {

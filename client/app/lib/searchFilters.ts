@@ -165,7 +165,7 @@ export function filterTest(
   now: Date,
   weekStart?: number,
   view?: SearchView,
-): (v: { kind?: string; shipType?: number; seen: number; lat?: number; lon?: number }) => boolean {
+): (v: { kind?: string; shipType?: number; positionAt: number; lat?: number; lon?: number }) => boolean {
   const types = typesOf(f);
   const typeOk = types ? typeTest(types) : () => true;
   const since = heardSince(f.heard, now, weekStart)?.getTime() ?? -Infinity;
@@ -173,5 +173,5 @@ export function filterTest(
   const inView = (v: { lat?: number; lon?: number }) =>
     !boxes ||
     (v.lat != null && v.lon != null && boxes.some(([s, w, n, e]) => v.lat! >= s && v.lat! <= n && v.lon! >= w && v.lon! <= e));
-  return (v) => (!types || v.kind === "vessel") && typeOk(v.shipType) && v.seen >= since && inView(v);
+  return (v) => (!types || v.kind === "vessel") && typeOk(v.shipType) && v.positionAt >= since && inView(v);
 }

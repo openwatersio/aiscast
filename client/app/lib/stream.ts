@@ -20,7 +20,10 @@ export interface Vessel {
   navStatus?: number;
   shipType?: number;
   kind: VesselProps["kind"];
+  /** When the last message was heard, of any kind. */
   seen: number;
+  /** When lat and lon were reported, 0 before they are; static messages move seen and not this. */
+  positionAt: number;
   source?: string;
   station?: string;
   license?: string;
@@ -53,6 +56,8 @@ interface StreamEvent {
   msg_type: string;
   lat?: number;
   lon?: number;
+  /** Present when lat and lon are the vessel's last known, from before this message. */
+  position_at?: string;
   message?: Record<string, any>;
 }
 
@@ -153,7 +158,7 @@ export class Stream {
    * of truth is the socket shows an empty sea exactly when someone most wants to see a boat.
    * Anything the socket later delivers is newer and wins.
    */
-  seed(v: Partial<Vessel> & { mmsi: number; seen: number }) {
+  seed(v: Partial<Vessel> & { mmsi: number; seen: number; positionAt: number }) {
     const existing = this.vessels.get(v.mmsi);
     if (existing && existing.seen >= v.seen) return;
     this.vessels.set(v.mmsi, {
@@ -314,6 +319,7 @@ export class Stream {
       mmsi: ev.mmsi,
       kind: "vessel",
       seen: 0,
+      positionAt: 0,
       track: [],
     };
     const t = Date.parse(ev.time);
@@ -329,9 +335,10 @@ export class Stream {
       const moved = v.lat !== ev.lat || v.lon !== ev.lon;
       v.lat = ev.lat;
       v.lon = ev.lon;
+      v.positionAt = ev.position_at ? Date.parse(ev.position_at) : t;
       if (moved) {
         if (ev.mmsi === this.#trackFor) {
-          v.track.push([ev.lon, ev.lat, t]);
+          v.track.push([ev.lon, ev.lat, v.positionAt]);
           if (v.track.length > MAX_TRACK) v.track.splice(0, v.track.length - MAX_TRACK);
         }
       }

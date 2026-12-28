@@ -208,7 +208,7 @@ func tileBox(z, x, y int) bbox {
 type tilePoint struct {
 	mmsi                       uint32
 	x, y                       int32
-	seen                       time.Time
+	seen, posAt                time.Time
 	name, kind, class          string
 	source, station            string
 	shipType, navStatus        uint8
@@ -226,7 +226,7 @@ func (p *Pipeline) vesselTile(z, x, y int, f *tileFilter, now time.Time) []byte 
 	// fails leaves the tile to the cache rather than blanking the map.
 	var recs []record
 	if age, vf := f.rule(f.mmsi != nil); p.store != nil && (age == 0 || age > vesselTTL) {
-		q := recordQuery{boxes: []bbox{box}, since: since(now, age), before: now.Add(-vesselTTL), hasPos: true, filter: vf, now: now}
+		q := recordQuery{boxes: []bbox{box}, placedSince: since(now, age), placedBefore: now.Add(-vesselTTL), hasPos: true, filter: vf, now: now}
 		if f.mmsi != nil { // non-nil and empty when imo matched no vessel, which matches nothing
 			q.mmsis = append(make([]uint32, 0, len(f.mmsi)), slices.Collect(maps.Keys(f.mmsi))...)
 		}
@@ -244,7 +244,7 @@ func (p *Pipeline) vesselTile(z, x, y int, f *tileFilter, now time.Time) []byte 
 		if !inTile(px, py) {
 			return
 		}
-		pts = append(pts, tilePoint{mmsi: mmsi, x: int32(math.Round(px)), y: int32(math.Round(py)), seen: v.Seen,
+		pts = append(pts, tilePoint{mmsi: mmsi, x: int32(math.Round(px)), y: int32(math.Round(py)), seen: v.Seen, posAt: v.PosAt,
 			name: v.Name, kind: v.Kind, class: v.Class, source: sourceKind(v.Source), station: v.Station, shipType: v.ShipType,
 			navStatus: v.NavStatus, cog: v.Cog, sog: v.Sog, heading: v.Heading, length: v.Length, beam: v.Beam, dim: v.Dim,
 			lengthOffsets: v.hasLengthOffsets(), beamOffsets: v.hasBeamOffsets()})
@@ -252,10 +252,11 @@ func (p *Pipeline) vesselTile(z, x, y int, f *tileFilter, now time.Time) []byte 
 	p.vmu.RLock()
 	p.vesselsIn([]bbox{box}, add)
 	for _, rec := range recs {
-		// ponytail: a vessel the cache holds is the cache's to answer, even in the minute after a restart
-		// when the record can be a report ahead.
-		if p.vessels[rec.mmsi] == nil {
-			add(rec.mmsi, rec.v)
+		// ponytail: a vessel the cache holds a position for is the cache's to answer, even in the minute after a
+		// restart when the record can be a report ahead. One back with only static data is placed by the record.
+		if c := p.vessels[rec.mmsi]; c == nil || !c.HasPos {
+			v, _ := p.newestState(rec)
+			add(rec.mmsi, v)
 		}
 	}
 	p.vmu.RUnlock()
@@ -264,7 +265,7 @@ func (p *Pipeline) vesselTile(z, x, y int, f *tileFilter, now time.Time) []byte 
 		best := map[int32]int{}
 		for i, pt := range pts {
 			c := tileCell(pt.x, pt.y)
-			if j, ok := best[c]; !ok || pt.seen.After(pts[j].seen) {
+			if j, ok := best[c]; !ok || pt.posAt.After(pts[j].posAt) {
 				best[c] = i
 			}
 		}
@@ -283,7 +284,8 @@ func (p *Pipeline) vesselTile(z, x, y int, f *tileFilter, now time.Time) []byte 
 	for _, pt := range pts {
 		props := []mvtProp{{"mmsi", uint64(pt.mmsi)}, {"kind", pt.kind}, {"source", pt.source},
 			{"station", pt.station},
-			{"age_s", uint64(max(0, now.Sub(pt.seen)/time.Second))}}
+			{"age_s", uint64(max(0, now.Sub(pt.seen)/time.Second))},
+			{"position_age_s", uint64(max(0, now.Sub(pt.posAt)/time.Second))}}
 		if pt.name != "" {
 			props = append(props, mvtProp{"name", pt.name})
 		}
@@ -340,8 +342,8 @@ func (p *Pipeline) tileRecords(q recordQuery, z, x, y int) ([]record, error) {
 		return nil, err
 	}
 	type pick struct {
-		mmsi uint32
-		seen int64
+		mmsi  uint32
+		posAt int64
 	}
 	n := float64(uint(1) << z)
 	newest := map[int32]pick{}
@@ -357,9 +359,9 @@ func (p *Pipeline) tileRecords(q recordQuery, z, x, y int) ([]record, error) {
 			all = append(all, mmsi)
 		}
 		// ties go to the lower MMSI, as vesselTile's thinning breaks them
-		c, seen := tileCell(int32(math.Round(px)), int32(math.Round(py))), unixMs(e.v.Seen)
-		if b, ok := newest[c]; !ok || seen > b.seen || seen == b.seen && mmsi < b.mmsi {
-			newest[c] = pick{mmsi, seen}
+		c, at := tileCell(int32(math.Round(px)), int32(math.Round(py))), unixMs(e.v.PosAt)
+		if b, ok := newest[c]; !ok || at > b.posAt || at == b.posAt && mmsi < b.mmsi {
+			newest[c] = pick{mmsi, at}
 		}
 	})
 	if inside == 0 {
@@ -466,7 +468,8 @@ var tileFields = map[string]string{
 	"hdg": "Number: heading, else course over ground, the angle to rotate an icon by; never for gear", "length": "Number: metres; never for gear",
 	"beam": "Number: metres; never for gear", "to_bow": "Number: metres from the AIS antenna to the bow; never for gear",
 	"to_stern": "Number: metres from the AIS antenna to the stern; never for gear", "to_port": "Number: metres from the AIS antenna to port; never for gear",
-	"to_starboard": "Number: metres from the AIS antenna to starboard; never for gear", "source": "String: source kind", "station": "String: the station that heard the last message", "age_s": "Number: seconds since the last report when the tile was built",
+	"to_starboard": "Number: metres from the AIS antenna to starboard; never for gear", "source": "String: source kind", "station": "String: the station that heard the last message", "age_s": "Number: seconds since the vessel was last heard, by any message, when the tile was built",
+	"position_age_s": "Number: seconds since the position was reported when the tile was built",
 }
 
 // tileAttribution is one linked credit, the web-map convention: a tile holds whichever sources heard its

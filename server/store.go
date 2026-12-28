@@ -678,16 +678,17 @@ type recordQuery struct {
 	imos     []uint32
 	enis     []string
 	boxes    []bbox
-	prefix   string // name prefix, or MMSI prefix when all digits
-	contains string // name substring
-	flag     string // flag state, ISO 3166-1 alpha-2
-	since    time.Time
-	before   time.Time
-	hasPos   bool
-	byName   bool // order by name then MMSI, as the MCP tools page, instead of most recently heard first
-	filter   *vesselFilter
-	now      time.Time // the filter's clock
-	limit    int
+	prefix   string    // name prefix, or MMSI prefix when all digits
+	contains string    // name substring
+	flag     string    // flag state, ISO 3166-1 alpha-2
+	since    time.Time // last heard, by any message, at or after this
+	// The time of the position, which a static message leaves alone. placedBefore marks an area query past the cache.
+	placedSince, placedBefore time.Time
+	hasPos                    bool
+	byName                    bool // order by name then MMSI, as the MCP tools page, instead of most recently heard first
+	filter                    *vesselFilter
+	now                       time.Time // the filter's clock
+	limit                     int
 }
 
 // maxCellRows bounds the per-row cell ranges a box query spells out. Past it the query tests coordinates
@@ -736,10 +737,10 @@ func (q recordQuery) where() (clause string, args []any, none, byCell bool) {
 	}
 	seen := "seen"
 	if len(q.boxes) > 0 {
-		// Listing cells serves an area reaching past the cache: before stops at its 30 minutes, and the
-		// (cell, seen) index then seeks each cell's range, skipping the vessels the cache answered for. A
-		// name or MMSI search, with or without max_age, is better served by its own index.
-		bounded := !q.before.IsZero() && q.prefix == "" && q.contains == ""
+		// Listing cells serves an area reaching past the cache, which placedBefore marks: the (cell, seen) index
+		// then seeks each cell's range. A name or MMSI search, with or without max_age, is better served by its
+		// own index.
+		bounded := !q.placedBefore.IsZero() && q.prefix == "" && q.contains == ""
 		byCell = bounded
 		budget := maxCells
 		var ors []string
@@ -802,9 +803,19 @@ func (q recordQuery) where() (clause string, args []any, none, byCell bool) {
 		where = append(where, seen+" >= ?")
 		args = append(args, unixMs(q.since))
 	}
-	if !q.before.IsZero() {
-		where = append(where, seen+" < ?")
-		args = append(args, unixMs(q.before))
+	if !q.placedSince.IsZero() {
+		where = append(where, "pos_at >= ?")
+		args = append(args, unixMs(q.placedSince))
+		if !q.placedBefore.IsZero() {
+			// Implied, and there for the index: a vessel is not placed after it is last seen, but for the second
+			// staleFor allows between two messages.
+			where = append(where, seen+" >= ?")
+			args = append(args, unixMs(q.placedSince.Add(-time.Second)))
+		}
+	}
+	if !q.placedBefore.IsZero() {
+		where = append(where, "pos_at < ?")
+		args = append(args, unixMs(q.placedBefore))
 	}
 	if q.hasPos {
 		where = append(where, "has_pos")

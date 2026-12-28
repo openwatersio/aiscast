@@ -134,7 +134,7 @@ func TestVesselTile(t *testing.T) {
 	now := time.Now()
 	put := func(mmsi uint32, lat, lon float64, mod func(*vessel)) {
 		v := newVessel()
-		v.Lat, v.Lon, v.HasPos, v.Seen, v.Source = lat, lon, true, now, "kystverket"
+		v.Lat, v.Lon, v.HasPos, v.Seen, v.PosAt, v.Source = lat, lon, true, now, now, "kystverket"
 		if mod != nil {
 			mod(v)
 		}
@@ -145,7 +145,7 @@ func TestVesselTile(t *testing.T) {
 		v.Length, v.Beam, v.Dim = 160, 22, ais.FieldDimension{A: 0, B: 160, C: 10, D: 12}
 	})
 	put(257000002, 59.51, 10.61, func(v *vessel) { v.Kind, v.Name = "aton", "BUOY" })
-	put(257000003, 59.5, 10.6, func(v *vessel) { v.Seen = now.Add(-20 * time.Minute) })
+	put(257000003, 59.5, 10.6, func(v *vessel) { v.Seen = now.Add(-20 * time.Minute); v.PosAt = v.Seen })
 	put(257000004, 10, 10, nil) // another tile entirely
 	h := httpHandler(p)
 	x, y := tileOf(59.5, 10.6, 10)
@@ -217,6 +217,7 @@ func TestVesselTileThins(t *testing.T) {
 	for i := range tileCap + 500 {
 		v := newVessel()
 		v.Lat, v.Lon, v.HasPos, v.Seen = 59.5+float64(i%50)*0.02, 10+float64(i/50)*0.02, true, now.Add(-time.Duration(i)*time.Second)
+		v.PosAt = v.Seen
 		p.putVesselLocked(uint32(200000000+i), v)
 	}
 	fs := decodeTile(t, p.vesselTile(0, 0, 0, &tileFilter{}, now))
@@ -265,7 +266,7 @@ func TestVesselTileRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := newVessel()
-	live.Lat, live.Lon, live.HasPos, live.Seen, live.Sog, live.Kind = 59.5, 10.6, true, now, 8, "vessel"
+	live.Lat, live.Lon, live.HasPos, live.Seen, live.PosAt, live.Sog, live.Kind = 59.5, 10.6, true, now, now, 8, "vessel"
 	p.vmu.Lock()
 	p.putVesselLocked(257000014, live)
 	p.vmu.Unlock()
@@ -362,7 +363,7 @@ func TestTileRecordsThinLikeTheCache(t *testing.T) {
 	}
 	// and the record read only the cells' winners, not every row
 	now2 := now
-	read, err := rec.tileRecords(recordQuery{boxes: []bbox{box}, since: now2.Add(-areaWindow), before: now2.Add(-vesselTTL), hasPos: true, filter: &rules.area, now: now2}, z, x, y)
+	read, err := rec.tileRecords(recordQuery{boxes: []bbox{box}, placedSince: now2.Add(-areaWindow), placedBefore: now2.Add(-vesselTTL), hasPos: true, filter: &rules.area, now: now2}, z, x, y)
 	if err != nil || len(read) >= len(rows) || len(read) > tileCols*tileCols {
 		t.Fatalf("read %d of %d rows (%v); want at most one per cell", len(read), len(rows), err)
 	}
@@ -376,12 +377,13 @@ func TestTileRecordsUnthinned(t *testing.T) {
 	for i := range 3 {
 		v := newVessel()
 		v.Lat, v.Lon, v.HasPos, v.Seen, v.Sog = 59.5, 10.6, true, now.Add(-time.Duration(i+1)*time.Hour), 0
+		v.PosAt = v.Seen
 		rows = append(rows, record{mmsi: uint32(257000020 + i), v: v, firstSeen: v.Seen})
 	}
 	if err := p.store.upsert(rows); err != nil {
 		t.Fatal(err)
 	}
-	q := recordQuery{boxes: []bbox{tileBox(0, 0, 0)}, since: now.Add(-areaWindow), before: now.Add(-vesselTTL), hasPos: true, now: now}
+	q := recordQuery{boxes: []bbox{tileBox(0, 0, 0)}, placedSince: now.Add(-areaWindow), placedBefore: now.Add(-vesselTTL), hasPos: true, now: now}
 	got, err := p.tileRecords(q, 0, 0, 0)
 	if err != nil || len(got) != 3 {
 		t.Fatalf("%d rows, %v; want all 3", len(got), err)

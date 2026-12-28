@@ -171,7 +171,7 @@ func TestSpatialIndexFollowsTheCache(t *testing.T) {
 // the /v1/vessels bytes steady for clients.
 func legacyFeature(v *vessel, mmsi uint32) map[string]any {
 	props := map[string]any{
-		"mmsi": mmsi, "kind": v.Kind, "seen": v.Seen.UTC().Format(time.RFC3339),
+		"mmsi": mmsi, "kind": v.Kind, "seen": v.Seen.UTC().Format(time.RFC3339), "position_at": v.PosAt.UTC().Format(time.RFC3339),
 		"source": v.Source, "station": v.Station, "msg_type": v.MsgType,
 	}
 	if v.Name != "" {
@@ -236,7 +236,7 @@ func TestVesselsBytesUnchanged(t *testing.T) {
 	p.vmu.Lock()
 	for i := uint32(0); i < 500; i++ {
 		v := newVessel()
-		v.HasPos, v.Lat, v.Lon, v.Seen = true, 59+r.Float64(), 10+r.Float64(), seen
+		v.HasPos, v.Lat, v.Lon, v.Seen, v.PosAt = true, 59+r.Float64(), 10+r.Float64(), seen, seen.Add(-time.Hour)
 		v.Source, v.Station, v.MsgType = []string{"kystverket", "aishub", "station:abc"}[i%3], "st", "PositionReport"
 		if i%2 == 0 { // zeros that are real values, and sentinels that mean unknown
 			v.Cog, v.Sog, v.Heading, v.NavStatus = 0, 0, 0, 0

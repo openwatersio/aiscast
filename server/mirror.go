@@ -140,16 +140,16 @@ func (m *recordMirror) answers(q recordQuery) bool {
 // mirrorQuery is a recordQuery made ready to test entries against.
 type mirrorQuery struct {
 	recordQuery
-	mmsis, imos   map[uint32]bool
-	enis          map[string]bool
-	since, before int64 // unix ms, as the record compares them; 0 when unset
+	mmsis, imos                      map[uint32]bool
+	enis                             map[string]bool
+	since, placedSince, placedBefore int64 // unix ms, as the record compares them; 0 when unset
 }
 
 func newMirrorQuery(q recordQuery) (*mirrorQuery, error) {
 	if len(q.boxes) > maxBoxes || len(q.mmsis)+len(q.imos)+len(q.enis) > maxParams { // the bounds SQLite enforces, kept
 		return nil, errTooManyTerms
 	}
-	mq := &mirrorQuery{recordQuery: q, since: unixMs(q.since), before: unixMs(q.before)}
+	mq := &mirrorQuery{recordQuery: q, since: unixMs(q.since), placedSince: unixMs(q.placedSince), placedBefore: unixMs(q.placedBefore)}
 	set := func(ids []uint32) map[uint32]bool {
 		if ids == nil {
 			return nil
@@ -178,7 +178,8 @@ func (q *mirrorQuery) match(mmsi uint32, v *vessel) bool {
 		q.enis != nil && !q.enis[v.ENI],
 		q.hasPos && !v.HasPos,
 		q.since != 0 && unixMs(v.Seen) < q.since,
-		q.before != 0 && unixMs(v.Seen) >= q.before,
+		q.placedSince != 0 && unixMs(v.PosAt) < q.placedSince,
+		q.placedBefore != 0 && unixMs(v.PosAt) >= q.placedBefore,
 		len(q.boxes) > 0 && !(v.HasPos && inAny(q.boxes, v.Lat, v.Lon)),
 		q.filter != nil && !q.filter.match(v, q.now):
 		return false
