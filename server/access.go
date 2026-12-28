@@ -267,10 +267,12 @@ const accessRetention = 90 * 24 * time.Hour
 func newAccessArchive(dir string, s3 *s3Client) *archive {
 	a := newArchive(dir, s3)
 	a.bare, a.keepFor, a.keepUnder = true, accessRetention, accessPrefix
-	a.keyFn = func(_ string, hour time.Time) string {
-		return filepath.Join(accessPrefix, "v1", hour.Format("2006/01/02/15")+".gz")
-	}
+	a.keyFn = func(_ string, hour time.Time) string { return accessKey(hour) }
 	return a
+}
+
+func accessKey(hour time.Time) string {
+	return filepath.Join(accessPrefix, "v1", hour.Format("2006/01/02/15")+".gz")
 }
 
 // logAccess logs a finished request.
