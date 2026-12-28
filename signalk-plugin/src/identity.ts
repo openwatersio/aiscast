@@ -16,8 +16,10 @@ export async function loadIdentity(dir: string): Promise<Identity> {
   try {
     const jwk = JSON.parse(await readFile(file, "utf8")) as JsonWebKey;
     if (jwk.kty === "OKP" && jwk.crv === "Ed25519" && jwk.x && jwk.d) return { pubkey: jwk.x, jwk };
-  } catch {
-    // first start, or unreadable: generate below
+  } catch (err) {
+    // Stop instead of generating: the file may be readable after a restart, and a new key is a new station.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code && code !== "ENOENT") throw err;
   }
   const { privateKey } = generateKeyPairSync("ed25519");
   const jwk = privateKey.export({ format: "jwk" }) as JsonWebKey;

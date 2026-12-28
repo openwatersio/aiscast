@@ -11,6 +11,7 @@ export interface FakeApp extends ServerAPI {
   self: Record<string, unknown>;
   model: Record<string, unknown>; // full paths for getPath
   dataDir: string;
+  options: object; // the saved plugin options
 }
 
 // The slice of ServerAPI the plugin touches, on an EventEmitter so app.on('nmea0183') works.
@@ -27,6 +28,8 @@ export function fakeApp(self: Record<string, unknown> = {}): FakeApp {
   (em as unknown as { config: unknown }).config = { version: "2.31.1" };
   em.selfId = "urn:mrn:imo:mmsi:123456789";
   em.selfContext = "vessels.urn:mrn:imo:mmsi:123456789";
+  em.options = {};
+  em.readPluginOptions = () => em.options;
   em.getSelfPath = (path: string) => em.self[path];
   em.getPath = (path: string) => em.model[path];
   em.getDataDirPath = () => em.dataDir;
