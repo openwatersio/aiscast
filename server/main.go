@@ -48,6 +48,9 @@ func main() {
 		case "convert-receptions":
 			runConvertReceptions(os.Args[2:])
 			return
+		case "convert-subscriptions":
+			runConvertSubscriptions(os.Args[2:])
+			return
 		case "clickhouse-cleanup":
 			runClickHouseCleanup()
 			return

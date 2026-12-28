@@ -96,6 +96,21 @@ wrangler r2 bucket lifecycle list ais-access   # the 90-day rule beside R2's def
 Public access stays off: no r2.dev URL and no custom domain. The server's R2 token needs read and write on `ais-access`, and `/etc/aiscast.env` needs `ACCESS_BUCKET=ais-access`. Until both are set, the hours stay under `ACCESS_DIR`, the sweep deletes them at 90 days, and it uploads the rest once the bucket is set. It names a client by its /24 or /48 and a keyed hash of its address, and a token by its subject. It is the one to analyze. [server/README.md](../README.md#access-log) lists its fields.
 - Caddy's access log, `/var/log/caddy/access.log` on the box, in Caddy's JSON format, with the full client address, the URI, status, timing, and sizes, and the request id. No request header is written, since a token can arrive under any header name. The URI loses the usual token parameters (`key`, `token`, `api_key`, `access_token`, any case), any token in it in the usual encodings, and the `around` and `bbox` parameters, so no search position or view sits beside a full address; aiscast's log keeps those coordinates rounded and the user agent and origin with tokens redacted. Tile paths stay whole: Caddy's filters cannot coarsen them. It rolls daily and at 100 MiB, gzips what it rolls, and deletes rolled files after 12 days, so no address stays two weeks. It lives only on the box and goes with it. The log and its rolled files are `caddy:caddy-log` with mode 0640, in a setgid directory, and the `ops` user is the group's only member, so whoever holds an `ops` key can see full client addresses for those 12 days.
 
+Caddy's log keeps the vessel numbers in a request's URL, an SSE stream's among them.
+
+`aiscast convert-subscriptions` replaces the vessel numbers on stream lines already in the bucket with counts by cell ([server/README.md](../README.md#subscriptions)). It places vessels where they are when it runs, not where they were when the line was written. It skips an hour still on disk, says so, and exits 1, because the sweep would upload the original again. Any other failure also leaves the hour as it was. An hour cut off by a crash fails every time, so delete it or let it expire. A list that was cut to fit its line is counted as cut, with `truncated` still set. Running the command twice does no harm. On the box:
+
+```sh
+systemd-run --pty --property=EnvironmentFile=/etc/aiscast.env --property=User=aiscast --property=WorkingDirectory=/var/lib/aiscast \
+  /opt/aiscast/aiscast convert-subscriptions -from 2026-12-27T12 -to 2026-12-28T03 -dry-run
+```
+
+An hour it uploads starts its 90 days again, so give each day it converted a rule that deletes it on time:
+
+```sh
+wrangler r2 bucket lifecycle add ais-access converted-2026-12-27 access/v1/2026/12/27/ --expire-date 2027-03-27 --force
+```
+
 To find the address behind load, take the busiest clients for the window from the R2 log:
 
 ```sql
