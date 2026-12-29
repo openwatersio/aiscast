@@ -29,7 +29,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.70.2",
+    "@cloudflare/vite-plugin": "^1.72.4",
     "@maplibre/maplibre-gl-style-spec": "^27.1.0",
     "@playwright/test": "^1.66.1",
     "@react-router/dev": "^8.5.5",
@@ -42,6 +42,6 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2",
-    "wrangler": "^4.177.0"
+    "wrangler": "^4.176.1"
   }
 }
