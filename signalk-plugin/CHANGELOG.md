@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When a vessel reports its speed, course, or heading as not available, the old value clears in Signal K, where it used to stay on the target. [#523](https://github.com/openwatersio/aiscast/pull/523)
+
 ## 0.8.1
 
 The plugin tells the server which software and version it is.
