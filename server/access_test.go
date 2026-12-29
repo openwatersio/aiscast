@@ -433,16 +433,16 @@ func TestAccessLogSubscriptions(t *testing.T) {
 	var got []string
 	for _, l := range subscribeLines(lines) {
 		q, _ := url.QueryUnescape(l.Query)
-		got = append(got, strings.Join([]string{l.Route, l.Path, l.ID, l.Sub, l.Role, strconv.Itoa(l.Status), q}, " "))
+		got = append(got, strings.Join([]string{l.Route, l.Path, l.ID, l.Sub, l.Role, strconv.Itoa(l.Status), q, strconv.Itoa(l.Vessels)}, " "))
 	}
 	want := []string{
-		"/v0/stream#subscribe /v0/stream req-/v0 fleet-co partner 101 bbox=59.0,10.0,60.0,11.0&mmsi=257000001,257000002",
-		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 bbox=59.9,10.7,60.5,11.5",
-		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 bbox=1.0,1.0,2.0,2.0&bbox=5.0,5.0,6.0,6.0&mmsi=257000001",
-		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 ",
-		"/v1/stream#subscribe /v1/stream req-/v1   101 bbox=40.0,-70.0,41.0,-69.0",
-		"/v1/stream#subscribe /v1/stream  fleet-co partner 200 bbox=59.9,10.7,60.0,11.0",
-		"/v1/nmea#subscribe /v1/nmea req-/v1 fleet-co partner 101 bbox=30.0,20.0,31.0,21.0",
+		"/v0/stream#subscribe /v0/stream req-/v0 fleet-co partner 101 bbox=59.0,10.0,60.0,11.0 2",
+		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 bbox=59.9,10.7,60.5,11.5 0",
+		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101 bbox=1.0,1.0,2.0,2.0&bbox=5.0,5.0,6.0,6.0 1",
+		"/v1/stream#subscribe /v1/stream req-/v1 fleet-co partner 101  0",
+		"/v1/stream#subscribe /v1/stream req-/v1   101 bbox=40.0,-70.0,41.0,-69.0 0",
+		"/v1/stream#subscribe /v1/stream  fleet-co partner 200 bbox=59.9,10.7,60.0,11.0 0",
+		"/v1/nmea#subscribe /v1/nmea req-/v1 fleet-co partner 101 bbox=30.0,20.0,31.0,21.0 0",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -476,9 +476,9 @@ func TestAccessLogSubscriptionMatchesTheStream(t *testing.T) {
 	var got []string
 	for _, l := range subscribeLines(lines) {
 		q, _ := url.QueryUnescape(l.Query)
-		got = append(got, q)
+		got = append(got, q+" "+strconv.Itoa(l.Vessels))
 	}
-	want := []string{"bbox=59.0,0.0,60.0,11.0", "mmsi=257000001,257000002", "imo=9241061", "bbox=1.0,1.0,2.0,2.0"}
+	want := []string{"bbox=59.0,0.0,60.0,11.0 0", " 2", " 1", "bbox=1.0,1.0,2.0,2.0 0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
@@ -523,10 +523,8 @@ func TestAccessLogBoundsSubscriptions(t *testing.T) {
 	if n := len(q["bbox"]); n != maxLoggedBoxes {
 		t.Errorf("%d boxes on a line, want %d", n, maxLoggedBoxes)
 	}
-	for _, k := range []string{"mmsi", "imo"} {
-		if n := len(strings.Split(q.Get(k), ",")); n != maxLoggedVessels {
-			t.Errorf("%d %s on a line, want %d", n, k, maxLoggedVessels)
-		}
+	if l := lines[0]; l.Vessels != 4*maxLoggedVessels || l.Unplaced != 2*maxLoggedVessels || !l.Truncated {
+		t.Errorf("%d vessels, %d unplaced, truncated %v", l.Vessels, l.Unplaced, l.Truncated)
 	}
 	if n := len(lines[0].UA); n != maxLoggedHeader {
 		t.Errorf("%d bytes of user agent, want %d", n, maxLoggedHeader)
@@ -594,7 +592,7 @@ func TestAccessLogMarksTruncatedSubscriptions(t *testing.T) {
 }
 
 func TestSubscriptionQueryStaysOnTheGlobe(t *testing.T) {
-	got := subscriptionQuery([]bbox{{-math.MaxFloat64, -400, math.MaxFloat64, 400}}, nil, nil)["bbox"]
+	got := subscriptionQuery([]bbox{{-math.MaxFloat64, -400, math.MaxFloat64, 400}})["bbox"]
 	if want := []string{"-90.0,-180.0,90.0,180.0"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -607,12 +605,12 @@ func TestAccessLogRetriesADroppedSubscription(t *testing.T) {
 	s := subscriptionLog{p: p, r: httptest.NewRequest("GET", "/v1/stream", nil)}
 	c := &Claims{Role: "anonymous"}
 	s.accepted(c, 101, nil, []uint32{1}, nil)
-	s.accepted(c, 101, nil, []uint32{2}, nil) // dropped
+	s.accepted(c, 101, nil, []uint32{2, 3}, nil) // dropped
 	<-p.access.ch
-	s.accepted(c, 101, nil, []uint32{2}, nil)
+	s.accepted(c, 101, nil, []uint32{2, 3}, nil)
 	select {
 	case rx := <-p.access.ch:
-		if !strings.Contains(rx.Body, `"query":"mmsi=2"`) {
+		if !strings.Contains(rx.Body, `"vessels":2`) {
 			t.Errorf("logged %s", rx.Body)
 		}
 	default:
@@ -629,5 +627,118 @@ func TestAccessLogLeavesOutTheProbe(t *testing.T) {
 	(&subscriptionLog{p: p, r: r}).accepted(&Claims{Role: "anonymous"}, 101, nil, nil, nil)
 	if n := len(p.access.ch); n != 0 {
 		t.Errorf("%d lines for the probe", n)
+	}
+}
+
+func TestPlaceVessels(t *testing.T) {
+	at := func(mmsi, imo uint32, lat, lon float64) record {
+		return record{mmsi: mmsi, v: &vessel{IMO: imo, HasPos: true, Lat: lat, Lon: lon}}
+	}
+	find := func(q recordQuery) ([]record, error) {
+		switch {
+		case q.mmsis != nil && q.imos != nil:
+			t.Error("one query for both kinds matches only vessels in both lists")
+			return nil, nil
+		case q.imos != nil: // most recently heard first
+			return []record{{mmsi: 257000005, v: &vessel{IMO: 9241061}}, at(257000006, 9241061, 48.9, -123.1), at(257000007, 9241061, 10.5, 10.5)}, nil
+		}
+		return []record{at(257000001, 0, 48.4, -123.5), at(257000002, 0, -0.5, 0.5), {mmsi: 257000003, v: &vessel{}}}, nil
+	}
+	cells, unplaced, err := placeVessels(find, []uint32{257000001, 257000002, 257000003, 257000004}, []uint32{9241061})
+	if want := map[string]int{"48,-124": 2, "-1,0": 1}; err != nil || !maps.Equal(cells, want) || unplaced != 2 {
+		t.Errorf("cells %v, %d unplaced, %v; want %v, 2 unplaced", cells, unplaced, err, want)
+	}
+}
+
+func TestAccessLogNamesNoVessels(t *testing.T) {
+	for _, role := range []string{"partner", "personal", "anonymous"} {
+		t.Run(role, func(t *testing.T) {
+			p := testPipeline(t)
+			dir := t.TempDir()
+			p.access = newAccessArchive(dir, nil)
+			p.vmu.Lock()
+			p.putVesselLocked(257000001, &vessel{HasPos: true, Lat: 48.4, Lon: -123.5})
+			p.putVesselLocked(257000002, &vessel{HasPos: true, Lat: 59.9, Lon: 10.7, IMO: 9241061})
+			p.vmu.Unlock()
+			s := subscriptionLog{p: p, r: httptest.NewRequest("GET", "/v1/stream", nil)}
+			s.accepted(&Claims{Role: role, Sub: "someone"}, 101, nil, []uint32{257000001, 257000004, 257000001}, []uint32{9241061})
+
+			lines, raw := readAccess(t, p, dir)
+			for _, number := range []string{"257000001", "257000002", "257000004", "9241061"} {
+				if strings.Contains(raw, number) {
+					t.Errorf("%s reached the log:\n%s", number, raw)
+				}
+			}
+			l := lines[0]
+			if want := map[string]int{"48,-124": 1, "59,10": 1}; l.Vessels != 3 || l.Unplaced != 1 || !maps.Equal(l.Cells, want) {
+				t.Errorf("%d vessels, %d unplaced, cells %v; want 3, 1, %v", l.Vessels, l.Unplaced, l.Cells, want)
+			}
+		})
+	}
+}
+
+// A stream's URL is logged when it closes, after its subscription's own line.
+func TestAccessLogStreamRequestNamesNoVessels(t *testing.T) {
+	p := testPipeline(t)
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	h := httpHandler(p)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, target := range []string{"/v1/stream?mmsi=257000001&bbox=59,10,60,11", "/v1/stream?imo=9241061", "/v1/nmea?bbox=1,1,2,2&mmsi=257000001", "/v0/stream?mmsi=257000001", "/v1/stream/?mmsi=257000001", "/v1/vessels?mmsi=257000001"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", target, nil).WithContext(ctx))
+	}
+	lines, _ := readAccess(t, p, dir)
+	requests := 0
+	for _, l := range lines {
+		named := strings.Contains(l.Query, "257000001") || strings.Contains(l.Query, "9241061")
+		if want := l.Route == "/v1/vessels"; named != want {
+			t.Errorf("%s?%s names a vessel: %v, want %v", l.Route, l.Query, named, want)
+		}
+		if !strings.HasSuffix(l.Route, subscribeSuffix) {
+			requests++
+		}
+	}
+	if requests != 6 {
+		t.Errorf("%d request lines, want 6", requests)
+	}
+}
+
+// The record answers for vessels the cache has dropped.
+func TestAccessLogPlacesVesselsFromTheRecord(t *testing.T) {
+	p := testPipeline(t)
+	st, err := openStore(filepath.Join(t.TempDir(), "vessels.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.db.Close()
+	st.mirror.file([]record{{mmsi: 257000001, v: &vessel{HasPos: true, Lat: 48.4, Lon: -123.5}}})
+	p.store = st
+	var l accessLine
+	l.follow(p.findVessels, []uint32{257000001}, nil)
+	if l.Cells["48,-124"] != 1 || l.Unplaced != 0 {
+		t.Errorf("cells %v, %d unplaced", l.Cells, l.Unplaced)
+	}
+}
+
+func TestAccessLogSurvivesAnUnreadableRecord(t *testing.T) {
+	var l accessLine
+	l.follow(func(recordQuery) ([]record, error) { return nil, os.ErrClosed }, []uint32{257000001}, nil)
+	if l.Vessels != 1 || l.Cells != nil || l.Unplaced != 0 {
+		t.Errorf("%+v", l)
+	}
+}
+
+// Two lists that look the same on a line are still two subscriptions.
+func TestAccessLogTellsUnplacedListsApart(t *testing.T) {
+	p := testPipeline(t)
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	s := subscriptionLog{p: p, r: httptest.NewRequest("GET", "/v1/stream", nil)}
+	for _, mmsi := range []uint32{1, 2, 2} {
+		s.accepted(&Claims{Role: "anonymous"}, 101, nil, []uint32{mmsi}, nil)
+	}
+	if lines, _ := readAccess(t, p, dir); len(lines) != 2 {
+		t.Errorf("%d lines, want 2", len(lines))
 	}
 }

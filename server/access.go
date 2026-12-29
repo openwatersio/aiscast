@@ -44,8 +44,12 @@ type accessLine struct {
 	UA        string  `json:"ua,omitempty"`        // User-Agent
 	Origin    string  `json:"origin,omitempty"`    // Origin, for browser clients
 	Referer   string  `json:"referer,omitempty"`   // Referer without its query, which can carry a token
-	Truncated bool    `json:"truncated,omitempty"` // a subscription named more boxes or vessels than query holds
+	Truncated bool    `json:"truncated,omitempty"` // a subscription named more boxes than query holds, or more vessels than were placed
 	Distinct  int     `json:"distinct,omitempty"`  // the address's distinct tiles, or area boxes, in the last 8 to 10 minutes (distinct.go)
+
+	Vessels  int            `json:"vessels,omitempty"`  // how many MMSI and IMO numbers a subscription named, never which
+	Cells    map[string]int `json:"cells,omitempty"`    // how many of them were last heard in each 1° cell, by its south-west corner
+	Unplaced int            `json:"unplaced,omitempty"` // how many have no known position
 }
 
 // accessNote collects what the handler learns about a request's caller, for its access line.
@@ -263,10 +267,12 @@ const accessRetention = 90 * 24 * time.Hour
 func newAccessArchive(dir string, s3 *s3Client) *archive {
 	a := newArchive(dir, s3)
 	a.bare, a.keepFor, a.keepUnder = true, accessRetention, accessPrefix
-	a.keyFn = func(_ string, hour time.Time) string {
-		return filepath.Join(accessPrefix, "v1", hour.Format("2006/01/02/15")+".gz")
-	}
+	a.keyFn = func(_ string, hour time.Time) string { return accessKey(hour) }
 	return a
+}
+
+func accessKey(hour time.Time) string {
+	return filepath.Join(accessPrefix, "v1", hour.Format("2006/01/02/15")+".gz")
 }
 
 // logAccess logs a finished request.
@@ -274,7 +280,19 @@ func (p *Pipeline) logAccess(r *http.Request, n *accessNote, route string, statu
 	if p.access.dir == "" {
 		return
 	}
-	p.offerAccess(accessLineFor(r, n, route, r.URL.Query(), status, bytes, start, end), end)
+	query := r.URL.Query()
+	dropVessels(route, query)
+	p.offerAccess(accessLineFor(r, n, route, query, status, bytes, start, end), end)
+}
+
+// dropVessels keeps the vessels a stream's URL names out of its line. An unmatched route may be a mistyped stream.
+func dropVessels(route string, q url.Values) {
+	switch strings.TrimSuffix(route, subscribeSuffix) {
+	case "/v0/stream", "/v1/stream", "/v1/nmea", "other":
+		for _, k := range []string{"mmsi", "imo", "eni"} {
+			q.Del(k)
+		}
+	}
 }
 
 // offerAccess drops a line, and says so, rather than make the request wait on the disk.
@@ -325,16 +343,18 @@ func (s *subscriptionLog) accepted(c *Claims, status int, boxes []bbox, mmsis, i
 	if c.Role != "anonymous" { // its subject holds the address
 		n.sub, n.role = c.Sub, c.Role
 	}
-	query := subscriptionQuery(boxes, mmsis, imos)
-	key := sha256.Sum256([]byte(n.sub + "?" + query.Encode()))
-	truncated := truncateSubscription(query)
+	query := subscriptionQuery(boxes)
+	mmsis, imos = distinctIDs(mmsis), distinctIDs(imos)
+	key := sha256.Sum256(fmt.Appendf(nil, "%s?%s %d %d", n.sub, query.Encode(), mmsis, imos))
 	if key == s.last {
 		return
 	}
+	truncated := truncateBoxes(query)
 	now := time.Now()
 	l := accessLineFor(s.r, n, s.r.Pattern, query, status, 0, now, now)
 	l.Route += subscribeSuffix
 	l.Truncated = truncated
+	l.follow(s.p.findVessels, mmsis, imos)
 	for _, h := range []*string{&l.UA, &l.Origin, &l.Referer} {
 		*h = (*h)[:min(len(*h), maxLoggedHeader)]
 	}
@@ -343,9 +363,77 @@ func (s *subscriptionLog) accepted(c *Claims, status int, boxes []bbox, mmsis, i
 	}
 }
 
-// subscriptionQuery is a subscription as the query string that asks /v1/stream for the same. Boxes are clamped
+func distinctIDs(ids []uint32) []uint32 { return slices.Compact(slices.Sorted(slices.Values(ids))) }
+
+// follow counts the vessels a subscription named and where they are, without keeping which they were.
+func (l *accessLine) follow(find func(recordQuery) ([]record, error), mmsis, imos []uint32) {
+	mmsis, imos = distinctIDs(mmsis), distinctIDs(imos)
+	l.Vessels = len(mmsis) + len(imos)
+	l.Truncated = l.Truncated || len(mmsis) > maxLoggedVessels || len(imos) > maxLoggedVessels
+	cells, unplaced, err := placeVessels(find, mmsis[:min(len(mmsis), maxLoggedVessels)], imos[:min(len(imos), maxLoggedVessels)])
+	if err != nil {
+		log.Printf("access: placing a subscription's vessels: %v", err)
+		return
+	}
+	l.Cells, l.Unplaced = cells, unplaced
+}
+
+// placeVessels counts vessels by the 1° cell of their last known position. A finer cell beside a line's time could
+// be matched to one vessel in public AIS data.
+func placeVessels(find func(recordQuery) ([]record, error), mmsis, imos []uint32) (cells map[string]int, unplaced int, err error) {
+	cells = map[string]int{}
+	place := func(q recordQuery, named int, number func(record) uint32) error {
+		if named == 0 { // a query without terms matches every vessel
+			return nil
+		}
+		recs, err := find(q)
+		if err != nil {
+			return err
+		}
+		placed := map[uint32]bool{}
+		for _, r := range recs { // most recently heard first, so an IMO several vessels report counts at the latest
+			if n := number(r); r.v.HasPos && !placed[n] {
+				placed[n] = true
+				row, col := cellRowCol(r.v.Lat, r.v.Lon)
+				cells[fmt.Sprintf("%d,%d", row-90, col-180)]++
+			}
+		}
+		unplaced += named - len(placed)
+		return nil
+	}
+	if err := place(recordQuery{mmsis: mmsis}, len(mmsis), func(r record) uint32 { return r.mmsi }); err != nil {
+		return nil, 0, err
+	}
+	if err := place(recordQuery{imos: imos}, len(imos), func(r record) uint32 { return r.v.IMO }); err != nil {
+		return nil, 0, err
+	}
+	return cells, unplaced, nil
+}
+
+// findVessels answers from the record, or from the cache on a server that keeps none.
+func (p *Pipeline) findVessels(q recordQuery) ([]record, error) {
+	if p.store != nil {
+		return p.store.find(q)
+	}
+	mq, err := newMirrorQuery(q)
+	if err != nil {
+		return nil, err
+	}
+	var recs []record
+	p.vmu.RLock()
+	for mmsi, v := range p.vessels {
+		if mq.match(mmsi, v) {
+			recs = append(recs, record{mmsi: mmsi, v: v.state()})
+		}
+	}
+	p.vmu.RUnlock()
+	slices.SortFunc(recs, func(a, b record) int { return b.v.Seen.Compare(a.v.Seen) })
+	return recs, nil
+}
+
+// subscriptionQuery is a subscription's area as the query string that asks /v1/stream for the same. Boxes are clamped
 // to the globe, since a socket's are not checked against it, and sorted, so the same view always reads the same.
-func subscriptionQuery(boxes []bbox, mmsis, imos []uint32) url.Values {
+func subscriptionQuery(boxes []bbox) url.Values {
 	q := url.Values{}
 	var bs []string
 	for _, b := range boxes {
@@ -356,29 +444,13 @@ func subscriptionQuery(boxes []bbox, mmsis, imos []uint32) url.Values {
 	if bs = slices.Compact(bs); len(bs) > 0 {
 		q["bbox"] = bs
 	}
-	for k, ids := range map[string][]uint32{"mmsi": mmsis, "imo": imos} {
-		ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-		var list []string
-		for _, id := range ids {
-			list = append(list, strconv.FormatUint(uint64(id), 10))
-		}
-		if len(list) > 0 {
-			q.Set(k, strings.Join(list, ","))
-		}
-	}
 	return q
 }
 
-// truncateSubscription cuts a subscription's query to what a line holds, and reports whether it cut any.
-func truncateSubscription(q url.Values) (cut bool) {
+// truncateBoxes cuts a subscription's boxes to what a line holds, and reports whether it cut any.
+func truncateBoxes(q url.Values) (cut bool) {
 	if bs := q["bbox"]; len(bs) > maxLoggedBoxes {
 		q["bbox"], cut = bs[:maxLoggedBoxes], true
-	}
-	for _, k := range []string{"mmsi", "imo"} {
-		if ids := strings.Split(q.Get(k), ","); len(ids) > maxLoggedVessels {
-			q.Set(k, strings.Join(ids[:maxLoggedVessels], ","))
-			cut = true
-		}
 	}
 	return cut
 }
