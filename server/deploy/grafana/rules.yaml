@@ -127,13 +127,17 @@ groups:
           summary: Vector tile p99 is {{ $value | humanizeDuration }}
           description: Low-zoom tiles reading the vessel record, or builds queued behind the build limit. Tile builds share the record with /v1/vessels, so its latency follows. The access log in R2 names the tiles and clients.
 
+      # Polling grows with the number of clients, so a fixed line goes stale. This fires on a jump over the average
+      # from 24 to 48 hours ago. avg_over_time skips gaps in the metrics, which would drag a rate over the whole day down.
       - alert: VesselsRequestRateHigh
-        expr: sum(rate(aiscast_http_requests_total{route="/v1/vessels",status!="429"}[5m])) > 60
+        expr: |
+          sum(rate(aiscast_http_requests_total{route="/v1/vessels",status!="429"}[5m]))
+          > 1.4 * avg_over_time(sum(rate(aiscast_http_requests_total{route="/v1/vessels",status!="429"}[5m]))[1d:5m] offset 1d)
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: /v1/vessels is serving {{ $value | printf "%.0f" }} requests per second
-          description: Sustained request load above the normal distributed polling baseline. Rate-limit refusals (429) are left out, since a refused poller that retries without backing off costs little and would otherwise hold this alert open; RateLimitedHigh covers refusals. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
+          description: More than 1.4 times the average from 24 to 48 hours ago, which usually means a new heavy poller. VesselsLatencyHigh and the CPU alerts cover slow growth. Rate-limit refusals (429) are left out, since a refused poller that retries without backing off costs little and would otherwise hold this alert open; the dashboard shows refusals by limit. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
         expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track"}[5m])) > 5
