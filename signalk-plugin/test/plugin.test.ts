@@ -315,6 +315,21 @@ describe("recordings played back", () => {
     expect(published().map((s) => s.replace(/^\\[^\\]*\\/, ""))).toEqual([VDM2]);
   });
 
+  it("remembers an old GPS date when the settings are saved", async () => {
+    await start();
+    app.emit("nmea0183", OLD_RMC);
+    await plugin.stop();
+    await until(() => server.clients.length === 0);
+    plugin.start({ advanced: { server: server.url } }, () => {});
+    await until(() => server.clients.length > 0);
+    await sleep(100); // until it listens to the inputs
+    app.emit("nmea0183", VDM);
+    app.emit("nmea0183", tagged(VDM2, Date.now()));
+    await until(() => published().length > 0);
+    await sleep(50);
+    expect(published().map((s) => s.replace(/^\\[^\\]*\\/, ""))).toEqual([VDM2]);
+  });
+
   it("shares nothing while the server plays its sample data, the position included", async () => {
     Object.assign(app, { config: { settings: { pipedProviders: [{ id: "n2k-sample-data", enabled: true }] } } });
     await start({ share: { position: true } });
@@ -324,7 +339,7 @@ describe("recordings played back", () => {
     expect(published()).toEqual([]);
   });
 
-  it("stops sharing when a log is turned on while running, until restarted", async () => {
+  it("stops sharing when a log is turned on while running, until the server restarts", async () => {
     const log = { id: "play", enabled: false, pipeElements: [{ type: "providers/multiplexedlog" }] };
     Object.assign(app, { config: { settings: { pipedProviders: [log] } } });
     await start();
@@ -338,8 +353,17 @@ describe("recordings played back", () => {
     await sleep(100);
     expect(published()).toHaveLength(1);
     await until(() => app.status.some((s) => s.includes("restart the server")), 8000);
+    // Saving the settings stops and starts the same plugin object, and the server goes on delivering the log.
     await plugin.stop();
     await until(() => server.clients.length === 0); // or start() sees the old socket and returns early
+    plugin.start({ advanced: { server: server.url } }, () => {});
+    await until(() => server.clients.length > 0);
+    app.emit("nmea0183", VDM2);
+    await sleep(100);
+    expect(published()).toHaveLength(1);
+    // A server restart loads the plugin afresh.
+    await plugin.stop();
+    await until(() => server.clients.length === 0);
     await start();
     app.emit("nmea0183", STATIC);
     await until(() => published().length === 2);

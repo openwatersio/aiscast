@@ -68,11 +68,18 @@ function millis(timestamp: unknown): number {
   return Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`); // canboat writes UTC
 }
 
+// The first sentences last heard under one sequence id and channel. Inputs number their messages independently, so
+// sentences of an old message and a current one can arrive interleaved under the same id.
+interface Firsts {
+  old: { time: number; at: number } | null;
+  currentAt: number;
+}
+
 export class ReplayFilter {
   held: { time: number; at: number } | null = null; // the latest thing held back, for the status line
   private currentAt = -Infinity; // when a current GPS date last arrived on the NMEA 0183 inputs
   private oldDate: number | null = null; // an old GPS date on those inputs, until a current one arrives
-  private verdicts = new Map<string, { time: number | null; at: number }>(); // open multi-sentence messages
+  private firsts = new Map<string, Firsts>(); // by sequence id and channel
 
   // Every sentence from an NMEA 0183 input. AIS carries no date of its own, so a log's GPS sentences are what
   // date the AIS beside them.
@@ -86,18 +93,30 @@ export class ReplayFilter {
     }
   }
 
+  // The plugin was stopped and started. What played before may still be playing, but a GPS heard before has to
+  // report again to count.
+  restart(): void {
+    this.currentAt = -Infinity;
+  }
+
   // Whether an AIS sentence from an NMEA 0183 input is old. Its own TAG time decides when it has one. A later
-  // sentence without one goes with the first of its message.
+  // sentence without one goes with the first of its message. While an old message may still be open under an id,
+  // everything under it is held: a later sentence may belong to either message, and aiscast could join the first
+  // sentence of one to the rest of another.
   holds(sentence: string, now: number): boolean {
     const fragment = fragmentOf(sentence);
-    const first = fragment && fragment.index > 1 ? this.verdicts.get(fragment.id) : undefined;
+    const firsts = fragment && this.firsts.get(fragment.id);
     const tag = tagTime(sentence);
     let time: number | null;
     if (tag !== null) time = isStaleFix(tag, now) ? tag : null;
-    else if (first && now - first.at < VERDICT_TTL) time = first.time;
+    else if (fragment && fragment.index > 1 && firsts && now - firsts.currentAt < VERDICT_TTL) time = null;
     else time = this.inputDate(now);
-    if (fragment?.index === 1) this.verdicts.set(fragment.id, { time, at: now }); // one per sequence id and channel
-    return this.hold(time, now);
+    const old = firsts?.old && now - firsts.old.at < VERDICT_TTL ? firsts.old : null;
+    if (fragment?.index === 1) {
+      if (time !== null) this.firsts.set(fragment.id, { old: { time, at: now }, currentAt: -Infinity });
+      else if (!old) this.firsts.set(fragment.id, { old: null, currentAt: now });
+    }
+    return this.hold(time ?? old?.time ?? null, now);
   }
 
   // Whether an NMEA 2000 message is old.

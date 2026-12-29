@@ -92,7 +92,7 @@ export function tagged(sentence: string, receivedAt: number, source?: string): s
   if (block) {
     const [body, sum, ...rest] = block.slice(1, -1).split("*");
     const fields = body.split(",");
-    const unset = /^c:0+$/; // zero is no time, however it is written
+    const unset = /^c:0+(\.0*)?$/; // zero is no time, however it is written
     const timed = fields.some((f) => f.startsWith("c:") && !unset.test(f));
     if (timed || rest.length > 0 || sum?.toUpperCase() !== xorChecksum(body)) return sentence;
     const tag = [...fields.filter((f) => f !== "" && !unset.test(f)), `c:${receivedAt}`].join(",");

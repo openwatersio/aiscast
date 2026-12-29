@@ -48,6 +48,10 @@ describe("sentence times", () => {
     expect(tagged(withTag("s:rx1", VDM), NOW)).toBe(withTag(`s:rx1,c:${NOW}`, VDM));
     expect(tagged(withTag("s:rx1,c:0", VDM), NOW)).toBe(withTag(`s:rx1,c:${NOW}`, VDM));
     expect(tagged(withTag("c:00", VDM), NOW)).toBe(withTag(`c:${NOW}`, VDM));
+    for (const zero of ["c:0.0", "c:0.", "c:00.000"]) {
+      expect(tagged(withTag(`s:rx1,${zero}`, VDM), NOW)).toBe(withTag(`s:rx1,c:${NOW}`, VDM));
+    }
+    for (const set of ["c:0.5", "c:1700000000.0"]) expect(tagged(withTag(set, VDM), NOW)).toBe(withTag(set, VDM));
     const twice = `\\s:rx1*${xorChecksum("s:rx1")}*extra\\${VDM}`;
     for (const damaged of [withTag("c:1700000000x", VDM), `\\s:rx1*00\\${VDM}`, `\\s:rx1\\${VDM}`, twice]) {
       expect(tagged(damaged, NOW)).toBe(damaged);
@@ -100,8 +104,38 @@ describe("replay filter", () => {
     const f = new ReplayFilter();
     expect(f.holds(tagged(PART1, NOW - 60 * MIN), NOW)).toBe(true);
     expect(f.holds(PART2, NOW)).toBe(true);
-    expect(f.holds(tagged(PART1, NOW), NOW)).toBe(false);
-    expect(f.holds(PART2, NOW)).toBe(false);
+    expect(f.holds(tagged(PART1, NOW + 5000), NOW + 5000)).toBe(false);
+    expect(f.holds(PART2, NOW + 5000)).toBe(false);
+  });
+
+  it("holds every sentence under the id of an old message that may still be open", () => {
+    const old = (s: string) => tagged(s, NOW - 60 * MIN);
+    for (const live of [(s: string) => s, (s: string) => tagged(s, NOW)]) {
+      const f = new ReplayFilter();
+      expect(f.holds(live(PART1), NOW)).toBe(false);
+      expect(f.holds(old(PART1), NOW)).toBe(true);
+      for (const s of [live(PART2), PART2, live(PART1), PART2, live(PART2)]) expect(f.holds(s, NOW + 4999)).toBe(true);
+      expect(f.holds(live(VDM), NOW + 4999)).toBe(false); // a message of one sentence has no id to share
+      for (const s of [live(PART1), PART2]) expect(f.holds(s, NOW + 5000)).toBe(false);
+    }
+  });
+
+  it("does not hold live messages that share a sequence id", () => {
+    const f = new ReplayFilter();
+    for (const s of [PART1, PART1, PART2, PART2]) expect(f.holds(s, NOW)).toBe(false);
+  });
+
+  it("remembers an old GPS date over a restart, and asks a current GPS to report again", () => {
+    const f = new ReplayFilter();
+    f.hear(rmc(NOW), NOW);
+    f.restart();
+    expect(f.holds(VDM, NOW)).toBe(false);
+    f.hear(rmc(Date.UTC(2014, 7, 15)), NOW + 1000);
+    expect(f.holds(VDM, NOW + 1000)).toBe(true);
+    f.restart();
+    expect(f.holds(VDM, NOW + 2000)).toBe(true);
+    f.hear(rmc(NOW + 3000), NOW + 3000);
+    expect(f.holds(VDM, NOW + 3000)).toBe(false);
   });
 
   it("holds an NMEA 2000 message stamped with an old time", () => {

@@ -45,6 +45,11 @@ export default function (app: ServerAPI): Plugin {
   let generation = 0; // bumped by stop(); a start() still in its awaits checks it and gives up
   let teardown: (() => Promise<void>) | null = null;
   let stationHelp: string | null = null; // the boat's station page, once a token names the station
+  // What is known about recordings outlives stop(): saving the settings stops and starts this same plugin object
+  // while the inputs play on. Signal K also goes on delivering what it had read from a log after its connection is
+  // turned off, so a played log is remembered until the server restarts.
+  let playedRecording = false;
+  const replay = new ReplayFilter(); // old data from the inputs is a recording being played back, and goes nowhere
 
   const plugin: Plugin = {
     id: PLUGIN_ID,
@@ -182,6 +187,7 @@ export default function (app: ServerAPI): Plugin {
 
     start(config: object) {
       const gen = ++generation;
+      replay.restart();
       startAsync(config as Config, gen).catch((err) => {
         app.setPluginError(`start failed: ${(err as Error).message}`);
       });
@@ -273,11 +279,7 @@ export default function (app: ServerAPI): Plugin {
     const up = new Uplink(l, dir, log);
     // Independent of the aiscast link and token: the other networks get the sentences straight from here.
     const udp = new UdpOut(endpoints(config.share?.udp, (msg) => app.error(msg)), log);
-    // Old data from the inputs is a recording being played back, and goes nowhere.
-    const replay = new ReplayFilter();
-    // Asked each time, since a log can be turned on while the server runs, and remembered until a restart, since
-    // Signal K goes on delivering what it had read from one after its connection is turned off.
-    let playedRecording = false;
+    // Asked each time, since a log can be turned on while the server runs.
     const recording = () => (playedRecording ||= playingRecording(app));
     const own = new OwnShip(
       app,
