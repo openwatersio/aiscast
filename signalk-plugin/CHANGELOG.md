@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recordings are no longer shared: a Signal K server in demo mode, or one playing back a log, used to publish positions from years ago as current. Data more than five minutes old from your inputs is held back, and nothing is shared while the server plays its sample data or a log, or after a log until the server restarts. If the status line reports old data on a live boat, check the computer's clock.
 - When a vessel reports its speed, course, or heading as not available, the old value clears in Signal K, where it used to stay on the target. [#523](https://github.com/openwatersio/aiscast/pull/523)
 
 ## 0.8.1

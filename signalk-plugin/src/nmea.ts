@@ -59,10 +59,45 @@ export function fragments(sentence: string, sequence: number): string[] {
   return out;
 }
 
+// The `c:` time of a sentence's TAG block, in milliseconds, or null without one. The unit is read as aiscast
+// reads it: seconds, milliseconds, or microseconds by size.
+export function tagTime(sentence: string): number | null {
+  const fields = TAG_BLOCK.exec(sentence)?.[0].slice(1, -1).split("*", 1)[0];
+  const value = Number(/(?:^|,)c:(\d+(?:\.\d*)?)(?=,|$)/.exec(fields ?? "")?.[1] ?? 0);
+  if (value <= 0) return null;
+  return value < 1e12 ? value * 1000 : value < 1e15 ? value : Math.floor(value / 1000);
+}
+
+// The date and time of an RMC sentence with a valid fix, or null for any other sentence.
+export function rmcTime(sentence: string): number | null {
+  const plain = stripTag(sentence).trim();
+  if (!/^\$[A-Z]{2}RMC,/.test(plain) || !validChecksum(plain)) return null;
+  const f = plain.split("*", 1)[0].split(",");
+  const time = /^(\d\d)(\d\d)(\d\d)(\.\d*)?$/.exec(f[1] ?? "");
+  const date = /^(\d\d)(\d\d)(\d\d)$/.exec(f[9] ?? "");
+  if (f[2] !== "A" || !time || !date) return null;
+  const year = Number(date[3]) + (Number(date[3]) < 80 ? 2000 : 1900);
+  const at = Date.UTC(year, Number(date[2]) - 1, Number(date[1]), Number(time[1]), Number(time[2]), Number(time[3]));
+  // Date.UTC carries a month 13 or a 31 February into the next, which would pass damage off as another date.
+  const wrote = `${date[3]}-${date[2]}-${date[1]}T${time[1]}:${time[2]}:${time[3]}`;
+  return new Date(at).toISOString().slice(2, 19) === wrote ? at : null;
+}
+
 // Prepend a NMEA 4.10 TAG block carrying the receive time (and a source label such as `n2k` for re-encoded
-// sentences), unless the sentence already has one.
+// sentences). A sentence with its own block keeps it, and gains the time when the block has none: aiscast would
+// take one replayed from the offline queue without a time for a report heard now. A block that is damaged, or
+// whose time cannot be read, is left alone, since a fresh time and checksum would pass it off as sound.
 export function tagged(sentence: string, receivedAt: number, source?: string): string {
-  if (TAG_BLOCK.test(sentence)) return sentence;
+  const block = TAG_BLOCK.exec(sentence)?.[0];
+  if (block) {
+    const [body, sum, ...rest] = block.slice(1, -1).split("*");
+    const fields = body.split(",");
+    const unset = /^c:0+$/; // zero is no time, however it is written
+    const timed = fields.some((f) => f.startsWith("c:") && !unset.test(f));
+    if (timed || rest.length > 0 || sum?.toUpperCase() !== xorChecksum(body)) return sentence;
+    const tag = [...fields.filter((f) => f !== "" && !unset.test(f)), `c:${receivedAt}`].join(",");
+    return `\\${tag}*${xorChecksum(tag)}\\${sentence.slice(block.length)}`;
+  }
   const tag = `${source ? `s:${source},` : ""}c:${receivedAt}`; // 13 digits: aiscast reads that as milliseconds
   return `\\${tag}*${xorChecksum(tag)}\\${sentence}`;
 }
