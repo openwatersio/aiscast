@@ -35,9 +35,10 @@ describe("own ship", () => {
     expect(pos.mmsi).toBe("123456789");
     expect(pos["navigation.position"]).toEqual({ latitude: 59.9, longitude: 10.7 });
     expect(pos["sensors.ais.class"]).toBe("B");
-    expect(pos["navigation.speedOverGround"]).toBeUndefined();
-    expect(pos["navigation.courseOverGroundTrue"]).toBeUndefined();
-    expect(pos["navigation.headingTrue"]).toBeUndefined();
+    // null is how the parser reports AIS's "not available" values; a missing path would mean the field was not sent
+    expect(pos["navigation.speedOverGround"]).toBeNull();
+    expect(pos["navigation.courseOverGroundTrue"]).toBeNull();
+    expect(pos["navigation.headingTrue"]).toBeNull();
     expect(decode(out[1]).name).toBe("TEST");
   });
 

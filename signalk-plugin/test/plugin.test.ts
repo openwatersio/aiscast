@@ -766,6 +766,30 @@ describe("downlink", () => {
     expect(paths).toContain("navigation.position");
   });
 
+  it("clears a target's speed, course, and heading when it reports them as not available", async () => {
+    const model = new FullSignalK(app.selfId);
+    app.handleMessage = (_id, delta) => {
+      app.deltas.push(delta as Delta);
+      model.addDelta(delta);
+    };
+    await start({ receive: { mode: "always" } });
+    await server.waitForFrame((f) => f.type === "subscribe");
+    const event = { type: "event", time: new Date().toISOString(), source: "kystverket", mmsi: 227006760, msg_type: "PositionReport", lat: 1, lon: 1 };
+    server.send({ ...event, nmea: ["!AIVDM,1,1,,A,13HOI:0P1T04Tv00TWh3Q2mp0000,0*55"] }); // 10 kn, course and heading 90°
+    await until(() => app.deltas.length === 1);
+    const { navigation } = model.retrieve().vessels["urn:mrn:imo:mmsi:227006760"];
+    expect(navigation.speedOverGround.value).toBeCloseTo(5.144, 3);
+    expect(navigation.courseOverGroundTrue.value).toBeCloseTo(Math.PI / 2, 5);
+    expect(navigation.headingTrue.value).toBeCloseTo(Math.PI / 2, 5);
+
+    server.send({ ...event, nmea: ["!AIVDM,1,1,,A,13HOI:0P?w04Tv00TWh>4?wp0000,0*07"] }); // the same position, all three not available
+    await until(() => app.deltas.length === 2);
+    expect(navigation.speedOverGround.value).toBeNull();
+    expect(navigation.courseOverGroundTrue.value).toBeNull();
+    expect(navigation.headingTrue.value).toBeNull();
+    expect(navigation.position.value).toEqual({ latitude: 1, longitude: 1 });
+  });
+
   it("keeps each feed's credits readable by the source of a value, without treating network updates as VHF", async () => {
     const model = new FullSignalK(app.selfId);
     app.handleMessage = (_id, delta) => {
