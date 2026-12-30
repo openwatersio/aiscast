@@ -187,6 +187,8 @@ function Replay({ ship, title, path }: { ship: Incident; title: string; path: st
           <a href="https://openwaters.io/ais/">Open Waters AIS</a>.{" "}
           {ship.barentsWatch ? (
             "Data delivered by BarentsWatch. Contains data under the Norwegian licence for Open Government data (NLOD) distributed by the Norwegian Coastal Administration."
+          ) : ship.volunteer ? (
+            "Every position in this replay was heard by a volunteer receiver, and is public domain (CC0 1.0)."
           ) : (
             <>
               <a href="https://www.aishub.net">AISHub</a> and aisstream.io.
