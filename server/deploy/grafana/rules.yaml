@@ -243,9 +243,9 @@ groups:
           description: Network trouble, or a client library that never answers pings.
 
       # A 31-day month at 7 MB/s is 18.75 TB, below the included 20 TB. Overage costs €1/TB,
-      # so critical is the accepted €16.43 overage budget (36.43 TB/month), not a capacity or relay
-      # trigger. Evaluate each host against its own allowance. The host counter is conservative:
-      # Hetzner does not bill same-zone or private-network traffic.
+      # so critical is the accepted €30 overage budget (50 TB in a 31-day month, rounded down to
+      # 18.66 MB/s), not a capacity or relay trigger. Evaluate each host against its own allowance.
+      # The host counter is conservative: Hetzner does not bill same-zone or private-network traffic.
       - alert: EgressHigh
         expr: sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 7e6
         labels: {severity: warning}
@@ -253,11 +253,11 @@ groups:
           summary: '{{ $labels.host }} egress averaged {{ $value | humanize }}B/s over 24 hours'
           description: Above the per-server 7 MB/s warning threshold, which is 18.75 TB in a 31-day month if sustained. Check Hetzner usage and the route/client mix; same-zone and private-network traffic may be free.
       - alert: EgressCritical
-        expr: sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 13.6e6
+        expr: sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > 18.66e6
         labels: {severity: critical}
         annotations:
           summary: '{{ $labels.host }} egress averaged {{ $value | humanize }}B/s over 24 hours'
-          description: Above the accepted per-server 13.6 MB/s cost threshold, which is 36.43 TB in a 31-day month and €16.43 over the included traffic if sustained and fully billable. Check Hetzner usage and high-egress clients; separate alerts cover server capacity and health, and a relay is not automatic.
+          description: Above the accepted per-server 18.66 MB/s cost threshold, which is 49.98 TB in a 31-day month and €29.98 over the included traffic if sustained and fully billable. Check Hetzner usage and high-egress clients; separate alerts cover server capacity and health, and a relay is not automatic.
 
       - alert: ArchiveStagedHigh
         expr: aiscast_archive_staged_bytes > 5e9

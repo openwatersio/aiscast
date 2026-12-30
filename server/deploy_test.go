@@ -247,7 +247,7 @@ func TestEgressMonitoringIsPerHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for alert, threshold := range map[string]string{"EgressHigh": "7e6", "EgressCritical": "13.6e6"} {
+	for alert, threshold := range map[string]string{"EgressHigh": "7e6", "EgressCritical": "18.66e6"} {
 		want := "      - alert: " + alert + "\n        expr: " +
 			`sum by (host) (rate(node_network_transmit_bytes_total{device!="lo"}[24h])) > ` + threshold + "\n"
 		if !strings.Contains(string(rules), want) {
@@ -311,8 +311,8 @@ func TestEgressMonitoringIsPerHost(t *testing.T) {
 				}
 				if len(thresholds.Steps) != 3 || thresholds.Steps[0].Color != "green" || thresholds.Steps[0].Value != nil ||
 					thresholds.Steps[1].Color != "orange" || thresholds.Steps[1].Value == nil || *thresholds.Steps[1].Value != 7e6 ||
-					thresholds.Steps[2].Color != "red" || thresholds.Steps[2].Value == nil || *thresholds.Steps[2].Value != 13.6e6 {
-					t.Errorf("dashboard egress thresholds = %+v, want green, orange 7 MB/s, red 13.6 MB/s", thresholds.Steps)
+					thresholds.Steps[2].Color != "red" || thresholds.Steps[2].Value == nil || *thresholds.Steps[2].Value != 18.66e6 {
+					t.Errorf("dashboard egress thresholds = %+v, want green, orange 7 MB/s, red 18.66 MB/s", thresholds.Steps)
 				}
 				found = true
 			}
