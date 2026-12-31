@@ -43,6 +43,7 @@ CREATE INDEX IF NOT EXISTS track_vessels_at ON track_vessels (at);`
 type trackVessels struct {
 	mu      sync.Mutex
 	reading map[string]map[uint32]int
+	written int64 // how many places have become rows
 }
 
 // trackPlace is one admitted request's hold on the vessel it reads. A nil one is a request that is not counted.
@@ -109,39 +110,52 @@ func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, n
 		return nil, "", 0
 	}
 	place = &trackPlace{p: p, who: p.trackCallers(cl, addr, now), mmsi: mmsi, now: now}
-	// Read before the lock, so a slow read holds up no other caller. A place settled in between is missed, which can
-	// admit a request that raced it at the limit and no more.
+	t := &p.trackVessels
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// The rows are read outside the lock, so a slow read holds up no other caller, and again when a place became a row
+	// meanwhile, which this request would find in neither.
 	opened := make([]map[uint32]int64, len(place.who))
-	for i, who := range place.who {
+	for written := int64(-1); written != t.written; {
+		written = t.written
+		t.mu.Unlock()
 		var err error
-		if opened[i], err = p.store.trackVesselsOf(who, now); err != nil {
+		for i, who := range place.who {
+			if opened[i], err = p.store.trackVesselsOf(who, now); err != nil {
+				break
+			}
+		}
+		t.mu.Lock()
+		if err != nil {
 			log.Printf("track vessels: %v", err) // a limit that cannot be read refuses nobody
 			return nil, "", 0
 		}
 	}
-	t := &p.trackVessels
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for i, who := range place.who {
+	for i, who := range place.who { // with two, both must have room, and the wait is the longer one's
+		if _, ok := opened[i][mmsi]; ok || t.reading[who][mmsi] > 0 {
+			continue
+		}
 		used, first := len(opened[i]), now.Unix()
 		for _, at := range opened[i] {
 			first = min(first, at)
-		}
-		if _, ok := opened[i][mmsi]; ok || t.reading[who][mmsi] > 0 {
-			continue
 		}
 		for m := range t.reading[who] {
 			if _, ok := opened[i][m]; !ok {
 				used++
 			}
 		}
-		if used >= limit {
-			wait := time.Unix(first, 0).Add(trackVesselsKeep).Sub(now)
-			if len(opened[i]) < limit {
-				wait = time.Minute // a read under way may yet give its place back
-			}
-			return nil, trackVesselsText(cl), wait
+		if used < limit {
+			continue
 		}
+		msg = trackVesselsText(cl)
+		if len(opened[i]) < limit {
+			wait = max(wait, time.Minute) // a read under way may yet give its place back
+		} else {
+			wait = max(wait, time.Unix(first, 0).Add(trackVesselsKeep).Sub(now))
+		}
+	}
+	if msg != "" {
+		return nil, msg, wait
 	}
 	if t.reading == nil {
 		t.reading = map[string]map[uint32]int{}
@@ -161,7 +175,8 @@ func (pl *trackPlace) settle(points []trackPoint, err error) {
 	if pl == nil {
 		return
 	}
-	if err == nil && len(points) > 0 && pastTrackWindow(points[0].ts, pl.now) {
+	opens := err == nil && len(points) > 0 && pastTrackWindow(points[0].ts, pl.now)
+	if opens {
 		if err := pl.p.store.openTrackVessel(pl.who, pl.mmsi, pl.now); err != nil {
 			log.Printf("track vessels: %v", err)
 		}
@@ -169,6 +184,9 @@ func (pl *trackPlace) settle(points []trackPoint, err error) {
 	t := &pl.p.trackVessels
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if opens {
+		t.written++
+	}
 	for _, who := range pl.who {
 		if t.reading[who][pl.mmsi]--; t.reading[who][pl.mmsi] <= 0 {
 			delete(t.reading[who], pl.mmsi)
@@ -240,7 +258,7 @@ func (s *store) sweepTrackVessels(now time.Time, max int) error {
 	if _, err := s.db.Exec(`DELETE FROM track_vessels WHERE at <= ?`, now.Add(-trackVesselsKeep).Unix()); err != nil {
 		return err
 	}
-	res, err := s.db.Exec(`DELETE FROM track_vessels WHERE at <= (SELECT at FROM track_vessels ORDER BY at DESC LIMIT 1 OFFSET ?)`, max)
+	res, err := s.db.Exec(`DELETE FROM track_vessels WHERE (who, mmsi) IN (SELECT who, mmsi FROM track_vessels ORDER BY at DESC LIMIT -1 OFFSET ?)`, max)
 	if err != nil {
 		return err
 	}

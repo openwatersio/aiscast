@@ -104,6 +104,17 @@ func TestTrackVesselsWithoutAnAccount(t *testing.T) {
 	refused("an account at the address", token("ed25519:member"), "2001:db8:1:2::9", false)
 	refused("no token elsewhere", "", "198.51.100.7", false)
 
+	// Both the token and its address must have room, so the wait is the longer of the two.
+	for i := range trackVesselsFree {
+		if err := p.store.openTrackVessel([]string{trackWho("address", "203.0.113.9")}, 258000001+uint32(i), time.Now().Add(-20*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var secs int
+	if fmt.Sscan(askTrack(p, stranger, "203.0.113.9", nextVessel, 5*24*time.Hour).Header().Get("Retry-After"), &secs); secs < 29*24*3600 {
+		t.Errorf("Retry-After %d, want the token's 30 days and not the address's 10", secs)
+	}
+
 	// With a stale feed a token in no known account may be a new member's: its neighbors' use does not refuse it.
 	setFeed(t, p, memberFeed("ed25519:member"), time.Now().Add(-time.Hour))
 	refused("a token the stale feed cannot place", token("ed25519:new"), "2001:db8:1:2::9", false)
@@ -154,8 +165,10 @@ func TestTrackVesselsLastAcrossARestartAndExpire(t *testing.T) {
 	}
 	// Past the table's bound the oldest go first, so the newest places still hold.
 	later := time.Now().Add(time.Hour)
-	if err := next.store.openTrackVessel([]string{"another"}, 257000001, later); err != nil {
-		t.Fatal(err)
+	for _, mmsi := range []uint32{257000001, 257000002} {
+		if err := next.store.openTrackVessel([]string{"another"}, mmsi, later); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := next.store.sweepTrackVessels(time.Now(), 1); err != nil || rows(next) != 1 {
 		t.Errorf("rows past the bound: %d %v", rows(next), err)
@@ -240,6 +253,27 @@ func TestTrackVesselsOverlap(t *testing.T) {
 	}
 	if _, msg, wait := p.takeTrackVessel(cl, "192.0.2.1", 258000002, from, now); msg == "" || wait < trackVesselsKeep-time.Minute {
 		t.Errorf("past the limit: %q %v", msg, wait)
+	}
+}
+
+// Requests admitted while others settle find each vessel as a place held or as a row, never as neither.
+func TestTrackVesselsSettleWhileAdmitting(t *testing.T) {
+	p, _ := oldTracks(t, 0)
+	now := time.Now()
+	from := now.Add(-5 * 24 * time.Hour)
+	cl := anonymousClaims("192.0.2.1")
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Go(func() {
+			for i := range trackVesselsFree {
+				pl, _, _ := p.takeTrackVessel(cl, "192.0.2.1", 257000001+uint32(w*1000+i), from, now)
+				pl.settle([]trackPoint{{ts: from}}, nil)
+			}
+		})
+	}
+	wg.Wait()
+	if open, err := p.store.trackVesselsOf(trackWho("address", "192.0.2.1"), now); err != nil || len(open) != trackVesselsFree {
+		t.Errorf("%d vessels open, want %d: %v", len(open), trackVesselsFree, err)
 	}
 }
 
