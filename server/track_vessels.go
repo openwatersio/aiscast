@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
@@ -61,25 +60,23 @@ func trackWho(kind, id string) string {
 	return string(m.Sum(nil)[:12])
 }
 
-// trackVesselsLimit is how many vessels cl may open older history for, 0 for no limit, and the plan on trial that sets
-// it, if one does. It goes by everything the token draws on, not the allowance this request was given: a contributor
+// trackVesselsLimit is how many vessels cl may open older history for, 0 for no limit, and whether a plan's
+// trial sets it. It goes by everything the token draws on, not the allowance this request was given: a contributor
 // who tries a plan keeps what contributing earned, and no request can step from a trial to the free vessels.
-func trackVesselsLimit(cl *Claims) (limit int, trial *Claims) {
+func trackVesselsLimit(cl *Claims) (limit int, trial bool) {
 	for _, o := range cl.choices() {
 		switch {
 		case lowTier(o):
 		case o.Trial:
-			if trial == nil { // the account's comes before a subscription token's own, which it shares a count with
-				trial = o
-			}
+			trial = true
 		default:
-			return 0, nil
+			return 0, false
 		}
 	}
-	if trial != nil {
-		return trackVesselsTrial, trial
+	if trial {
+		return trackVesselsTrial, true
 	}
-	return trackVesselsFree, nil
+	return trackVesselsFree, false
 }
 
 // trackCallers are who cl opens vessels as: its account, so another token of the account adds nothing, or without one
@@ -111,8 +108,12 @@ func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, n
 		return nil, "", 0
 	}
 	place = &trackPlace{p: p, who: p.trackCallers(cl, addr, now), mmsi: mmsi, now: now}
-	if trial != nil { // apart from the account's free vessels, which a trial neither uses up nor starts with
-		place.who = []string{trackWho("trial", cmp.Or(trial.Owner, trial.Sub))}
+	if trial { // apart from the account's free vessels, which a trial neither uses up nor starts with
+		id := cl.Sub // a subscription's own token, in no account
+		if a, _ := p.auth.entitlements.lastAccount(cl.Sub, now); a != nil {
+			id = a.id
+		}
+		place.who = []string{trackWho("trial", id)}
 	}
 	opened := make([]map[uint32]int64, len(place.who))
 	read := func() (err error) {
@@ -155,7 +156,7 @@ func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, n
 		if used < limit {
 			continue
 		}
-		msg = trackVesselsText(trial != nil)
+		msg = trackVesselsText(trial)
 		if len(opened[i]) < limit {
 			wait = max(wait, time.Minute) // a read under way may yet give its place back
 		} else {
