@@ -180,6 +180,8 @@ export class ApiUnavailable extends Error {
     message: string,
     /** The status the API answered with, when it answered. */
     readonly status?: number,
+    /** What it said, when it answered in words. */
+    readonly body?: string,
   ) {
     super(message);
   }
@@ -203,7 +205,7 @@ async function get<T>(auth: ApiAuth, path: string): Promise<T | undefined> {
     throw new ApiUnavailable(`${path}: ${e}`);
   }
   if (res.status === 404) return undefined;
-  if (!res.ok) throw new ApiUnavailable(`${path}: ${res.status}`, res.status);
+  if (!res.ok) throw new ApiUnavailable(`${path}: ${res.status}`, res.status, await res.text().catch(() => undefined));
   try {
     return (await res.json()) as T;
   } catch {
@@ -284,8 +286,11 @@ export function trackPath(mmsi: number, q: { from?: number; to?: number; format?
   return `/v1/vessels/${mmsiSegment(mmsi)}/track?${params}`;
 }
 
-/** Why there is no track: the range is further back than the server allows without an account, or it did not answer. */
-export type TrackFailure = "account" | "unavailable";
+/**
+ * Why there is no track: the range is further back than the server allows without an account, the visitor has read
+ * the older tracks of as many vessels as the free tiers allow, or the API did not answer.
+ */
+export type TrackFailure = "account" | "vessels" | "unavailable";
 
 /** Where a vessel has been. The server thins the range to fit the token's limit. */
 export async function getTrack(auth: ApiAuth, mmsi: number, range: { from: number; to: number }): Promise<Track | TrackFailure> {
@@ -293,7 +298,8 @@ export async function getTrack(auth: ApiAuth, mmsi: number, range: { from: numbe
     return (await get<Track>(auth, trackPath(mmsi, range))) ?? "unavailable";
   } catch (e) {
     if (!(e instanceof ApiUnavailable)) throw e;
-    return e.status === 403 ? "account" : "unavailable";
+    if (e.status === 403) return "account";
+    return e.status === 429 && e.body?.startsWith("history limit:") ? "vessels" : "unavailable";
   }
 }
 

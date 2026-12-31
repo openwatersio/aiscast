@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { speedAt } from "../lib/ais";
 import { cn } from "../lib/cn";
 import { publicApiBase, storedToken, trackPath, type TrackFailure } from "../lib/api";
-import { ACCOUNT_TOKENS } from "../lib/links";
+import { ACCOUNT_TOKENS, PRICING } from "../lib/links";
 import { useLive } from "../lib/live";
 import { earlier, later, rangeBounds, rangeLabel, timeTicks, TRACK_RANGES, utcMoment, type TrackRange, type TrackSpan } from "../lib/trackRange";
 import type { LoadedTrack } from "../lib/useTrack";
@@ -18,13 +18,23 @@ const PLAY_TICK_MS = 90;
 /** Why there is no track. An account made in another tab, or a moment ago, is in effect only once asked again. */
 function Failure({ why, onRetry }: { why: TrackFailure; onRetry(): void }) {
   if (why === "unavailable") return <>The track is unavailable right now.</>;
+  const retry = (
+    <button type="button" className="text-accent hover:underline" onClick={onRetry}>
+      try again
+    </button>
+  );
+  if (why === "account") {
+    return (
+      <>
+        Tracks older than 7 days need a free account. <a href={ACCOUNT_TOKENS}>Sign in and create an API token</a>, wait a minute, then {retry}.
+      </>
+    );
+  }
   return (
     <>
-      Tracks older than 7 days need a free account. <a href={ACCOUNT_TOKENS}>Sign in and create an API token</a>, wait a minute, then{" "}
-      <button type="button" className="text-accent hover:underline" onClick={onRetry}>
-        try again
-      </button>
-      .
+      The free tiers show tracks older than 48 hours for 100 vessels in 30 days, and those are used up. Without an account you share them with
+      everyone on your network: <a href={ACCOUNT_TOKENS}>sign in and create an API token</a> for 100 of your own, wait a minute, then {retry}. Or{" "}
+      <a href={PRICING}>compare plans</a>.
     </>
   );
 }
@@ -197,7 +207,7 @@ export function VesselTrack({
         <span>Times in UTC</span>
         {/* Until a track loads, a range ending now has no fixed bounds, and computing them would
             differ between the server's render and the browser's. */}
-        {failure !== "account" && <GpxLink mmsi={mmsi} range={track ?? (range.end != null ? rangeBounds(range) : undefined)} />}
+        {failure !== "account" && failure !== "vessels" && <GpxLink mmsi={mmsi} range={track ?? (range.end != null ? rangeBounds(range) : undefined)} />}
       </div>
     </Section>
   );

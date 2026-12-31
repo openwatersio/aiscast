@@ -16,6 +16,8 @@ export const AISSTREAM_STATUS = `${WEBSITE}/ais/alternatives/aisstream/`;
 export const TOKEN = `${WEBSITE}/ais/token/`;
 /** Where someone signs in and makes the API token this app then reads with. */
 export const ACCOUNT_TOKENS = `${WEBSITE}/account/ais/tokens`;
+/** The paid plans and their limits. */
+export const PRICING = `${WEBSITE}/ais/pricing/`;
 export const WIKIDATA_GUIDE = `${WEBSITE}/ais/wikidata/`;
 export const SIGNALK_PLUGIN = "https://github.com/openwatersio/aiscast/tree/main/signalk-plugin#readme";
 export const GITHUB = "https://github.com/openwatersio/aiscast";

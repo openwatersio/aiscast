@@ -167,6 +167,7 @@ type Pipeline struct {
 	blocked      map[string]bool // BLOCKED_STATIONS: station ids whose messages are dropped, for a sender no token can be revoked for
 	udp          []*udpListener  // ingest sockets; /metrics counts datagrams per listener
 	ports        *stationPorts   // a UDP port per station (station_ports.go); nil unless STATION_UDP_HOST is set
+	trackVessels trackVessels    // vessels whose older history free callers are reading (track_vessels.go)
 	last         atomic.Int64
 	probeKey     string       // the loopback probe's credential; "" = no probe, so nothing matches it
 	probeLast    atomic.Int64 // unix time of the last event the loopback probe received; 0 = probe not running
