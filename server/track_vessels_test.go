@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -213,5 +215,81 @@ func TestMCPTrackVessels(t *testing.T) {
 	}
 	if w := askTrack(p, token("ed25519:one"), "192.0.2.1", nextVessel, 5*24*time.Hour); w.Code != 429 {
 		t.Errorf("HTTP after MCP took the last place: %d", w.Code)
+	}
+}
+
+func trialFeed(trial string, keys ...string) string {
+	k, _ := json.Marshal(keys)
+	return fmt.Sprintf(`{"complete":true,"subs":{"acct:alone":{"conns":5,"area":-1,"mmsis":500,"access_until":%d%s}},"accounts":{%q:{"keys":%s,"udp":[],"plan":{"conns":5,"area":-1,"mmsis":500,"access_until":%d%s}}}}`,
+		until(), trial, ownerA, k, until(), trial)
+}
+
+// A plan on trial reads older history for trackVesselsTrial vessels, across the account's tokens, until it is paid.
+func TestTrackVesselsOnTrial(t *testing.T) {
+	p, token := oldTracks(t, 2, "ed25519:one", "ed25519:two")
+	one, two := token("ed25519:one"), token("ed25519:two")
+	now := time.Now()
+	use := func(kind, id string, n int) {
+		t.Helper()
+		for i := range n {
+			if _, err := p.store.countTrackVessel([]string{trackWho(kind, id)}, 258000001+uint32(i), now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ask := func(name, tok, vessel string, want int) {
+		t.Helper()
+		if w := askTrack(p, tok, "192.0.2.1", vessel, 5*24*time.Hour); w.Code != want || want == 429 && !strings.HasPrefix(w.Body.String(), "history limit: 500 ") {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	use("account", ownerA, trackVesselsFree) // the free count, which the trial does not start with
+	setFeed(t, p, trialFeed(`,"trial":true`, "ed25519:one", "ed25519:two"), now)
+	use("trial", ownerA, trackVesselsTrial-1)
+
+	// By IMO the vessel counts under the MMSI it resolves to, so naming it either way uses one place.
+	for _, mmsi := range []uint32{257000001, 257000002} {
+		p.ingestPacket("kystverket", "kystverket", now, now, shipStatic(mmsi, "ONE"))
+	}
+	mustFlush(t, p)
+	ask("the last place, by IMO", one, "9000001", 200)
+	ask("the same vessel by MMSI, with the other token", two, "257000001", 200)
+	if n, _, _, _ := p.store.trackVesselsOf(trackWho("trial", ownerA), 257000001, now); n != trackVesselsTrial {
+		t.Errorf("vessels counted: %d, want %d", n, trackVesselsTrial)
+	}
+	ask("past the limit, by IMO", one, "9000002", 429)
+	ask("past the limit, with the other token", two, "257000002", 429)
+	if w := askTrack(p, one, "192.0.2.1", "257000002", 47*time.Hour); w.Code != 200 {
+		t.Errorf("the last 48 hours on trial: %d", w.Code)
+	}
+
+	for name, trial := range map[string]string{"paid": "", "paid, said so": `,"trial":false`, "malformed": `,"trial":"yes"`} {
+		setFeed(t, p, trialFeed(trial, "ed25519:one", "ed25519:two"), now)
+		ask(name, one, "257000002", 200)
+	}
+
+	// Contributing earns the whole history, whatever plan is on trial.
+	credit(p, "ed25519:two")
+	credit(p, "ed25519:two")
+	setFeed(t, p, trialFeed(`,"trial":true`, "ed25519:one", "ed25519:two"), now)
+	ask("a contributor on trial", one, "257000002", 200)
+}
+
+// A subscription's own acct: token carries the trial too, whether or not an account holds it.
+func TestTrackVesselsTrialOfAnAccountToken(t *testing.T) {
+	p, _ := oldTracks(t, 1)
+	acctPub, acctKey, _ := ed25519.GenerateKey(nil)
+	p.auth.keys["acct"], p.auth.accountIssuer = acctPub, "acct"
+	alone := signedToken(t, acctKey, Claims{Kid: "acct", Sub: "acct:alone", Role: "partner"})
+	for i := range trackVesselsTrial {
+		if _, err := p.store.countTrackVessel([]string{trackWho("trial", "acct:alone")}, 258000001+uint32(i), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for trial, want := range map[string]int{`,"trial":true`: 429, "": 200} {
+		setFeed(t, p, trialFeed(trial, "ed25519:one"), time.Now())
+		if w := askTrack(p, alone, "192.0.2.1", "257000001", 5*24*time.Hour); w.Code != want {
+			t.Errorf("trial %q: %d %s", trial, w.Code, w.Body)
+		}
 	}
 }

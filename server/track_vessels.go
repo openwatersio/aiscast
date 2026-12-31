@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 )
 
 // How many different vessels a free caller may read older history for: trackVesselsFree in any trackVesselsKeep, with
-// the last trackWindow outside it. A person looks up a few vessels and comes back to them, which costs nothing more;
+// the last trackWindow outside it. A plan on trial has trackVesselsTrial, and a paid one no limit. A person looks up a few vessels and comes back to them, which costs nothing more;
 // copying the archive means a new vessel every time.
 //
 // The counts are rows of the vessel record, so a restart keeps them. A row holds a keyed hash of the caller, the vessel
@@ -22,9 +23,10 @@ import (
 // limits bound how fast rows arrive. trackVesselsMax bounds the table.
 
 const (
-	trackVesselsFree = 100
-	trackVesselsKeep = 30 * 24 * time.Hour
-	trackVesselsMax  = 2_000_000 // rows, about 150 MB; past it new vessels are answered uncounted
+	trackVesselsFree  = 100
+	trackVesselsTrial = 500
+	trackVesselsKeep  = 30 * 24 * time.Hour
+	trackVesselsMax   = 2_000_000 // rows, about 150 MB; past it new vessels are answered uncounted
 )
 
 const trackVesselsSchema = `
@@ -59,10 +61,30 @@ func trackWho(kind, id string) string {
 	return string(m.Sum(nil)[:12])
 }
 
+// trackVesselsLimit is how many vessels cl may read older history for, 0 for no limit. A contributor who tries a plan
+// keeps what contributing earned, so a trial counts only when nothing else the token draws on is past the free tiers.
+func trackVesselsLimit(cl *Claims) int {
+	switch {
+	case lowTier(cl):
+		return trackVesselsFree
+	case !cl.Trial:
+		return 0
+	}
+	for _, o := range cl.choices() {
+		if !lowTier(o) && !o.Trial {
+			return 0
+		}
+	}
+	return trackVesselsTrial
+}
+
 // trackCallers are who cl's older history counts for: its account, so another token of the account adds nothing, or
 // without one its address, and its token as well when it has one. A token the feed cannot place counts alone, so
 // that a neighbor's use of the address does not refuse a signed-in caller during an outage of the accounts service.
 func (p *Pipeline) trackCallers(cl *Claims, addr string, now time.Time) []string {
+	if cl.Trial { // apart from the account's free count, which a trial neither uses up nor starts with
+		return []string{trackWho("trial", cmp.Or(cl.Owner, cl.Sub))}
+	}
 	var who []string
 	placed := true
 	if cl.Role == "personal" {
@@ -83,7 +105,8 @@ func (p *Pipeline) trackCallers(cl *Claims, addr string, now time.Time) []string
 // takeTrackVessel admits cl, at addr, to mmsi's track from from, or says why not and how long until a place frees.
 // The caller settles the place it gets.
 func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, now time.Time) (place *trackPlace, msg string, wait time.Duration) {
-	if !lowTier(cl) || !pastTrackWindow(from, now) || p.store == nil {
+	limit := trackVesselsLimit(cl)
+	if limit == 0 || !pastTrackWindow(from, now) || p.store == nil {
 		return nil, "", 0
 	}
 	place = &trackPlace{p: p, who: p.trackCallers(cl, addr, now), mmsi: mmsi, now: now}
@@ -100,12 +123,12 @@ func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, n
 		if counted || reading[mmsi] > 0 {
 			continue
 		}
-		if used+len(reading) >= trackVesselsFree {
+		if used+len(reading) >= limit {
 			wait := time.Minute // places held by reads under way, which may yet come back
-			if used >= trackVesselsFree {
+			if used >= limit {
 				wait = first.Add(trackVesselsKeep).Sub(now)
 			}
-			return nil, trackVesselsText(), wait
+			return nil, trackVesselsText(cl), wait
 		}
 	}
 	if t.reading == nil {
@@ -157,7 +180,11 @@ func (pl *trackPlace) settle(points []trackPoint, err error) {
 func pastTrackWindow(t, now time.Time) bool { return t.Before(now.Add(-trackWindow - time.Minute)) }
 
 // trackVesselsText is the refusal. It starts with "history limit:", which tells it from a rate limit's for a client.
-func trackVesselsText() string {
+func trackVesselsText(cl *Claims) string {
+	if cl.Trial {
+		return fmt.Sprintf("history limit: %d different vessels while a plan is on trial for tracks that start more than 48 hours ago, counted per account. "+
+			"The vessels already counted, and every vessel's last 48 hours, stay open. The limit ends when the plan is paid. Limits and plans: %s", trackVesselsTrial, limitsURL)
+	}
 	return fmt.Sprintf("history limit: %d different vessels in 30 days for tracks that start more than 48 hours ago. "+
 		"The vessels already counted, and every vessel's last 48 hours, stay open. The count is per account; without one it is per address and per token, "+
 		"and signing in at %s gives you a count no one at your address shares. Limits and plans: %s", trackVesselsFree, accountURL, limitsURL)

@@ -115,7 +115,7 @@ func (p *Pipeline) sharedAllowances(own *Claims, now time.Time) []*Claims {
 	var out []*Claims
 	if a.plan != nil && now.Unix() < a.plan.AccessUntil {
 		e := base
-		e.Allowance, e.Conns, e.Area, e.MMSIs = "plan", a.plan.Conns, a.plan.Area, a.plan.MMSIs
+		e.Allowance, e.Conns, e.Area, e.MMSIs, e.Trial = "plan", a.plan.Conns, a.plan.Area, a.plan.MMSIs, a.plan.Trial
 		out = append(out, &e)
 	}
 	if p.auth.entitlements.feeds(a, now, func(ids []string) int64 { return p.stations.events24h(ids, now) }) {

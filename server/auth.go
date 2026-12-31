@@ -60,6 +60,7 @@ type Claims struct {
 	// "" is the token's own (see tiers.go).
 	Allowance string `json:"-"`
 	Owner     string `json:"-"`
+	Trial     bool   `json:"-"` // the limits are a subscription's whose trial is still running
 	// options are every allowance the token has, in the order a request tries them, this one among them.
 	// nil when the token has only its own.
 	options []*Claims
@@ -315,7 +316,7 @@ func (v *verifier) verify(token string, now time.Time) (*Claims, error) {
 		}
 		return &Claims{
 			Kid: c.Kid, Sub: c.Sub, Role: c.Role, Iat: c.Iat, Exp: c.Exp,
-			Conns: e.Conns, Area: e.Area, MMSIs: e.MMSIs,
+			Conns: e.Conns, Area: e.Area, MMSIs: e.MMSIs, Trial: e.Trial,
 		}, nil
 	}
 	if v.accountIssuer != "" && strings.HasPrefix(c.Sub, "acct:") {
