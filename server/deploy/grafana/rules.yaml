@@ -140,7 +140,7 @@ groups:
           description: More than 1.4 times the average from 24 to 48 hours ago, which usually means a new heavy poller. VesselsLatencyHigh and the CPU alerts cover slow growth. Rate-limit refusals (429) are left out, since a refused poller that retries without backing off costs little and would otherwise hold this alert open; the dashboard shows refusals by limit. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
-        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track|history|history_busy"}[5m])) > 5
+        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track|history|history_busy|history_reads"}[5m])) > 5
         for: 10m
         labels: {severity: warning}
         annotations:
