@@ -270,6 +270,32 @@ func TestOlderHistoryOneAtATime(t *testing.T) {
 	})
 }
 
+// get_vessel_track takes its turn with the endpoint, and is refused as a tool error.
+func TestMCPOlderHistoryOneAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testPipeline(t)
+		ch := p.stubTracks()
+		gate := make(chan struct{})
+		ch.read = func(context.Context) error { <-gate; return nil }
+		ctx := context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, &Claims{Sub: "ed25519:m", Role: "personal"}), mcpAddrKey{}, "203.0.113.1")
+		in := mcpTrackIn{MMSI: 257000001, From: time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}
+		var first, second error
+		go func() { _, _, first = p.mcpGetVesselTrack(ctx, nil, in) }()
+		synctest.Wait()
+		go func() { _, _, second = p.mcpGetVesselTrack(ctx, nil, in) }()
+		time.Sleep(historyWait)
+		synctest.Wait()
+		if n := ch.reads.Load(); n != 1 || !errors.Is(second, errHistoryBusy) {
+			t.Errorf("%d reads under way, the second call answered %v", n, second)
+		}
+		close(gate)
+		synctest.Wait()
+		if first != nil {
+			t.Errorf("the first call: %v", first)
+		}
+	})
+}
+
 // A turn ends however the read does: an error, a panic, or a client that leaves while reading or waiting.
 func TestOlderHistoryTurnAlwaysEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
