@@ -191,6 +191,7 @@ func TestMCPOlderHistoryBudget(t *testing.T) {
 // An address and a personal token read older history one request at a time: the next waits, and is refused after
 // historyWait without earning a strike. Recent tracks and callers above the free tiers never wait.
 func TestOlderHistoryOneAtATime(t *testing.T) {
+	t.Setenv("HISTORY_READS", "2") // whatever the shell that runs the tests exports
 	synctest.Test(t, func(t *testing.T) {
 		p := banPipeline(t)
 		kid, key := testIssuer(t, p)
@@ -483,7 +484,8 @@ func TestMCPOlderHistoryReadsShared(t *testing.T) {
 	})
 }
 
-// A free caller's older-history read uses two threads at most.
+// A free caller's older-history read reaches ClickHouse with two threads at most, and a partner's with the
+// server's own setting.
 func TestFreeReadThreads(t *testing.T) {
 	url := os.Getenv("CLICKHOUSE_TEST_URL")
 	if url == "" {
@@ -494,8 +496,31 @@ func TestFreeReadThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.conn.Close()
-	var n uint64
-	if err := conn.conn.QueryRow(chFreeRead(context.Background()), "SELECT toUInt64(getSetting('max_threads'))").Scan(&n); err != nil || n != 2 {
-		t.Errorf("max_threads %d %v, want 2", n, err)
+	var got, own uint64
+	threads := func(n *uint64) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return conn.conn.QueryRow(ctx, "SELECT toUInt64(getSetting('max_threads'))").Scan(n)
+		}
+	}
+	if err := threads(&own)(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := testPipeline(t)
+	ch := p.stubTracks()
+	ch.read = threads(&got)
+	now := time.Now()
+	for _, c := range []struct {
+		cl    *Claims
+		shape bool
+		want  uint64
+	}{
+		{anonymousClaims("203.0.113.1"), true, 2},
+		{&Claims{Sub: "ed25519:a", Role: "personal"}, false, 2},
+		{&Claims{Sub: "p", Role: "partner"}, true, own},
+	} {
+		q := trackRequest{mmsi: 257000001, from: now.Add(-72 * time.Hour), to: now, shape: c.shape, interval: time.Minute, limit: 10}
+		if _, _, err := p.readTrack(context.Background(), c.cl, "203.0.113.1", q, now); err != nil || got != c.want {
+			t.Errorf("%s: %d threads %v, want %d", c.cl.Role, got, err, c.want)
+		}
 	}
 }
