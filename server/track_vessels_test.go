@@ -121,8 +121,14 @@ func TestTrackVesselsLastAcrossARestartAndExpire(t *testing.T) {
 	p, token := oldTracks(t, 102, "ed25519:one")
 	one := token("ed25519:one")
 	useUp(t, p, one, "192.0.2.1", trackVesselsFree)
-	if err := p.sweepTrackVessels(time.Now()); err != nil || p.trackVessels.rows.Load() != trackVesselsFree {
-		t.Fatalf("rows: %d %v", p.trackVessels.rows.Load(), err)
+	rows := func(p *Pipeline) (n int) {
+		if err := p.store.db.QueryRow(`SELECT count(*) FROM track_vessels`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := p.store.sweepTrackVessels(time.Now(), trackVesselsMax); err != nil || rows(p) != trackVesselsFree {
+		t.Fatalf("rows: %d %v", rows(p), err)
 	}
 
 	next := restartedPipeline(t, p)
@@ -144,8 +150,19 @@ func TestTrackVesselsLastAcrossARestartAndExpire(t *testing.T) {
 	if w := askTrack(next, one, "192.0.2.1", "257000102", 5*24*time.Hour); w.Code != 429 {
 		t.Errorf("only one place expired: %d", w.Code)
 	}
-	if err := next.sweepTrackVessels(time.Now().Add(trackVesselsKeep + time.Second)); err != nil || next.trackVessels.rows.Load() != 0 {
-		t.Errorf("rows kept past 30 days: %d %v", next.trackVessels.rows.Load(), err)
+	// Past the table's bound the oldest go first, so the newest places still hold.
+	later := time.Now().Add(time.Hour)
+	if err := next.store.openTrackVessel([]string{"another"}, 257000001, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.store.sweepTrackVessels(time.Now(), 1); err != nil || rows(next) != 1 {
+		t.Errorf("rows past the bound: %d %v", rows(next), err)
+	}
+	if open, err := next.store.trackVesselsOf("another", later); err != nil || len(open) != 1 {
+		t.Errorf("the newest row went: %v %v", open, err)
+	}
+	if err := next.store.sweepTrackVessels(later.Add(trackVesselsKeep), trackVesselsMax); err != nil || rows(next) != 0 {
+		t.Errorf("rows kept past 30 days: %d %v", rows(next), err)
 	}
 }
 
@@ -188,6 +205,39 @@ func TestTrackVesselsInFlight(t *testing.T) {
 	}
 	if len(p.trackVessels.reading) != 0 {
 		t.Errorf("reads still held: %v", p.trackVessels.reading)
+	}
+}
+
+// Reading an open vessel takes no second place, however the reads overlap, and two answers for one new vessel open it once.
+func TestTrackVesselsOverlap(t *testing.T) {
+	p, _ := oldTracks(t, 0)
+	now := time.Now()
+	from := now.Add(-5 * 24 * time.Hour)
+	cl, who := anonymousClaims("192.0.2.1"), []string{trackWho("address", "192.0.2.1")}
+	for i := range trackVesselsFree - 1 {
+		if err := p.store.openTrackVessel(who, 257000001+uint32(i), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	take := func(mmsi uint32) *trackPlace {
+		t.Helper()
+		pl, msg, _ := p.takeTrackVessel(cl, "192.0.2.1", mmsi, from, now)
+		if msg != "" {
+			t.Fatalf("%d refused with %d open: %s", mmsi, trackVesselsFree-1, msg)
+		}
+		return pl
+	}
+	take(257000001) // open, and still being read
+	a, b := take(258000001), take(258000001)
+	b.now = now.Add(time.Minute)
+	a.settle([]trackPoint{{ts: from}}, nil)
+	b.settle([]trackPoint{{ts: from}}, nil)
+	open, err := p.store.trackVesselsOf(who[0], now)
+	if err != nil || len(open) != trackVesselsFree || open[258000001] != now.Unix() {
+		t.Errorf("%d open, the last at %d, want %d at %d: %v", len(open), open[258000001], trackVesselsFree, now.Unix(), err)
+	}
+	if _, msg, wait := p.takeTrackVessel(cl, "192.0.2.1", 258000002, from, now); msg == "" || wait < trackVesselsKeep-time.Minute {
+		t.Errorf("past the limit: %q %v", msg, wait)
 	}
 }
 
