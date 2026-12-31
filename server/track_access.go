@@ -15,7 +15,7 @@ const (
 // trackNoAccountSpan is for tokens in an account. A server that polls no entitlement feed knows no accounts, so nobody
 // could meet the rule there and it does not apply.
 func (p *Pipeline) trackAccountRefusal(cl *Claims, from, now time.Time) string {
-	if !lowTier(cl) || !from.Before(now.Add(-trackNoAccountSpan-trackNoAccountSlack)) || !p.auth.knowsAccounts() {
+	if !freeHistory(cl) || !from.Before(now.Add(-trackNoAccountSpan-trackNoAccountSlack)) || !p.auth.knowsAccounts() {
 		return ""
 	}
 	if cl != nil && cl.Role == "personal" {

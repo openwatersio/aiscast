@@ -17,7 +17,7 @@
   "servers": [{ "url": "https://ais.openwaters.io" }],
   "tags": [
     { "name": "Authentication", "description": "Create a token over HTTP. Feeder, peer, partner, and admin tokens are issued by the operator." },
-    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed. One address gets 120 requests per minute. Without a token it also gets 20 area or list queries and 12 track requests per minute, counted apart from the 120. A track that starts more than 7 days ago needs a token from a free Open Waters account, or a feeder, partner or paid one. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
+    { "name": "Vessels", "description": "Where vessels are and where they have been, for a map or a lookup. No token needed. One address gets 120 requests per minute. Without a token it also gets 20 area or list queries and 12 track requests per minute, counted apart from the 120. Without a token or with a personal one, tracks that start more than 48 hours ago are also limited to 12 per minute, one at a time, to 100 different vessels in any 30 days, and to a small number of reads at once across all such callers. A track that starts more than 7 days ago needs a token from a free Open Waters account, or a feeder, partner or paid one. A token can carry its own limit. For continuous updates, use a stream instead of polling." },
     { "name": "Stations", "description": "The receivers that feed the network and the areas they cover. No token needed, 120 requests per minute per address. A token can carry its own limit." },
     { "name": "Contributing", "description": "Send what your receiver hears. Everything you feed is credited to your station, and 1,000 messages a day earns a personal token the feeder tier. A UDP station that delivers as much earns it for every connection from its network." },
     { "name": "Status", "description": "For status pages and monitors. No token needed." }
@@ -246,7 +246,8 @@
             "content": { "text/plain": { "schema": { "type": "string" } } }
           },
           "503": {
-            "description": "Tracks are unavailable: this server runs without ClickHouse, which holds them.",
+            "description": "Tracks are unavailable: this server runs without ClickHouse, which holds them. Or, for a track that starts more than 48 hours ago without a token or with a personal one, the server is busy with other such tracks: retry after `Retry-After`.",
+            "headers": { "Retry-After": { "description": "Seconds to wait when the server is busy.", "schema": { "type": "integer" } } },
             "content": { "text/plain": { "schema": { "type": "string" } } }
           }
         }
@@ -951,7 +952,7 @@
         "content": { "text/plain": { "schema": { "type": "string" } } }
       },
       "RateLimited": {
-        "description": "Over the per-address or per-station request limit, or held by a penalty. The body names the limit or the penalty and says what to do instead. Everywhere but `/v1/receive`, a caller that keeps sending after its 429s earns strikes, and each strike holds every request from it for longer: 1 minute, 5 minutes, 30 minutes, 6 hours, then 24 hours. A held request's body starts with `held:`. A client that waits for `Retry-After`, and never has more than its limit in flight at once, gets one penalty at most.",
+        "description": "Over the per-address or per-station request limit, or held by a penalty. The body names the limit or the penalty and says what to do instead. Everywhere but `/v1/receive`, a caller that keeps sending after its 429s earns strikes, and each strike holds every request from it for longer: 1 minute, 5 minutes, 30 minutes, 6 hours, then 24 hours. A held request's body starts with `held:`. A client that waits for `Retry-After`, and never has more than its limit in flight at once, gets one penalty at most. A track that starts more than 48 hours ago, without a token or with a personal one, also gets a 429 when it waited 5 seconds for the caller's previous one to finish. That refusal earns no strike.",
         "headers": { "Retry-After": { "description": "Seconds until the limit's window or the penalty ends.", "schema": { "type": "integer" } } },
         "content": { "text/plain": { "schema": { "type": "string" }, "example": "rate limited: 20 area and list queries on /v1/vessels a minute without a token. Retry in 41 s. For continuous updates subscribe to /v1/stream instead of polling. Limits and plans: https://github.com/openwatersio/aiscast/blob/main/docs/limits.md" } }
       }

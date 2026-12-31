@@ -83,10 +83,7 @@ func (p *Pipeline) trackCallers(cl *Claims, addr string, now time.Time) []string
 // takeTrackVessel admits cl, at addr, to mmsi's track from from, or says why not and how long until there is room.
 // The caller settles the place it gets.
 func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, now time.Time) (place *trackPlace, msg string, wait time.Duration) {
-	// By everything the token draws on, not the allowance this request was given: a plan by MMSI only admits no box,
-	// so a stray bbox would otherwise put a paying customer on the token's own.
-	lifted := slices.ContainsFunc(cl.choices(), func(o *Claims) bool { return !lowTier(o) })
-	if lifted || !pastTrackWindow(from, now) || p.store == nil {
+	if !freeHistory(cl) || !pastTrackWindow(from, now) || p.store == nil {
 		return nil, "", 0
 	}
 	place = &trackPlace{p: p, who: p.trackCallers(cl, addr, now), mmsi: mmsi, now: now}
@@ -181,8 +178,8 @@ func (pl *trackPlace) settle(points []trackPoint, err error) {
 	}
 }
 
-// pastTrackWindow is whether t is older history, with trackStep's minute of slack for a client asking for exactly 48 hours.
-func pastTrackWindow(t, now time.Time) bool { return t.Before(now.Add(-trackWindow - time.Minute)) }
+// pastTrackWindow is olderHistory, for the time of a position as well as the start of a range.
+func pastTrackWindow(t, now time.Time) bool { return olderHistory(t, now) }
 
 // trackVesselsText is the refusal. It starts with "history limit:", which tells it from a rate limit's for a client.
 func trackVesselsText() string {

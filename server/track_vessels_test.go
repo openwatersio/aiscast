@@ -15,6 +15,7 @@ func useUp(t *testing.T, p *Pipeline, tok, ip string, n int) {
 	t.Helper()
 	for i := range n {
 		httpLimit, anonTrackLimit = newLimiter("http", httpPerMinute), newLimiter("track", anonTracksPerMinute)
+		historyLimit, tokenHistoryLimit = newLimiter("history", historyPerMinute), newLimiter("history", historyPerMinute)
 		if w := askTrack(p, tok, ip, fmt.Sprint(257000001+i), 5*24*time.Hour); w.Code != 200 {
 			t.Fatalf("vessel %d: %d %s", i, w.Code, w.Body)
 		}

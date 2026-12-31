@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -35,16 +36,20 @@ func trackLimit(cl *Claims) int {
 
 // trackStep is the step a track is read at. An anonymous or personal range that reaches past the last 48 hours
 // is read in whole minutes, interval rounded up, so it reads positions_1m rather than group every copy in the
-// range through the positions view, which the limit does not bound. Feeder and above keep interval. A minute of
-// slack keeps "the last 48 hours" from a client whose clock runs behind out of the rounding.
+// range through the positions view, which the limit does not bound. Feeder and above keep interval.
 func trackStep(cl *Claims, from time.Time, interval time.Duration, now time.Time) time.Duration {
 	const w = time.Minute
-	if !lowTier(cl) || !from.Before(now.Add(-trackWindow-time.Minute)) {
+	if !lowTier(cl) || !olderHistory(from, now) {
 		return interval
 	}
 	interval = min(interval, trackMaxSpan) // a step longer than any range keeps one position, and cannot overflow below
 	return max((interval+w-1)/w*w, w)
 }
+
+// olderHistory is whether a track from from reaches past the last 48 hours, which the free tiers read slower
+// (historyLimitFor, historyTurn) and in whole minutes (trackStep). A minute of slack keeps "the last 48 hours"
+// from a client whose clock runs behind out of it.
+func olderHistory(from, now time.Time) bool { return from.Before(now.Add(-trackWindow - time.Minute)) }
 
 // trackRequest is a track query after defaults, clamping, and validation.
 type trackRequest struct {
@@ -226,6 +231,124 @@ func (p *Pipeline) trackPoints(ctx context.Context, mmsi uint32, from, to time.T
 	return shape{points: points, more: more}, nil
 }
 
+// historyReadsDefault is HISTORY_READS unset: at two threads each (chFreeRead), half of an 8-core box at most, and
+// 2 of the 10 connections the driver opens by default, which the live writer shares. A judgement, not load-tested.
+const historyReadsDefault = 2
+
+// historyWait is how long an older-history request waits in all, for the one before it and then for one of the
+// HISTORY_READS places. A page whose reader clicks back through a vessel's history asks for the next range before
+// the last one answers, and refusing it at once would leave the page empty. The per-minute budget is charged
+// first, so it bounds how many can wait.
+const historyWait = 5 * time.Second
+
+// errHistoryBusy is an older-history request that waited historyWait for its turn. It earns no strike: the
+// caller may be sharing its address, and what it asks for has already counted against the budget that does.
+var errHistoryBusy = fmt.Errorf("rate limited: one older-history request at a time, per address and per token. Retry in %d s, once the one before it has answered. %s",
+	retrySecs(historyWait), limitAdvice(historyLimit))
+
+// errHistoryFull is an older-history request that found no place in historyWait. It is the server's load, not the
+// caller's doing, so it is a 503 and earns no strike.
+var errHistoryFull = fmt.Errorf("busy: the server reads older history for a limited number of free callers at once, and all are in use. Retry in %d s. Tracks of the last 48 hours are not affected. Limits and plans: %s",
+	retrySecs(historyWait), limitsURL)
+
+// readTrack reads and thins the positions q asks for, by shape or by interval, and answers the step it read them
+// at. A free caller's older history waits its turn first, then for one of the places all free callers share, and
+// holds both only for the read, so a client slow to take its answer does not hold up the next one. Its turn comes
+// first, so a caller has one request waiting for a place, not all it sent.
+func (p *Pipeline) readTrack(ctx context.Context, cl *Claims, addr string, q trackRequest, now time.Time) (shape, time.Duration, error) {
+	if olderHistory(q.from, now) && freeHistory(cl) && cl.RPM == nil && addr != "" {
+		wait, cancel := context.WithTimeout(ctx, historyWait)
+		defer cancel()
+		done, err := p.historyTurn(ctx, wait, cl, addr)
+		if err != nil {
+			return shape{}, 0, err
+		}
+		defer done()
+		select {
+		case p.historyReads <- struct{}{}:
+			defer func() { <-p.historyReads }()
+		case <-wait.Done():
+			if ctx.Err() == nil { // a caller that left was not refused
+				p.refuse("history_reads", tierOf(cl))
+			}
+			return shape{}, 0, errHistoryFull
+		}
+		ctx = chFreeRead(ctx)
+	}
+	if q.shape {
+		return p.trackShape(ctx, q.mmsi, q.from, q.to, q.limit, now)
+	}
+	s, err := p.trackPoints(ctx, q.mmsi, q.from, q.to, q.interval, q.limit, now)
+	return s, q.interval, err
+}
+
+// historyTurn waits for a free caller's turn to read older history, one at a time for its token and then for its
+// address, until wait ends, and answers the call that ends the turn. ctx is the caller's own.
+func (p *Pipeline) historyTurn(ctx, wait context.Context, cl *Claims, addr string) (done func(), err error) {
+	keys := []string{"a:" + addr}
+	if cl.Role != "anonymous" {
+		keys = []string{"t:" + cl.countKey(), "a:" + addr} // always in this order, so two callers never wait on each other
+	}
+	var held []func()
+	done = func() {
+		for _, release := range held {
+			release()
+		}
+	}
+	for _, k := range keys {
+		release, ok := p.turns.take(wait, k)
+		if !ok {
+			done()
+			if ctx.Err() == nil { // a caller that left was not refused
+				p.refuse("history_busy", tierOf(cl))
+			}
+			return nil, errHistoryBusy
+		}
+		held = append(held, release)
+	}
+	return done, nil
+}
+
+// turns lets one caller at a time hold each key, in the order they asked.
+type turns struct {
+	mu sync.Mutex
+	m  map[string]*turn
+}
+
+type turn struct {
+	slot chan struct{} // full while someone holds the key
+	n    int           // the holder and everyone waiting; the entry goes with the last
+}
+
+// take waits for key until ctx ends. release gives it back, once.
+func (t *turns) take(ctx context.Context, key string) (release func(), ok bool) {
+	t.mu.Lock()
+	if t.m == nil {
+		t.m = map[string]*turn{}
+	}
+	e := t.m[key]
+	if e == nil {
+		e = &turn{slot: make(chan struct{}, 1)}
+		t.m[key] = e
+	}
+	e.n++
+	t.mu.Unlock()
+	leave := func() {
+		t.mu.Lock()
+		if e.n--; e.n == 0 {
+			delete(t.m, key)
+		}
+		t.mu.Unlock()
+	}
+	select {
+	case e.slot <- struct{}{}:
+		return func() { <-e.slot; leave() }, true
+	case <-ctx.Done():
+		leave()
+		return nil, false
+	}
+}
+
 // errNoTracks is a track asked of a server without ClickHouse.
 var errNoTracks = errors.New("tracks are not available on this server")
 
@@ -308,11 +431,18 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var s shape
+	// Deferred before the read, so a refused turn, a busy server or a panic gives the vessel's place back and
+	// opens nothing.
 	defer func() { place.settle(s.points, err) }()
-	if q.shape {
-		s, q.interval, err = p.trackShape(r.Context(), q.mmsi, q.from, q.to, q.limit, now)
-	} else {
-		s, err = p.trackPoints(r.Context(), q.mmsi, q.from, q.to, q.interval, q.limit, now)
+	s, q.interval, err = p.readTrack(r.Context(), cl, limitKey(r), q, now)
+	if errors.Is(err, errHistoryBusy) || errors.Is(err, errHistoryFull) {
+		status := http.StatusTooManyRequests
+		if errors.Is(err, errHistoryFull) {
+			status = http.StatusServiceUnavailable
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retrySecs(historyWait)))
+		http.Error(w, err.Error(), status)
+		return
 	}
 	var name string
 	var known bool
@@ -511,7 +641,13 @@ type mcpTrack struct {
 }
 
 func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest, in mcpTrackIn) (*mcp.CallToolResult, mcpTrack, error) {
-	cl, cerr := p.mcpCaller(ctx, trackLimitFor, func(o *Claims) error {
+	now := time.Now()
+	from, to, _, msg := parseTrackRange(in.From, in.To, now)
+	pick := trackLimitFor
+	if msg == "" && olderHistory(from, now) {
+		pick = historyLimitFor
+	}
+	cl, cerr := p.mcpCaller(ctx, pick, func(o *Claims) error {
 		if in.IMO != 0 {
 			return imoGate(o)
 		}
@@ -530,8 +666,6 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 		limit = n
 	}
 	limit = min(limit, trackLimit(cl))
-	now := time.Now()
-	from, to, _, msg := parseTrackRange(in.From, in.To, now)
 	if msg != "" {
 		return nil, mcpTrack{}, errors.New(msg)
 	}
@@ -557,6 +691,10 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	}
 	// An assistant asking for a day wants the shape of the vessel's day, not its last few minutes at full rate,
 	// so without an interval the track is simplified by shape to fit the limit.
+	q := trackRequest{mmsi: in.MMSI, from: from, to: to, limit: limit, shape: in.IntervalMinutes == 0}
+	if !q.shape {
+		q.interval = p.answeredStep(from, to, trackStep(cl, from, time.Duration(in.IntervalMinutes)*time.Minute, now), now)
+	}
 	addr, _ := ctx.Value(mcpAddrKey{}).(string)
 	place, msg, wait := p.takeTrackVessel(cl, addr, in.MMSI, from, now)
 	if msg != "" {
@@ -567,11 +705,9 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	var interval time.Duration
 	var err error
 	defer func() { place.settle(s.points, err) }()
-	if in.IntervalMinutes == 0 {
-		s, interval, err = p.trackShape(ctx, in.MMSI, from, to, limit, now)
-	} else {
-		interval = p.answeredStep(from, to, trackStep(cl, from, time.Duration(in.IntervalMinutes)*time.Minute, now), now)
-		s, err = p.trackPoints(ctx, in.MMSI, from, to, interval, limit, now)
+	s, interval, err = p.readTrack(ctx, cl, addr, q, now)
+	if errors.Is(err, errHistoryBusy) || errors.Is(err, errHistoryFull) {
+		return nil, mcpTrack{}, err
 	}
 	var name string
 	var known bool

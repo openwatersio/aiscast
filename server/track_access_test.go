@@ -110,6 +110,8 @@ func TestOldTracksWithoutAFreshFeed(t *testing.T) {
 	stranger := signedToken(t, key, personalClaims(kid, "ed25519:stranger", time.Now()))
 	check := func(when string, wantStranger int) {
 		t.Helper()
+		// more requests from one address than a minute's older history allows
+		historyLimit, tokenHistoryLimit = newLimiter("history", historyPerMinute), newLimiter("history", historyPerMinute)
 		if w := askTrack(p, member, ip, "257000001", month); w.Code != 200 {
 			t.Errorf("%s, a member: %d %s", when, w.Code, w.Body)
 		}
@@ -130,6 +132,7 @@ func TestOldTracksWithoutAFreshFeed(t *testing.T) {
 
 	// A server that polls no feed, for want of one or because its settings are invalid, has no accounts to ask for.
 	p.auth.entitlements = &entitlementCache{}
+	historyLimit = newLimiter("history", historyPerMinute)
 	if w := askTrack(p, "", ip, "257000001", month); w.Code != 200 {
 		t.Errorf("no feed polled: %d %s", w.Code, w.Body)
 	}

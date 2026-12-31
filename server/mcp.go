@@ -88,8 +88,8 @@ func (p *Pipeline) mcpCaller(ctx context.Context, pick func(*Claims) *limiter, a
 
 // mcpCharge counts a tool call that answers an area, a list of vessels, or a track against the budget the
 // same answer has over HTTP, on top of the request limit the call already met, so /mcp is not a way around
-// either. pick is areaLimitFor or trackLimitFor. A caller that did not come through HTTP, or whose token
-// carries its own request limit, is not counted.
+// either. pick is areaLimitFor, trackLimitFor or historyLimitFor. A caller that did not come through HTTP, or
+// whose token carries its own request limit, is not counted.
 func (p *Pipeline) mcpCharge(ctx context.Context, cl *Claims, pick func(*Claims) *limiter) error {
 	addr, _ := ctx.Value(mcpAddrKey{}).(string)
 	l := pick(cl)
@@ -101,15 +101,15 @@ func (p *Pipeline) mcpCharge(ctx context.Context, cl *Claims, pick func(*Claims)
 		p.bans.refused(callerFrom(ctx), l, l.max, byAddr)
 		return errors.New(refusalText(l, l.max, tierOf(cl), wait))
 	}
-	tl := tokenAreaLimitFor(l, addr) // the token's own budget first, as apiBudget counts it
-	if tl != nil {
-		if ok, wait := tl.check(cl.countKey(), tl.max); !ok {
-			return refuse(tl, false, wait)
+	second, key := secondLimitFor(l, cl, addr) // the second budget first, as apiBudget counts it
+	if second != nil {
+		if ok, wait := second.check(key, second.max); !ok {
+			return refuse(second, second == anonTrackLimit, wait)
 		}
 	}
 	if ok, wait := l.check(addr, l.max); !ok {
-		if tl != nil {
-			tl.refund(cl.countKey())
+		if second != nil {
+			second.refund(key)
 		}
 		return refuse(l, true, wait)
 	}
