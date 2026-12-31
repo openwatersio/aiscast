@@ -61,30 +61,29 @@ func trackWho(kind, id string) string {
 	return string(m.Sum(nil)[:12])
 }
 
-// trackVesselsLimit is how many vessels cl may open older history for, 0 for no limit. A contributor who tries a plan
-// keeps what contributing earned, so a trial limits only a token that nothing else lifts above the free tiers.
-func trackVesselsLimit(cl *Claims) int {
-	switch {
-	case lowTier(cl):
-		return trackVesselsFree
-	case !cl.Trial:
-		return 0
-	}
+// trackVesselsLimit is how many vessels cl may open older history for, 0 for no limit, and the plan on trial that sets
+// it, if one does. It goes by everything the token draws on, not the allowance this request was given: a contributor
+// who tries a plan keeps what contributing earned, and no request can step from a trial to the free vessels.
+func trackVesselsLimit(cl *Claims) (limit int, trial *Claims) {
 	for _, o := range cl.choices() {
-		if !lowTier(o) && !o.Trial {
-			return 0
+		switch {
+		case lowTier(o):
+		case o.Trial:
+			trial = o
+		default:
+			return 0, nil
 		}
 	}
-	return trackVesselsTrial
+	if trial != nil {
+		return trackVesselsTrial, trial
+	}
+	return trackVesselsFree, nil
 }
 
 // trackCallers are who cl opens vessels as: its account, so another token of the account adds nothing, or without one
 // its address, and its token as well when it has one. A token the feed cannot place counts alone, so that a neighbor's
 // use of the address does not refuse a new account during an outage of the accounts service.
 func (p *Pipeline) trackCallers(cl *Claims, addr string, now time.Time) []string {
-	if cl.Trial { // apart from the account's free vessels, which a trial neither uses up nor starts with
-		return []string{trackWho("trial", cmp.Or(cl.Owner, cl.Sub))}
-	}
 	var who []string
 	placed := true
 	if cl.Role == "personal" {
@@ -105,31 +104,38 @@ func (p *Pipeline) trackCallers(cl *Claims, addr string, now time.Time) []string
 // takeTrackVessel admits cl, at addr, to mmsi's track from from, or says why not and how long until there is room.
 // The caller settles the place it gets.
 func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, now time.Time) (place *trackPlace, msg string, wait time.Duration) {
-	limit := trackVesselsLimit(cl)
+	limit, trial := trackVesselsLimit(cl)
 	if limit == 0 || !pastTrackWindow(from, now) || p.store == nil {
 		return nil, "", 0
 	}
 	place = &trackPlace{p: p, who: p.trackCallers(cl, addr, now), mmsi: mmsi, now: now}
-	t := &p.trackVessels
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	// The rows are read outside the lock, so a slow read holds up no other caller, and again when a place became a row
-	// meanwhile, which this request would find in neither.
+	if trial != nil { // apart from the account's free vessels, which a trial neither uses up nor starts with
+		place.who = []string{trackWho("trial", cmp.Or(trial.Owner, trial.Sub))}
+	}
 	opened := make([]map[uint32]int64, len(place.who))
-	for written := int64(-1); written != t.written; {
-		written = t.written
-		t.mu.Unlock()
-		var err error
+	read := func() (err error) {
 		for i, who := range place.who {
 			if opened[i], err = p.store.trackVesselsOf(who, now); err != nil {
-				break
+				return err
 			}
 		}
-		t.mu.Lock()
-		if err != nil {
-			log.Printf("track vessels: %v", err) // a limit that cannot be read refuses nobody
-			return nil, "", 0
-		}
+		return nil
+	}
+	// The rows are read outside the lock, so a slow read holds up no other caller. A place that became a row meanwhile
+	// would be in neither, so they are then read again, under the lock.
+	t := &p.trackVessels
+	t.mu.Lock()
+	written := t.written
+	t.mu.Unlock()
+	err := read()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err == nil && t.written != written {
+		err = read()
+	}
+	if err != nil {
+		log.Printf("track vessels: %v", err) // a limit that cannot be read refuses nobody
+		return nil, "", 0
 	}
 	for i, who := range place.who { // with two, both must have room, and the wait is the longer one's
 		if _, ok := opened[i][mmsi]; ok || t.reading[who][mmsi] > 0 {
@@ -147,7 +153,7 @@ func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, n
 		if used < limit {
 			continue
 		}
-		msg = trackVesselsText(cl)
+		msg = trackVesselsText(trial != nil)
 		if len(opened[i]) < limit {
 			wait = max(wait, time.Minute) // a read under way may yet give its place back
 		} else {
@@ -201,8 +207,8 @@ func (pl *trackPlace) settle(points []trackPoint, err error) {
 func pastTrackWindow(t, now time.Time) bool { return t.Before(now.Add(-trackWindow - time.Minute)) }
 
 // trackVesselsText is the refusal. It starts with "history limit:", which tells it from a rate limit's for a client.
-func trackVesselsText(cl *Claims) string {
-	if cl.Trial {
+func trackVesselsText(trial bool) string {
+	if trial {
 		return fmt.Sprintf("history limit: %d different vessels in 30 days for tracks that start more than 48 hours ago, while your account's plan is on trial. "+
 			"The vessels already opened, and every vessel's last 48 hours, stay open. The limit ends when the plan is paid. Limits and plans: %s", trackVesselsTrial, limitsURL)
 	}

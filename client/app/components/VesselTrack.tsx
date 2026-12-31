@@ -32,7 +32,7 @@ function Failure({ why, onRetry }: { why: TrackFailure; onRetry(): void }) {
   }
   return (
     <>
-      The free tiers show tracks older than 48 hours for 100 vessels in 30 days, and a plan on trial for 500. Those are used up. Without an account you share them with
+      The free tiers show tracks older than 48 hours for 100 vessels in 30 days, and a plan on trial for 500. You have reached that. Without an account you share them with
       everyone on your network: <a href={ACCOUNT_TOKENS}>sign in and create an API token</a> for 100 of your own, wait a minute, then {retry}. Or{" "}
       <a href={PRICING}>compare plans</a>.
     </>
