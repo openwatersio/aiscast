@@ -27,7 +27,8 @@ WITH lines AS (
 ), calls AS (
     SELECT file, t, sub, track_owner, status, false AS mcp, track FROM checked WHERE is_track
     UNION ALL
-    SELECT file, t, sub, track_owner, status, true AS mcp, unnest(mcp_tracks) AS track FROM checked WHERE route='/mcp'
+    SELECT file, t, sub, track_owner, status, true AS mcp, unnest(mcp_tracks) AS track
+    FROM checked WHERE method='POST' AND route='/mcp'
 )
 SELECT t::DATE AS utc_day,
        coalesce(track_owner, CASE WHEN sub IS NULL THEN 'no_verified_key' ELSE 'unmapped' END) AS account,
@@ -43,9 +44,10 @@ WHERE CASE WHEN track IS NULL THEN true
                 AND (len(coalesce(track.populated,[]))=0 OR (list_min(track.populated)>=track.first_day-1
                      AND list_max(track.populated)<=track.first_day+track.searched))
                 AND (track.minutes IS NULL OR (
-                     track.minutes.returned_older BETWEEN 0 AND track.older_points
-                     AND track.minutes.returned_recent BETWEEN 0 AND track.points-track.older_points
-                     AND track.minutes.covered_recent>=0 AND track.minutes.covered_older>=0)) THEN true
+                     track.minutes.returned_recent BETWEEN 0 AND track.minutes.covered_recent
+                     AND track.minutes.returned_older BETWEEN 0 AND track.minutes.covered_older
+                     AND track.minutes.returned_recent+track.minutes.returned_older<=track.points
+                     AND (track.points=0)=(track.minutes.returned_recent+track.minutes.returned_older=0))) THEN true
            ELSE error('Invalid track measurement in ' || file) END;
 
 -- Union inclusive date ranges without expanding a year into 365 rows for every call.

@@ -74,9 +74,13 @@ class TrackReport(unittest.TestCase):
             self.assertEqual(row[field], str(expected), field)
 
     def test_impossible_minutes(self):
-        self.write(2, track=self.base | dict(minutes=dict(returned_recent=0, returned_older=3,
-                                                          covered_recent=0, covered_older=3)))
-        self.report("Invalid track measurement")
+        # More minutes than positions, more returned than the range holds, and positions from no minute.
+        for returned, covered in [(3, 3), (2, 1), (0, 3)]:
+            with self.subTest(returned=returned, covered=covered):
+                (self.day / "02.gz").unlink()
+                self.write(2, track=self.base | dict(minutes=dict(returned_recent=0, returned_older=returned,
+                                                                  covered_recent=0, covered_older=covered)))
+                self.report("Invalid track measurement")
 
     def test_malformed(self):
         self.write(2, track={})

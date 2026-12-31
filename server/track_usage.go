@@ -110,23 +110,26 @@ func usageCutoff(from, now time.Time) time.Time {
 	return now.Add(-trackWindow)
 }
 
-// countMinutes counts the minutes points fall in, each once, as chMinute and positions_1m name them.
+// countMinutes counts the minutes points fall in, each once, as chMinute and positions_1m name them. A window
+// is older when it starts before cutoff.
 func countMinutes(points []trackPoint, cutoff time.Time) (n trackMinutes) {
 	type minute struct {
-		slot, latCell, lonCell int64
-		still, older           bool
+		start, latCell, lonCell int64
+		still                   bool
 	}
 	seen := map[minute]bool{}
 	for _, pt := range points {
-		m := minute{slot: pt.ts.Unix() / 60, still: pt.still, older: pt.ts.Before(cutoff)}
+		m, start := minute{still: pt.still}, pt.ts.Truncate(time.Minute)
 		if pt.still {
-			m.slot, m.latCell, m.lonCell = pt.ts.Unix()/1800, int64(pt.lat6/6000), int64(pt.lon6/6000)
+			start = pt.ts.Truncate(30 * time.Minute)
+			m.latCell, m.lonCell = int64(pt.lat6/6000), int64(pt.lon6/6000)
 		}
+		m.start = start.Unix()
 		if seen[m] {
 			continue
 		}
 		seen[m] = true
-		if m.older {
+		if start.Before(cutoff) {
 			n.older++
 		} else {
 			n.recent++
@@ -152,7 +155,10 @@ func (p *Pipeline) noteMCPTrack(ctx context.Context, u *trackUsage) {
 func (n *accessNote) trackIncomplete() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, u := range append([]*trackUsage{n.track}, n.mcpTracks...) {
+	if n.track != nil {
+		n.track.Incomplete = true
+	}
+	for _, u := range n.mcpTracks {
 		if u != nil {
 			u.Incomplete = true
 		}

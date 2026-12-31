@@ -200,6 +200,13 @@ func TestTrackUsageCountMinutes(t *testing.T) {
 	if got != (trackMinutes{recent: 2, older: 4}) {
 		t.Fatalf("%+v", got)
 	}
+	// A window the line cuts is counted once, on the side it starts on.
+	cut := []trackPoint{at(20*time.Second, false, 59), at(50*time.Second, false, 59), // one minute, older
+		at(5*time.Minute, true, -33.3), at(20*time.Minute, true, -33.3), // one half hour, older
+		at(40*time.Minute, true, -33.3)} // the next, recent
+	if got := countMinutes(cut, cutoff.Add(30*time.Second)); got != (trackMinutes{recent: 1, older: 2}) {
+		t.Fatalf("across the line: %+v", got)
+	}
 }
 
 // A caller that asks for few positions over a long range covers all of it and is returned little.
@@ -219,6 +226,7 @@ func TestTrackUsageMinutesAndMCP(t *testing.T) {
 	p.access = newAccessArchive(dir, nil)
 	tok := signedToken(t, key, Claims{Kid: kid, Role: "personal", Sub: "ed25519:me"})
 	from := now.Add(-96 * time.Hour).UTC().Format(time.RFC3339)
+	to := now.UTC().Format(time.RFC3339)
 	h := httpHandler(p)
 	post := func(w http.ResponseWriter, body string) {
 		r := httptest.NewRequest("POST", "/mcp?key="+tok, strings.NewReader(body))
@@ -227,7 +235,7 @@ func TestTrackUsageMinutesAndMCP(t *testing.T) {
 		h.ServeHTTP(w, r)
 	}
 	call := func(mmsi int) string {
-		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"get_vessel_track","arguments":{"mmsi":%d,"from":%q,"limit":1}}}`, mmsi%100, mmsi, from)
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"get_vessel_track","arguments":{"mmsi":%d,"from":%q,"to":%q,"limit":1}}}`, mmsi%100, mmsi, from, to)
 	}
 
 	off := httptest.NewRecorder()
@@ -314,6 +322,41 @@ func TestClickHouseCountsTrackMinutes(t *testing.T) {
 	if err := conn.insert(ctx, "minutes", pts); err != nil {
 		t.Fatal(err)
 	}
+	// South and west, still in two places, and reports either side of the 48-hour line in one minute and one half
+	// hour, which count once.
+	line := now.Add(-trackWindow)
+	var south []trackPoint
+	for i, r := range []struct {
+		at    time.Time
+		lat   float64
+		still bool
+	}{
+		{line.Truncate(time.Minute).Add(time.Millisecond), -33.3, false},
+		{line.Truncate(time.Minute).Add(time.Minute - time.Millisecond), -33.3, false},
+		{line.Truncate(30 * time.Minute).Add(time.Millisecond), -33.4, true},
+		{line.Truncate(30 * time.Minute).Add(30*time.Minute - time.Millisecond), -33.4, true},
+		{line.Truncate(30 * time.Minute).Add(2 * time.Millisecond), -33.5, true},
+	} {
+		south = append(south, trackPoint{mmsi: 257000002, ts: r.at, txAt: r.at, txDisc: uint8(i), recv: r.at, lat6: int32(r.lat * 600000),
+			lon6: int32(-70.6 * 600000), sog10: 100, cog10: 3600, heading: 511, navStatus: 15, source: "aishub", station: "aishub", still: r.still})
+	}
+	if err := conn.insert(ctx, "south", south); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []time.Duration{0, time.Second, time.Minute, time.Hour} {
+		for _, from := range []time.Time{line.Add(-time.Hour), line.Add(-40 * 24 * time.Hour)} {
+			cover := &trackCover{cutoff: line}
+			got, err := conn.history(context.WithValue(ctx, trackCoverKey{}, cover), 257000002, from, now, step, 100, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			returned := countMinutes(got, line)
+			if cover.covered.recent+cover.covered.older != 3 || returned.recent > cover.covered.recent || returned.older > cover.covered.older {
+				t.Errorf("across the line, step %v from %v: covered %+v, returned %+v of %d", step, from, cover.covered, returned, len(got))
+			}
+		}
+	}
+
 	from := now.Add(-100 * time.Hour)
 	for _, c := range []struct {
 		name  string
@@ -337,8 +380,9 @@ func TestClickHouseCountsTrackMinutes(t *testing.T) {
 		}
 		cutoff := usageCutoff(c.from, now)
 		var recent, older uint64
-		if err := conn.conn.QueryRow(ctx, "SELECT countIf(ts >= fromUnixTimestamp64Milli(?)), countIf(ts < fromUnixTimestamp64Milli(?)) FROM "+db+
-			".positions_1m FINAL WHERE ts >= ? AND ts <= ?", max(cutoff.UnixMilli(), 0), max(cutoff.UnixMilli(), 0), c.from, to).Scan(&recent, &older); err != nil {
+		line := max(cutoff.UnixMilli(), 0)
+		if err := conn.conn.QueryRow(ctx, "SELECT countIf(toInt64(toUnixTimestamp(slot)) * 1000 >= ?), countIf(toInt64(toUnixTimestamp(slot)) * 1000 < ?) FROM "+db+
+			".positions_1m FINAL WHERE mmsi = 257000001 AND ts >= ? AND ts <= ?", line, line, c.from, to).Scan(&recent, &older); err != nil {
 			t.Fatal(err)
 		}
 		plain, err := conn.history(ctx, 257000001, c.from, to, c.step, c.limit, now)

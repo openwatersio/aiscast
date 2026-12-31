@@ -167,10 +167,10 @@ func chCellOf(lat6, lon6 string) string {
 	return strings.NewReplacer("lat6", lat6, "lon6", lon6).Replace(chCell)
 }
 
-// chMinute names, over the positions view, the row of positions_1m a position falls in: its minute when the ship
-// was moving, and otherwise its place and 30 minutes, above any minute's number.
-const chMinute = `if(moving, toUInt64(intDiv(toUnixTimestamp64Milli(ts), 60000)),
-	bitShiftLeft(toUInt64(` + chCell + `) + 1, 32) + toUInt64(intDiv(toUnixTimestamp64Milli(ts), 1800000)))`
+// chMinute names, over the positions view, the row of positions_1m a position falls in: the minute its window
+// starts on, above its place. A ship moving has a window of a minute and no place; one still, 30 minutes and chCell.
+const chMinute = `bitShiftLeft(toUInt64(if(moving, intDiv(toUnixTimestamp64Milli(ts), 60000), intDiv(toUnixTimestamp64Milli(ts), 1800000) * 30)), 32)
+	+ if(moving, 0, toUInt64(` + chCell + `) + 1)`
 
 // chUsable is the condition every history read puts on receptions: copies the fold judged an impossible jump,
 // or whose clock put them a day or more before they arrived, are kept but never served.
@@ -529,6 +529,19 @@ func (c *chConn) legacy(ctx context.Context) (bool, error) {
 // in the range before it thins; a longer range reads positions_1m instead.
 const chFineSpan = 31 * 24 * time.Hour
 
+// chCountErrors are the ClickHouse errors counting can add to a read: an expression it does not take, such as the
+// view without moving that an older build leaves, and its memory. Others, such as overload, would fail again.
+var chCountErrors = []int32{
+	43,  // ILLEGAL_TYPE_OF_ARGUMENT
+	46,  // UNKNOWN_FUNCTION
+	47,  // UNKNOWN_IDENTIFIER
+	48,  // NOT_IMPLEMENTED
+	62,  // SYNTAX_ERROR
+	63,  // UNKNOWN_AGGREGATE_FUNCTION
+	184, // ILLEGAL_AGGREGATION
+	241, // MEMORY_LIMIT_EXCEEDED
+}
+
 // chTable is the table that answers a step, and its window: every position, through the positions view, for a
 // step under a minute over a range positions can group, and otherwise positions_1m, a window a minute wide. A
 // step of whole minutes reads positions_1m's minutes grouped by the step, so a vessel underway gets the same
@@ -549,14 +562,14 @@ func chTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.000
 // into the step, so the limit counts what the answer keeps and a long range never comes back whole.
 //
 // With a trackCover in ctx, the same query also counts the range's one-minute positions for it (track_usage.go),
-// before the step and the limit. Measurement must not fail an answer, so a counted read ClickHouse refuses is
-// read again without the count.
+// before the step and the limit. Measurement must not fail an answer, so a counted read that fails in a way the
+// count can cause (chCountErrors) is read again without it.
 func (c *chConn) history(ctx context.Context, mmsi uint32, from, to time.Time, step time.Duration, limit int, now time.Time) ([]trackPoint, error) {
 	cover, _ := ctx.Value(trackCoverKey{}).(*trackCover)
 	if cover != nil {
 		points, err := c.readHistory(ctx, cover, mmsi, from, to, step, limit, now)
 		var refused *clickhouse.Exception
-		if err == nil || ctx.Err() != nil || !errors.As(err, &refused) {
+		if err == nil || ctx.Err() != nil || !errors.As(err, &refused) || !slices.Contains(chCountErrors, refused.Code) {
 			return points, err
 		}
 		log.Printf("tracks: counting a range: ClickHouse code %d", refused.Code) // its message quotes the query, vessel and all
@@ -572,12 +585,15 @@ func (c *chConn) readHistory(ctx context.Context, cover *trackCover, mmsi uint32
 	}
 	table, window := chTable(from, to, step, now)
 	view := c.db + ".positions(mmsi = ?, from = ?, to = ?)"
-	// before and after are the sides of the 48-hour line a counted position falls on.
-	var before, after string
+	// A window of positions_1m is older when it starts before the cutoff, so each falls on one side. cut is the
+	// first minute, since 1970, that starts at or after it.
+	var cut string
 	if cover != nil {
-		// The first whole millisecond that is not older, as ts holds no finer.
-		cut := strconv.FormatInt(cover.cutoff.Add(time.Millisecond-1).UnixMilli(), 10)
-		before, after = "toUnixTimestamp64Milli(ts) < "+cut, "toUnixTimestamp64Milli(ts) >= "+cut
+		var minute int64
+		if !cover.cutoff.IsZero() {
+			minute = cover.cutoff.Add(time.Minute-1).Unix() / 60
+		}
+		cut = strconv.FormatInt(minute, 10)
 	}
 	var q string
 	var args []any
@@ -591,7 +607,8 @@ func (c *chConn) readHistory(ctx context.Context, cover *trackCover, mmsi uint32
 		} else {
 			// Each row of positions_1m is one of the positions counted, and cell 0 is a ship moving.
 			q = "SELECT " + f + ", toBool(f.9), recent, older FROM (SELECT f, sum(r) OVER () AS recent, sum(o) OVER () AS older" +
-				" FROM (SELECT argMin((" + row + ", cell = 0), ts) AS f, countIf(" + after + ") AS r, countIf(" + before + ") AS o" + src + "))"
+				" FROM (SELECT argMin((" + row + ", cell = 0), ts) AS f, countIf(intDiv(toUnixTimestamp(slot), 60) >= " + cut + ") AS r," +
+				" countIf(intDiv(toUnixTimestamp(slot), 60) < " + cut + ") AS o" + src + "))"
 		}
 		q += " ORDER BY f.1 DESC LIMIT ?"
 		// Minutes group into the step only when they divide it; otherwise each minute comes back alone, and the
@@ -607,16 +624,18 @@ func (c *chConn) readHistory(ctx context.Context, cover *trackCover, mmsi uint32
 			q = "SELECT " + f + " FROM (SELECT argMin((" + row + "), ts) AS f" + src + ")"
 		} else {
 			// One of positions_1m's windows can span buckets, so the buckets hand up their windows to count once.
-			q = "SELECT " + f + ", f.9, recent, older FROM (SELECT f, uniqExactArray(r) OVER () AS recent, uniqExactArray(o) OVER () AS older" +
-				" FROM (SELECT argMin((" + row + ", moving), ts) AS f, groupUniqArrayIf(" + chMinute + ", " + after + ") AS r," +
-				" groupUniqArrayIf(" + chMinute + ", " + before + ") AS o" + src + "))"
+			q = "SELECT " + f + ", f.9, recent, older FROM (SELECT f," +
+				" uniqExactArray(arrayFilter(m -> bitShiftRight(m, 32) >= " + cut + ", ms)) OVER () AS recent," +
+				" uniqExactArray(arrayFilter(m -> bitShiftRight(m, 32) < " + cut + ", ms)) OVER () AS older" +
+				" FROM (SELECT argMin((" + row + ", moving), ts) AS f, groupUniqArray(" + chMinute + ") AS ms" + src + "))"
 		}
 		q += " ORDER BY f.1 DESC LIMIT ?"
 		args = []any{mmsi, chTime(from), chTime(to), step.Milliseconds(), limit + 1}
 	default:
 		cols := row
 		if cover != nil {
-			cols += ", moving, uniqExactIf(" + chMinute + ", " + after + ") OVER (), uniqExactIf(" + chMinute + ", " + before + ") OVER ()"
+			start := "bitShiftRight(" + chMinute + ", 32)"
+			cols += ", moving, uniqExactIf(" + chMinute + ", " + start + " >= " + cut + ") OVER (), uniqExactIf(" + chMinute + ", " + start + " < " + cut + ") OVER ()"
 		}
 		q = "SELECT " + cols + " FROM " + view + " ORDER BY ts DESC LIMIT ?"
 		args = []any{mmsi, chTime(from), chTime(to), limit + 1}
