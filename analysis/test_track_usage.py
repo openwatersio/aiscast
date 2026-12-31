@@ -73,6 +73,13 @@ class TrackReport(unittest.TestCase):
                                     older_vessels=1, unique_searched=3, unique_populated=2).items():
             self.assertEqual(row[field], str(expected), field)
 
+    def test_minute_across_the_line(self):
+        # A minute that starts before the line is older, though its one position is recent.
+        self.write(1, track_owner="a", track=self.base | dict(
+            searched=0, points=1, older_points=0, populated=[],
+            minutes=dict(returned_recent=0, returned_older=1, covered_recent=0, covered_older=1)))
+        self.assertEqual(self.report()["a"]["returned_older_minutes"], "1")
+
     def test_impossible_minutes(self):
         # More minutes than positions, more returned than the range holds, and positions from no minute.
         for returned, covered in [(3, 3), (2, 1), (0, 3)]:

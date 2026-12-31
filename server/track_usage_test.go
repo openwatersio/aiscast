@@ -336,6 +336,7 @@ func TestClickHouseCountsTrackMinutes(t *testing.T) {
 		{line.Truncate(30 * time.Minute).Add(time.Millisecond), -33.4, true},
 		{line.Truncate(30 * time.Minute).Add(30*time.Minute - time.Millisecond), -33.4, true},
 		{line.Truncate(30 * time.Minute).Add(2 * time.Millisecond), -33.5, true},
+		{line.Add(time.Hour), -33.3, false}, // a recent minute
 	} {
 		south = append(south, trackPoint{mmsi: 257000002, ts: r.at, txAt: r.at, txDisc: uint8(i), recv: r.at, lat6: int32(r.lat * 600000),
 			lon6: int32(-70.6 * 600000), sog10: 100, cog10: 3600, heading: 511, navStatus: 15, source: "aishub", station: "aishub", still: r.still})
@@ -351,7 +352,7 @@ func TestClickHouseCountsTrackMinutes(t *testing.T) {
 				t.Fatal(err)
 			}
 			returned := countMinutes(got, line)
-			if cover.covered.recent+cover.covered.older != 3 || returned.recent > cover.covered.recent || returned.older > cover.covered.older {
+			if cover.covered != (trackMinutes{recent: 1, older: 3}) || returned.recent > cover.covered.recent || returned.older > cover.covered.older {
 				t.Errorf("across the line, step %v from %v: covered %+v, returned %+v of %d", step, from, cover.covered, returned, len(got))
 			}
 		}
