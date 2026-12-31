@@ -35,7 +35,7 @@ func deliveryPipeline(t *testing.T, at ...time.Time) (p *Pipeline, dir string) {
 	p.vessels[deliveryVessel] = v // known, so an empty track is an answer and not a 404
 	for i, ts := range at {
 		v.Lat, v.Lon = 59.9+float64(i%2)*0.001, 10.7+float64(i)*0.0001 // a zigzag, which simplifying keeps
-		ch.insert(context.Background(), "", []trackPoint{newTrackPoint(deliveryVessel, ts, v, "kystverket")})
+		ch.insert(context.Background(), "", []trackPoint{newTrackPoint(deliveryVessel, ts.UTC(), v, "kystverket")})
 	}
 	return p, dir
 }
@@ -428,9 +428,9 @@ func TestAccessLogTracksOff(t *testing.T) {
 }
 
 // trackLinesOff is what the server before access_tracks.go wrote for TestAccessLogTracksOff's requests.
-const trackLinesOff = `{"t":"2000-01-01T00:00:00Z","method":"GET","route":"/v1/vessels/{mmsi}/track","path":"/v1/vessels/257000001/track","query":"from=1999-12-01T00%3A00%3A00Z","status":200,"ms":0,"bytes":646,"net":"192.0.2.0/24","client":"a3952e0e3c37e5ed"}
-{"t":"2000-01-01T00:00:00Z","method":"GET","route":"/v1/vessels/{mmsi}/track","path":"/v1/vessels/257000001/track","query":"format=gpx\u0026from=1999-12-01T00%3A00%3A00Z","status":200,"ms":0,"bytes":634,"net":"192.0.2.0/24","client":"a3952e0e3c37e5ed"}
-{"t":"2000-01-01T00:00:00Z","method":"POST","route":"/mcp","path":"/mcp","status":200,"ms":0,"bytes":1136,"net":"192.0.2.0/24","client":"a3952e0e3c37e5ed"}
+const trackLinesOff = `{"t":"2000-01-01T00:00:00Z","method":"GET","route":"/v1/vessels/{mmsi}/track","path":"/v1/vessels/257000001/track","query":"from=1999-12-01T00%3A00%3A00Z","status":200,"ms":0,"bytes":636,"net":"192.0.2.0/24","client":"a3952e0e3c37e5ed"}
+{"t":"2000-01-01T00:00:00Z","method":"GET","route":"/v1/vessels/{mmsi}/track","path":"/v1/vessels/257000001/track","query":"format=gpx\u0026from=1999-12-01T00%3A00%3A00Z","status":200,"ms":0,"bytes":624,"net":"192.0.2.0/24","client":"a3952e0e3c37e5ed"}
+{"t":"2000-01-01T00:00:00Z","method":"POST","route":"/mcp","path":"/mcp","status":200,"ms":0,"bytes":1116,"net":"192.0.2.0/24","client":"a3952e0e3c37e5ed"}
 `
 
 func accessBytes(t *testing.T, dir string) string {
