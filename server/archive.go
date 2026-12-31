@@ -88,8 +88,8 @@ type archive struct {
 	s3      objectStore                                // nil = keep files local only
 	keyFn   func(source string, hour time.Time) string // nil = per-source license-prefixed layout
 	bare    bool                                       // write Body verbatim, one record per line, instead of the recv/station/body raw format
-	keepFor time.Duration                              // with no bucket, the sweep deletes closed hours older than this; 0 keeps them
-	// keepUnder keeps the sweep out of another archive's hours when dir covers them.
+	keepFor time.Duration                              // the sweep deletes local closed hours older than this; 0 keeps them
+	// keepUnder restricts cleanup to this archive’s own subtree.
 	keepUnder string
 	ch        chan Reception
 	done      chan chan struct{} // shutdown request; replied to when files are closed
@@ -144,6 +144,42 @@ func archiveDir() string {
 func archiveOffConflict() error {
 	if archiveDir() == "" && os.Getenv("CLICKHOUSE_URL") != "" {
 		return errors.New("ARCHIVE_DIR=off with CLICKHOUSE_URL set: replay rebuilds ClickHouse from the raw archive, so a server that writes ClickHouse must keep one")
+	}
+	return nil
+}
+
+// A raw sweep walks every descendant. Resolve both staging roots before either
+// writer starts, including when a new directory sits under a symlink.
+func checkStaging(raw, private string) error {
+	if raw == "" || private == "" {
+		return nil
+	}
+	roots := []string{raw, private}
+	for i, dir := range roots {
+		mode := fs.FileMode(0755)
+		if i == 1 {
+			mode = 0700
+		}
+		if err := os.MkdirAll(dir, mode); err != nil {
+			return err
+		}
+		path, err := filepath.Abs(dir)
+		if err != nil {
+			return err
+		}
+		roots[i], err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+	}
+	for i, dir := range roots {
+		rel, err := filepath.Rel(dir, roots[1-i])
+		if err != nil {
+			return err
+		}
+		if filepath.IsLocal(rel) {
+			return errors.New("ARCHIVE_DIR and ACCESS_DIR must be separate, non-overlapping directories")
+		}
 	}
 	return nil
 }
@@ -353,9 +389,16 @@ func (a *archive) open(source string, hour time.Time) *hourFile {
 		log.Printf("archive: refusing path outside archive dir for source %q", source)
 		return nil
 	}
-	os.MkdirAll(filepath.Dir(path), 0o755)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	dirMode, fileMode := fs.FileMode(0755), fs.FileMode(0644)
+	if a.keepUnder != "" {
+		dirMode, fileMode = 0700, 0600
+	}
+	ioFatal(os.MkdirAll(filepath.Dir(path), dirMode))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fileMode)
 	ioFatal(err)
+	if a.keepUnder != "" {
+		ioFatal(f.Chmod(fileMode))
+	} // A previous binary may have created this hour.
 	a.hold(path)
 	return &hourFile{hour: hour, path: path, f: f, gz: gzip.NewWriter(f)} // appending gzip members is valid gzip
 }
@@ -427,7 +470,7 @@ func (a *archive) isHeld(path string) bool {
 	return a.holds[path] > 0
 }
 
-// expire enforces keepFor on disk for an archive with no bucket.
+// expire removes old local hours even when the bucket is unreachable.
 func (a *archive) expire() {
 	if a.keepFor <= 0 || a.keepUnder == "" {
 		return
@@ -467,8 +510,8 @@ func (a *archive) sweep() {
 	if a.dir == "" {
 		return
 	}
+	a.expire()
 	if a.s3 == nil {
-		a.expire()
 		return
 	}
 	cutoff := time.Now().Add(-archiveGrace)
@@ -478,7 +521,11 @@ func (a *archive) sweep() {
 		root = filepath.Join(a.dir, a.keepUnder) // never another archive's hours, should dir cover them
 	}
 	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".gz") {
+		// Old private hours can remain below a raw root after reconfiguration.
+		if err == nil && a.keepUnder == "" && d.IsDir() && d.Name() == "v1" && filepath.Base(filepath.Dir(path)) == accessPrefix {
+			return filepath.SkipDir
+		}
+		if err != nil || !d.Type().IsRegular() || !strings.HasSuffix(path, ".gz") {
 			return nil
 		}
 		fi, err := d.Info()
@@ -486,6 +533,9 @@ func (a *archive) sweep() {
 			return nil
 		}
 		total += fi.Size()
+		if a.keepFor > 0 && time.Since(fi.ModTime()) >= a.keepFor {
+			return nil
+		}
 		if a.isHeld(path) {
 			return nil
 		}
@@ -549,11 +599,28 @@ func (a *archive) sweep() {
 // once the server has stopped. Run beside a live server it could upload an hour that server is still
 // writing.
 func runSweep() {
-	for _, a := range []*archive{
-		newArchive(archiveDir(), s3FromEnv()),
-		newAccessArchive(accessDir(), accessStoreFromEnv()),
-	} {
-		a.sweep()
+	// A missing access subtree guards convert-subscriptions against running
+	// from the wrong working directory. A sweep must never create that marker.
+	existing := func(dir, subdir string) string {
+		if dir == "" {
+			return ""
+		}
+		if _, err := os.Lstat(filepath.Join(dir, subdir)); os.IsNotExist(err) {
+			return ""
+		} else if err != nil {
+			log.Fatal(err)
+		}
+		return dir
+	}
+	raw, private := existing(archiveDir(), ""), existing(accessDir(), accessPrefix)
+	if err := checkStaging(raw, private); err != nil {
+		log.Fatal(err)
+	}
+	if raw != "" {
+		newArchive(raw, s3FromEnv()).sweep()
+	}
+	if private != "" {
+		newAccessArchive(private, accessStoreFromEnv()).sweep()
 	}
 }
 

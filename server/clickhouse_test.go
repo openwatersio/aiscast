@@ -1377,6 +1377,25 @@ func TestClickHousePositionsServesATransmissionOnceAcrossPages(t *testing.T) {
 	if served != 1 {
 		t.Errorf("the transmission is served %d times across the two pages", served)
 	}
+	// A remaining copy can have a timestamp on the day before the transmission.
+	midnight := tx.Truncate(24 * time.Hour).Add(24 * time.Hour)
+	late.ts = midnight.Add(-10 * time.Second)
+	late.txAt = midnight.Add(10 * time.Second)
+	late.recv = midnight.Add(20 * time.Second)
+	if err := conn.insert(ctx, "edge-midnight", []trackPoint{late}); err != nil {
+		t.Fatal(err)
+	}
+	now := midnight.Add(72 * time.Hour)
+	q := trackRequest{mmsi: late.mmsi, from: midnight, to: midnight.Add(time.Hour)}
+	pts, err := conn.history(ctx, q.mmsi, q.from, q.to, 0, 10, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := measureTrack(q, shape{points: pts}, now)
+	if u.Searched != 1 || len(u.Populated) != 1 || u.Populated[0] != u.FirstDay-1 {
+		t.Fatalf("adjacent copy date: %+v", u)
+	}
+
 }
 
 // Purging the source of a day's accepted copies and rebuilding the day leaves positions_1m as it was, from the

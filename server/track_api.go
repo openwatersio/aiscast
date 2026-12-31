@@ -465,7 +465,7 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 	setContentLocation(w, location)
 	if p.trackUsage && r.Method == http.MethodGet {
 		if note, ok := r.Context().Value(accessNoteKey{}).(*accessNote); ok {
-			note.track = p.measureTrack(cl, q, s, now)
+			note.track = measureTrack(q, s, now)
 		}
 	}
 	if format == "gpx" {

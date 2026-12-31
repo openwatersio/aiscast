@@ -419,7 +419,13 @@ func (p *Pipeline) socketClaims(r *http.Request) (*Claims, error) {
 	if !c.allowsIP(clientIP(r)) {
 		return nil, errors.New("token not valid from this address")
 	}
-	return p.effective(c, clientIP(r)), nil
+	resolved, owner := p.effectiveWithOwner(c, clientIP(r))
+	if p.trackUsage && owner != "" && r.Method == http.MethodGet && r.Pattern == "/v1/vessels/{mmsi}/track" {
+		if n, ok := r.Context().Value(accessNoteKey{}).(*accessNote); ok {
+			n.trackOwner = usageID("owner", owner)
+		}
+	}
+	return resolved, nil
 }
 
 // orAnonymous fills in the anonymous tier for a tokenless request, with the feeder tier when the request's

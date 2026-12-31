@@ -291,7 +291,7 @@ func TestAccessLogExpiresWithoutABucket(t *testing.T) {
 	}
 	stale := time.Now().Add(-accessRetention - time.Hour)
 	os.Chtimes(old, stale, stale)
-	other := filepath.Join(dir, "CC0-1.0", "station", "x", "old.gz") // another archive's hour, should ACCESS_DIR cover it
+	other := filepath.Join(dir, "CC0-1.0", "station", "x", "old.gz") // unrelated legacy file
 	os.MkdirAll(filepath.Dir(other), 0o755)
 	os.WriteFile(other, []byte("x"), 0o644)
 	os.Chtimes(other, stale, stale)

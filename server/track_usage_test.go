@@ -6,29 +6,24 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http/httptest"
+	"os"
+	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestTrackUsageBoundaryAndOwner(t *testing.T) {
 	now := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
-	a := &account{id: "owner"}
-	c := &entitlementCache{}
-	c.snapshot.Store(&entitlementSnapshot{owners: map[string]*account{"a": a, "b": a}, validUntil: now.Add(time.Second)})
-	p := &Pipeline{auth: &verifier{entitlements: c}}
 	q := trackRequest{mmsi: 123, from: now.Add(-96 * time.Hour), to: now}
 	s := shape{points: []trackPoint{{ts: q.from}, {ts: q.from.Add(time.Hour)}, {ts: now.Add(-48 * time.Hour)}, {ts: now}}}
-	measure := func(key string, at time.Time) *trackUsage {
-		return p.measureTrack(&Claims{Role: "personal", Sub: key}, q, s, at)
-	}
-	u := measure("a", now)
+	u := measureTrack(q, s, now)
 	if u.Searched != 2 || u.Points != 4 || u.OlderPoints != 2 || !slices.Equal(u.Populated, []int64{20454}) {
 		t.Fatalf("usage: %+v", u)
 	}
-	if u.Owner == "" || u.Owner == a.id || u.Owner != measure("b", now).Owner || u.Owner == u.Vessel || measure("c", now).Owner != "" || measure("a", now.Add(time.Minute)).Owner != "" {
-		t.Fatal("incorrect owner attribution")
-	}
+
 }
 
 type cutTrackWrite struct{ *httptest.ResponseRecorder }
@@ -85,5 +80,101 @@ func TestTrackUsageArchive(t *testing.T) {
 	}
 	if u := lines[3].Track; u == nil || !u.More || u.Points != 1 || len(u.Populated) != 1 {
 		t.Fatalf("page: %+v", u)
+	}
+}
+func TestTrackUsageClockSlack(t *testing.T) {
+	now := time.Now()
+	q := trackRequest{from: now.Add(-trackWindow - time.Second), to: now}
+	s := shape{points: []trackPoint{{ts: q.from}}}
+	u := measureTrack(q, s, now)
+	if u.Searched != 0 || u.OlderPoints != 0 || len(u.Populated) != 0 {
+		t.Fatalf("48-hour map view: %+v", u)
+	}
+}
+
+func TestTrackUsageRequestOwner(t *testing.T) {
+	p, kid, key := accountPipeline(t)
+	p.trackUsage = true
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	const sub = "ed25519:me"
+	feed := fleetFeed(2, sub)
+	setFeed(t, p, feed, time.Now())
+	stub := p.stubTracks()
+	stub.read = func(context.Context) error {
+		setFeed(t, p, strings.ReplaceAll(feed, ownerA, ownerB), time.Now())
+		return nil
+	}
+	tok := signedToken(t, key, Claims{Kid: kid, Role: "personal", Sub: sub})
+	url := recentTrack + "?key=" + tok
+	if w := get(t, p, url); w.Code != 200 {
+		t.Fatalf("track: %d %s", w.Code, w.Body)
+	}
+	if w := get(t, p, url+"&format=bad"); w.Code != 400 {
+		t.Fatalf("bad format: %d", w.Code)
+	}
+	lines, _ := readAccess(t, p, dir)
+	if len(lines) != 2 || lines[0].Track == nil || lines[0].TrackOwner != usageID("owner", ownerA) || lines[1].TrackOwner != usageID("owner", ownerB) {
+		t.Fatalf("lost original owner: %+v", lines[0].Track)
+	}
+}
+
+func TestTrackUsageGateAndRoles(t *testing.T) {
+	t.Setenv("ACCESS_TRACK_USAGE", "")
+	if trackUsageEnabled("dir") {
+		t.Fatal("default on")
+	}
+	t.Setenv("ACCESS_TRACK_USAGE", "1")
+	if trackUsageEnabled("") || !trackUsageEnabled("dir") {
+		t.Fatal("incorrect access log gate")
+	}
+	p, _, _ := accountPipeline(t)
+	p.auth.accountIssuer = "acct"
+	setFeed(t, p, fleetFeed(1, "acct:a", "ed25519:me"), time.Now())
+	for _, c := range []Claims{{Kid: "acct", Sub: "acct:a", Role: "partner"}, {Role: "personal", Sub: "ed25519:me"}} {
+		if _, owner := p.effectiveWithOwner(&c, ""); owner != ownerA {
+			t.Errorf("owner %q", owner)
+		}
+	}
+	p.nodeSubs = map[string]bool{"ed25519:me": true}
+	if _, owner := p.effectiveWithOwner(&Claims{Role: "personal", Sub: "ed25519:me"}, ""); owner != "" {
+		t.Error("attributed promoted peer")
+	}
+	setFeed(t, p, fleetFeed(1, "acct:a"), time.Now().Add(-2*entitlementMaxStaleness))
+	if _, owner := p.effectiveWithOwner(&Claims{Kid: "acct", Sub: "acct:a", Role: "partner"}, ""); owner != "" {
+		t.Error("used stale feed")
+	}
+}
+
+func TestTrackUsageAdjacentCopy(t *testing.T) {
+	midnight := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
+	q := trackRequest{from: midnight, to: midnight.Add(time.Hour)}
+	s := shape{points: []trackPoint{{ts: midnight.Add(-10 * time.Second)}, {ts: midnight.Add(time.Minute)}}}
+	u := measureTrack(q, s, midnight.Add(72*time.Hour))
+	if u.Searched != 1 || !slices.Equal(u.Populated, []int64{u.FirstDay - 1, u.FirstDay}) {
+		t.Fatalf("copy dates: %+v", u)
+	}
+}
+
+// The offline reader declares a schema. A missing field would otherwise be read as NULL.
+func TestTrackUsageSQLContract(t *testing.T) {
+	sql, err := os.ReadFile("../analysis/track-usage.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := reflect.TypeOf(accessLine{})
+	for _, field := range []string{"T", "Method", "Route", "Sub", "Status", "TrackOwner", "Track"} {
+		f, ok := line.FieldByName(field)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if !ok || !strings.Contains(string(sql), "'"+name+"':") {
+			t.Errorf("missing envelope column %q", field)
+		}
+	}
+	typ := reflect.TypeOf(trackUsage{})
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if !regexp.MustCompile("\\b" + name + " (VARCHAR|BIGINT|INTEGER|BOOLEAN)").Match(sql) {
+			t.Errorf("missing SQL column %q", name)
+		}
 	}
 }

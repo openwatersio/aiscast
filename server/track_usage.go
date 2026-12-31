@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"strconv"
 	"time"
 )
@@ -11,7 +12,6 @@ import (
 // Only the private access writer sees these fields. The date sets let an offline
 // reader union overlapping requests without collecting another copy of the track.
 type trackUsage struct {
-	Owner       string  `json:"owner,omitempty"`
 	Vessel      string  `json:"vessel"`
 	FirstDay    int64   `json:"first_day"`
 	Searched    int     `json:"searched"`
@@ -32,24 +32,23 @@ func usageID(kind, value string) string {
 
 func utcDay(t time.Time) int64 { return t.UTC().Truncate(24*time.Hour).Unix() / 86400 }
 
-func (p *Pipeline) measureTrack(cl *Claims, q trackRequest, s shape, now time.Time) *trackUsage {
+func trackUsageEnabled(dir string) bool { return dir != "" && os.Getenv("ACCESS_TRACK_USAGE") == "1" }
+
+func measureTrack(q trackRequest, s shape, now time.Time) *trackUsage {
 	u := &trackUsage{Vessel: usageID("vessel", strconv.FormatUint(uint64(q.mmsi), 10)),
 		FirstDay: utcDay(q.from), Points: len(s.points), StepMS: q.interval.Milliseconds(), Simplified: q.shape, More: s.more}
-	if p.auth != nil && (cl.Role == "personal" || p.auth.isAccountToken(cl)) {
-		if a := p.auth.entitlements.account(cl.Sub, now); a != nil {
-			u.Owner = usageID("owner", a.id)
-		}
+	if !olderHistory(q.from, now) {
+		return u
 	}
 	// The endpoint includes both endpoints. A point exactly 48 hours old
 	// is recent, even if the same UTC date also contains older positions.
 	cutoff := now.Add(-trackWindow)
-	if q.from.Before(cutoff) {
-		end := q.to
-		if !end.Before(cutoff) {
-			end = cutoff.Add(-time.Nanosecond)
-		}
-		u.Searched = int(utcDay(end)-u.FirstDay) + 1
+
+	end := q.to
+	if !end.Before(cutoff) {
+		end = cutoff.Add(-time.Nanosecond)
 	}
+	u.Searched = int(utcDay(end)-u.FirstDay) + 1
 	// Track points arrive in time order after downsampling and the page limit.
 	for _, pt := range s.points {
 		if !pt.ts.Before(cutoff) {
