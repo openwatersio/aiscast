@@ -272,6 +272,9 @@ func (p *Pipeline) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	for _, k := range rkeys {
 		fmt.Fprintf(w, "aiscast_limit_refusals_total{limit=%q,tier=%q} %d\n", k[0], k[1], refusals[k])
 	}
+	metricHead(w, "aiscast_history_reads", "gauge", "free callers' older-history reads running now, and the most HISTORY_READS lets run; refusals are aiscast_limit_refusals_total{limit=\"history_reads\"}")
+	fmt.Fprintf(w, "aiscast_history_reads{state=\"running\"} %d\n", len(p.historyReads))
+	fmt.Fprintf(w, "aiscast_history_reads{state=\"limit\"} %d\n", cap(p.historyReads))
 	p.writeBanMetrics(w)
 	var ents *entitlementCache
 	if p.auth != nil {

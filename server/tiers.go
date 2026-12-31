@@ -24,6 +24,7 @@ const (
 	httpPerMinute                             = 120          // per address: the JSON endpoints share it
 	anonAreaPerMinute, personalAreaPerMinute  = 20, 60       // per address, and the personal one per token as well: area and list queries on /v1/vessels, which the map's in-view list sends while panning
 	anonTracksPerMinute                       = 12           // per address: a vessel page asks once per range
+	historyPerMinute                          = 12           // per address, and per personal token as well: free tracks that start before trackWindow, which are how the archive is copied a vessel at a time
 	connectsPerMinute, anonConnectsPerMinute  = 20, 10       // stream connects per token, and per address without one
 	keysPerMinute, keysPerHour                = 10, 5        // per address: token requests a minute, and distinct keys given a token an hour
 	tilesPerMinute                            = 600          // per address: a map view is ~20 tiles, refreshed every 10–30 s

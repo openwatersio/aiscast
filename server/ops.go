@@ -119,6 +119,8 @@ var (
 	personalAreaLimit = newLimiter("area", personalAreaPerMinute)                                   // per address, the same with a personal token: tokens are free, so the address is what is scarce
 	tokenAreaLimit    = newLimiter("area", personalAreaPerMinute)                                   // per token, on top of personalAreaLimit: a token used from many addresses gets one budget, not one at each
 	anonTrackLimit    = newLimiter("track", anonTracksPerMinute)                                    // per address, /v1/vessels/{mmsi}/track without a token
+	historyLimit      = newLimiter("history", historyPerMinute)                                     // per address, free tracks that start before trackWindow, with a personal token or without
+	tokenHistoryLimit = newLimiter("history", historyPerMinute)                                     // per token, on top of historyLimit, as tokenAreaLimit is
 	tileLimit         = newLimiter("tiles", tilesPerMinute)                                         // per address, /v1/vessels/tiles
 	udpLimit          = newLimiter("udp", udpLinesPerMinute)                                        // per source address
 	stationPortLimit  = newLimiter("station_port", publishPerMinute)                                // per station, lines on its own UDP port
@@ -219,22 +221,39 @@ func areaLimitFor(c *Claims) *limiter {
 	return personalAreaLimit
 }
 
-// tokenAreaLimitFor is the second budget an area or list query counts against when l is the personal one: the
-// token's own, counted wherever the token is used from. Nil for any other budget, and nil while addr has spent
-// l: the address budget then refuses the request, so a token flooding from one address earns the refusal for
-// the address as well as itself, and a request the address refuses does not use up the token. The two windows
-// start on their own, so a client that paces itself to keep them out of step is refused by the token alone.
-func tokenAreaLimitFor(l *limiter, addr string) *limiter {
-	if l == personalAreaLimit && !l.spent(addr, l.max) {
-		return tokenAreaLimit
+// secondLimitFor is the second budget a request counts against, and the key it counts under. An area or list
+// query on the personal budget, and older history with a personal token, also count against the token's own,
+// wherever the token is used from. Older history without a token also counts as a track request. Nil for any
+// other budget, and nil while addr has spent l: the address budget then refuses the request, so a token flooding
+// from one address earns the refusal for the address as well as itself, and a request the address refuses does
+// not use up the token. The two windows start on their own, so a client that paces itself to keep them out of
+// step is refused by the second alone.
+func secondLimitFor(l *limiter, c *Claims, addr string) (second *limiter, key string) {
+	if (l != personalAreaLimit && l != historyLimit) || l.spent(addr, l.max) {
+		return nil, ""
 	}
-	return nil
+	switch {
+	case l == personalAreaLimit:
+		return tokenAreaLimit, c.countKey()
+	case c == nil || c.Role == "anonymous":
+		return anonTrackLimit, addr
+	}
+	return tokenHistoryLimit, c.countKey()
 }
 
 // trackLimitFor is the budget of their own that anonymous track requests get, nil for any token.
 func trackLimitFor(c *Claims) *limiter {
 	if c == nil || (c.Role == "anonymous" && !c.Feeder) { // anonymous claims have no account
 		return anonTrackLimit
+	}
+	return nil
+}
+
+// historyLimitFor is trackLimitFor for a track that reaches older history (olderHistory): one budget for every
+// free caller at an address, nil from the feeder tier up.
+func historyLimitFor(c *Claims) *limiter {
+	if lowTier(c) {
+		return historyLimit
 	}
 	return nil
 }
@@ -249,9 +268,14 @@ func vesselsBudget(r *http.Request, tier func() *Claims) *limiter {
 	return httpLimit
 }
 
-// trackBudget counts a track request against trackLimitFor.
-func trackBudget(_ *http.Request, tier func() *Claims) *limiter {
-	if l := trackLimitFor(tier()); l != nil {
+// trackBudget counts a track request against trackLimitFor, or historyLimitFor when it reaches older history. A
+// range the handler will refuse counts as recent.
+func trackBudget(r *http.Request, tier func() *Claims) *limiter {
+	pick, vals, now := trackLimitFor, r.URL.Query(), time.Now()
+	if from, _, _, msg := parseTrackRange(vals.Get("from"), vals.Get("to"), now); msg == "" && olderHistory(from, now) {
+		pick = historyLimitFor
+	}
+	if l := pick(tier()); l != nil {
 		return l
 	}
 	return httpLimit
@@ -284,11 +308,11 @@ func (p *Pipeline) api(allow string, h http.HandlerFunc) http.HandlerFunc {
 }
 
 // apiBudget wraps a public JSON handler with open CORS, the penalty check, and a request limit: the one pick
-// chooses, per address, with the token's own area budget on top when that one is the personal area budget, or
-// the token's own rpm per token sub when it carries one. A token that does not
-// verify is charged to its address as anonymous and then refused, so no endpoint answers it as anonymous. The
-// preflight is answered before the limit, so a client at the limit sees the 429 on its real request rather
-// than an opaque CORS failure, and the 429 carries the origin header for the same reason.
+// chooses, per address, with a second one on top where secondLimitFor names it, or the token's own rpm per token
+// sub when it carries one. A token that does not verify is charged to its address as anonymous and then refused,
+// so no endpoint answers it as anonymous. The preflight is answered before the limit, so a client at the limit
+// sees the 429 on its real request rather than an opaque CORS failure, and the 429 carries the origin header for
+// the same reason.
 func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if preflight(w, r, allow) {
@@ -320,15 +344,15 @@ func (p *Pipeline) apiBudget(allow string, pick budget, h http.HandlerFunc) http
 				return "anonymous"
 			}
 			l := pick(r, tier)
-			// The token's own budget first: what it refuses does not use up the address's budget, which other
-			// tokens behind the same address share.
-			tl := tokenAreaLimitFor(l, limitKey(r))
-			if tl != nil && p.limitedScope(w, tl, cl.countKey(), tl.max, name, who, false) {
+			// The second budget first: what a token's own refuses does not use up the address's budget, which
+			// other tokens behind the same address share.
+			second, key := secondLimitFor(l, cl, limitKey(r))
+			if second != nil && p.limitedScope(w, second, key, second.max, name, who, second == anonTrackLimit) {
 				return
 			}
 			if p.limitedBy(w, l, limitKey(r), l.max, name, who) {
-				if tl != nil { // requests arriving together spent the address after this one charged the token
-					tl.refund(cl.countKey())
+				if second != nil { // requests arriving together spent the address after this one charged the second
+					second.refund(key)
 				}
 				return
 			}
@@ -406,15 +430,15 @@ func refusalText(l *limiter, max int, tier string, wait time.Duration) string {
 
 // limitText names a limit the way docs/limits.md does.
 func limitText(l *limiter, max int, tier string) string {
-	what := map[string]string{"http": "requests", "area": "area and list queries on /v1/vessels", "track": "track requests",
+	what := map[string]string{"http": "requests", "area": "area and list queries on /v1/vessels", "track": "track requests", "history": "older-history requests",
 		"tiles": "tiles", "connect": "stream connections", "keys": "token requests", "receive": "posts"}[l.name]
 	if what == "" {
 		what = l.name
 	}
-	if tier == "anonymous" {
+	if tier == "anonymous" && l != historyLimit { // which a free token does not raise
 		return fmt.Sprintf("%d %s a minute without a token", max, what)
 	}
-	if l == tokenAreaLimit {
+	if l == tokenAreaLimit || l == tokenHistoryLimit {
 		return fmt.Sprintf("%d %s a minute for one token, counted across every address it is used from", max, what)
 	}
 	return fmt.Sprintf("%d %s a minute", max, what)
@@ -425,6 +449,8 @@ func limitAdvice(l *limiter) string {
 	switch l.name {
 	case "area":
 		return "For continuous updates subscribe to /v1/stream instead of polling. Limits and plans: " + limitsURL
+	case "history":
+		return "Older history is a track that starts more than 48 hours ago. One request covers up to 366 days, so ask for a long range once, not in pieces. Limits and plans: " + limitsURL
 	case "connect":
 		return "A client connects once and waits between reconnects. Limits: " + limitsURL
 	}

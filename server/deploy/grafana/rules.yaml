@@ -140,12 +140,12 @@ groups:
           description: More than 1.4 times the average from 24 to 48 hours ago, which usually means a new heavy poller. VesselsLatencyHigh and the CPU alerts cover slow growth. Rate-limit refusals (429) are left out, since a refused poller that retries without backing off costs little and would otherwise hold this alert open; the dashboard shows refusals by limit. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
-        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track"}[5m])) > 5
+        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track|history|history_busy|history_reads"}[5m])) > 5
         for: 10m
         labels: {severity: warning}
         annotations:
           summary: '{{ $value | printf "%.1f" }} rate-limited requests per second'
-          description: Someone is hammering the API. The limit and tier labels say where; identify the addresses in the access log. Area and track refusals are left out, since pollers past those budgets are refused all day.
+          description: Someone is hammering the API. The limit and tier labels say where; identify the addresses in the access log. Area, track and older-history refusals are left out, since pollers past those budgets are refused all day.
 
       # /health and Upptime cover total silence; these catch the big sources going away.
       - alert: EventRateLow
