@@ -184,6 +184,7 @@ type Pipeline struct {
 	mintKeys     mintBudget     // distinct keys given a token, per address
 	refusals     refusalCounter // requests refused by a limit, by limit and tier
 	turns        turns          // whose older-history read is under way, one per address and per token (historyTurn)
+	historyReads chan struct{}  // full while HISTORY_READS free callers' older-history reads run (readTrack)
 	bans         banTable       // strikes and penalties (bans.go)
 	stats        struct {
 		keysMinted, keysRefusedUnsigned                                                                                                                                            atomic.Int64 // personal-token mints, and requests refused for not being signed
@@ -209,6 +210,8 @@ func newPipeline(arch *archive) *Pipeline {
 		vessels: map[uint32]*vessel{},
 		cells:   map[cellKey]map[uint32]*vessel{},
 		subs:    map[*subscriber]struct{}{},
+
+		historyReads: make(chan struct{}, max(envInt("HISTORY_READS", historyReadsDefault), 1)),
 
 		renameAuth: newStationRenameAuth(),
 	}

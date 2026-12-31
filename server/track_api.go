@@ -231,9 +231,14 @@ func (p *Pipeline) trackPoints(ctx context.Context, mmsi uint32, from, to time.T
 	return shape{points: points, more: more}, nil
 }
 
-// historyWait is how long an older-history request waits for the one before it. A page whose reader clicks back
-// through a vessel's history asks for the next range before the last one answers, and refusing it at once would
-// leave the page empty. The per-minute budget is charged first, so it bounds how many can wait.
+// historyReadsDefault is HISTORY_READS unset: at two threads each (chFreeRead), half of an 8-core box at most, and
+// 2 of the 10 connections the driver opens by default, which the live writer shares. A judgement, not load-tested.
+const historyReadsDefault = 2
+
+// historyWait is how long an older-history request waits in all, for the one before it and then for one of the
+// HISTORY_READS places. A page whose reader clicks back through a vessel's history asks for the next range before
+// the last one answers, and refusing it at once would leave the page empty. The per-minute budget is charged
+// first, so it bounds how many can wait.
 const historyWait = 5 * time.Second
 
 // errHistoryBusy is an older-history request that waited historyWait for its turn. It earns no strike: the
@@ -241,16 +246,34 @@ const historyWait = 5 * time.Second
 var errHistoryBusy = fmt.Errorf("rate limited: one older-history request at a time, per address and per token. Retry in %d s, once the one before it has answered. %s",
 	retrySecs(historyWait), limitAdvice(historyLimit))
 
+// errHistoryFull is an older-history request that found no place in historyWait. It is the server's load, not the
+// caller's doing, so it is a 503 and earns no strike.
+var errHistoryFull = fmt.Errorf("busy: the server reads older history for a limited number of free callers at once, and all are in use. Retry in %d s. Tracks of the last 48 hours are not affected. Limits and plans: %s",
+	retrySecs(historyWait), limitsURL)
+
 // readTrack reads and thins the positions q asks for, by shape or by interval, and answers the step it read them
-// at. A free caller's older history waits its turn first, and holds it only for the read, so a client slow to
-// take its answer does not hold up the next one.
+// at. A free caller's older history waits its turn first, then for one of the places all free callers share, and
+// holds both only for the read, so a client slow to take its answer does not hold up the next one. Its turn comes
+// first, so a caller has one request waiting for a place, not all it sent.
 func (p *Pipeline) readTrack(ctx context.Context, cl *Claims, addr string, q trackRequest, now time.Time) (shape, time.Duration, error) {
 	if olderHistory(q.from, now) && lowTier(cl) && cl.RPM == nil && addr != "" {
-		done, err := p.historyTurn(ctx, cl, addr)
+		wait, cancel := context.WithTimeout(ctx, historyWait)
+		defer cancel()
+		done, err := p.historyTurn(ctx, wait, cl, addr)
 		if err != nil {
 			return shape{}, 0, err
 		}
 		defer done()
+		select {
+		case p.historyReads <- struct{}{}:
+			defer func() { <-p.historyReads }()
+		case <-wait.Done():
+			if ctx.Err() == nil { // a caller that left was not refused
+				p.refuse("history_reads", tierOf(cl))
+			}
+			return shape{}, 0, errHistoryFull
+		}
+		ctx = chFreeRead(ctx)
 	}
 	if q.shape {
 		return p.trackShape(ctx, q.mmsi, q.from, q.to, q.limit, now)
@@ -260,14 +283,12 @@ func (p *Pipeline) readTrack(ctx context.Context, cl *Claims, addr string, q tra
 }
 
 // historyTurn waits for a free caller's turn to read older history, one at a time for its token and then for its
-// address, and answers the call that ends it.
-func (p *Pipeline) historyTurn(ctx context.Context, cl *Claims, addr string) (done func(), err error) {
+// address, until wait ends, and answers the call that ends the turn. ctx is the caller's own.
+func (p *Pipeline) historyTurn(ctx, wait context.Context, cl *Claims, addr string) (done func(), err error) {
 	keys := []string{"a:" + addr}
 	if cl.Role != "anonymous" {
 		keys = []string{"t:" + cl.countKey(), "a:" + addr} // always in this order, so two callers never wait on each other
 	}
-	wait, cancel := context.WithTimeout(ctx, historyWait)
-	defer cancel()
 	var held []func()
 	done = func() {
 		for _, release := range held {
@@ -402,9 +423,13 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 	}
 	var s shape
 	s, q.interval, err = p.readTrack(r.Context(), cl, limitKey(r), q, now)
-	if errors.Is(err, errHistoryBusy) {
+	if errors.Is(err, errHistoryBusy) || errors.Is(err, errHistoryFull) {
+		status := http.StatusTooManyRequests
+		if errors.Is(err, errHistoryFull) {
+			status = http.StatusServiceUnavailable
+		}
 		w.Header().Set("Retry-After", strconv.Itoa(retrySecs(historyWait)))
-		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		http.Error(w, err.Error(), status)
 		return
 	}
 	var name string
@@ -657,7 +682,7 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	}
 	addr, _ := ctx.Value(mcpAddrKey{}).(string)
 	s, interval, err := p.readTrack(ctx, cl, addr, q, now)
-	if errors.Is(err, errHistoryBusy) {
+	if errors.Is(err, errHistoryBusy) || errors.Is(err, errHistoryFull) {
 		return nil, mcpTrack{}, err
 	}
 	var name string

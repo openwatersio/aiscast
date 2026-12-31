@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -343,4 +345,157 @@ func TestOlderHistoryTurnAlwaysEnds(t *testing.T) {
 		synctest.Wait()
 		free("clients that left")
 	})
+}
+
+// Free callers share HISTORY_READS older-history reads. One past them waits, then gets a 503 without a strike, and
+// a caller waiting for a place holds one place in line however many requests it sent. Recent tracks and callers
+// above the free tiers are never counted.
+func TestOlderHistoryReadsShared(t *testing.T) {
+	t.Setenv("HISTORY_READS", "2")
+	synctest.Test(t, func(t *testing.T) {
+		p := banPipeline(t)
+		kid, key := testIssuer(t, p)
+		ch := p.stubTracks()
+		h := httpHandler(p)
+		gate := make(chan struct{})
+		ch.read = func(context.Context) error { <-gate; return nil }
+		var pending sync.WaitGroup
+		start := func(path, ip, tok string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			w.Code = 0 // until the handler answers
+			pending.Go(func() {
+				h.ServeHTTP(w, reqFrom("GET", path, ip, tok))
+				if w.Code == 0 {
+					w.Code = 200
+				}
+			})
+			synctest.Wait()
+			return w
+		}
+		metrics := func() string {
+			w := httptest.NewRecorder()
+			p.serveMetrics(w, httptest.NewRequest("GET", "/metrics", nil))
+			return w.Body.String()
+		}
+		partner := signedToken(t, key, Claims{Kid: kid, Sub: "partner", Role: "partner", Exp: until()})
+
+		// one address cannot take both places
+		start(olderTrack(), "203.0.113.1", "")
+		start(olderTrack(), "203.0.113.1", "")
+		if n := ch.reads.Load(); n != 1 {
+			t.Fatalf("one address runs %d older-history reads, want 1", n)
+		}
+		start(olderTrack(), "203.0.113.2", signedToken(t, key, personalClaims(kid, "ed25519:a", time.Now())))
+		full := start(olderTrack(), "203.0.113.3", "")
+		if n := ch.reads.Load(); n != 2 {
+			t.Fatalf("%d older-history reads under way, want 2", n)
+		}
+		if m := metrics(); !strings.Contains(m, "aiscast_history_reads{state=\"running\"} 2\n") || !strings.Contains(m, "aiscast_history_reads{state=\"limit\"} 2\n") {
+			t.Error("the metrics do not show 2 of 2 reads running")
+		}
+		start(recentTrack, "203.0.113.3", "")
+		start(olderTrack(), "203.0.113.3", partner)
+		if n := ch.reads.Load(); n != 4 {
+			t.Fatalf("%d reads under way, want 4: a recent track or a partner waited for a place", n)
+		}
+
+		time.Sleep(historyWait)
+		synctest.Wait()
+		if full.Code != http.StatusServiceUnavailable || full.Header().Get("Retry-After") != "6" || !strings.Contains(full.Body.String(), "all are in use") {
+			t.Errorf("no place in time: %d, Retry-After %q, %s", full.Code, full.Header().Get("Retry-After"), full.Body)
+		}
+		if n := p.refusals.snapshot()[[2]string{"history_reads", "anonymous"}]; n != 1 {
+			t.Errorf("refusals counted: %d, want 1", n)
+		}
+		if rows := p.bans.list(); len(rows) != 0 || len(p.bans.windows) != 0 {
+			t.Errorf("a busy server counted toward a strike: %+v, %d windows", rows, len(p.bans.windows))
+		}
+
+		// a client that leaves while it waits is not refused, and leaves nothing behind
+		ctx, leave := context.WithCancel(context.Background())
+		pending.Go(func() {
+			h.ServeHTTP(httptest.NewRecorder(), reqFrom("GET", olderTrack(), "203.0.113.4", "").WithContext(ctx))
+		})
+		synctest.Wait()
+		leave()
+		synctest.Wait()
+		if n := p.refusals.snapshot()[[2]string{"history_reads", "anonymous"}]; n != 1 {
+			t.Errorf("a client that left was counted as refused: %d", n)
+		}
+
+		waited := start(olderTrack(), "203.0.113.5", "")
+		close(gate)
+		pending.Wait()
+		if waited.Code != 200 {
+			t.Errorf("one that got a place in time: %d", waited.Code)
+		}
+		if len(p.historyReads) != 0 || len(p.turns.m) != 0 {
+			t.Errorf("%d places and %d turns left behind", len(p.historyReads), len(p.turns.m))
+		}
+	})
+}
+
+// A place is given back when the read fails, panics, or loses its client.
+func TestOlderHistoryPlaceAlwaysReturned(t *testing.T) {
+	p := testPipeline(t)
+	ch := p.stubTracks()
+	now := time.Now()
+	q := trackRequest{mmsi: 257000001, from: now.Add(-72 * time.Hour), to: now, shape: true, limit: 10}
+	ctx, leave := context.WithCancel(context.Background())
+	for _, c := range []struct {
+		name string
+		read func(context.Context) error
+	}{
+		{"error", func(context.Context) error { return errors.New("clickhouse is gone") }},
+		{"panic", func(context.Context) error { panic("a bad row") }},
+		{"left", func(ctx context.Context) error { leave(); <-ctx.Done(); return ctx.Err() }}, // last: it ends ctx
+	} {
+		before := ch.reads.Load()
+		ch.read = c.read
+		func() {
+			defer func() { recover() }()
+			p.readTrack(ctx, anonymousClaims("203.0.113.1"), "203.0.113.1", q, now)
+		}()
+		if len(p.historyReads) != 0 || ch.reads.Load() != before+1 {
+			t.Errorf("%s: %d places still taken, %d reads", c.name, len(p.historyReads), ch.reads.Load()-before)
+		}
+	}
+}
+
+// get_vessel_track shares the places too.
+func TestMCPOlderHistoryReadsShared(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testPipeline(t)
+		p.stubTracks()
+		for range cap(p.historyReads) {
+			p.historyReads <- struct{}{}
+		}
+		in := mcpTrackIn{MMSI: 257000001, From: time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}
+		from := func(c *Claims) context.Context {
+			return context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, c), mcpAddrKey{}, "203.0.113.1")
+		}
+		if _, _, err := p.mcpGetVesselTrack(from(anonymousClaims("203.0.113.1")), nil, in); !errors.Is(err, errHistoryFull) {
+			t.Errorf("anonymous: %v", err)
+		}
+		if _, _, err := p.mcpGetVesselTrack(from(&Claims{Sub: "p", Role: "partner"}), nil, in); err != nil {
+			t.Errorf("partner: %v", err)
+		}
+	})
+}
+
+// A free caller's older-history read uses two threads at most.
+func TestFreeReadThreads(t *testing.T) {
+	url := os.Getenv("CLICKHOUSE_TEST_URL")
+	if url == "" {
+		t.Skip("CLICKHOUSE_TEST_URL is not set")
+	}
+	conn, err := dialClickHouse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.conn.Close()
+	var n uint64
+	if err := conn.conn.QueryRow(chFreeRead(context.Background()), "SELECT toUInt64(getSetting('max_threads'))").Scan(&n); err != nil || n != 2 {
+		t.Errorf("max_threads %d %v, want 2", n, err)
+	}
 }

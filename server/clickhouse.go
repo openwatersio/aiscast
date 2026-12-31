@@ -488,6 +488,12 @@ func chDeleteSync(ctx context.Context) context.Context {
 	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"lightweight_deletes_sync": 2}))
 }
 
+// chFreeRead keeps a free caller's older-history read to two threads. ClickHouse otherwise uses up to one per
+// core, and HISTORY_READS would not bound what those reads take from the rest of the box.
+func chFreeRead(ctx context.Context) context.Context {
+	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"max_threads": 2}))
+}
+
 // chColumn reads a query's single column.
 func chColumn[T any](ctx context.Context, conn driver.Conn, query string, args ...any) ([]T, error) {
 	rows, err := conn.Query(ctx, query, args...)
