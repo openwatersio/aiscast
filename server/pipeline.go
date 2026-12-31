@@ -183,6 +183,7 @@ type Pipeline struct {
 	renameAuth   stationRenameAuth
 	mintKeys     mintBudget     // distinct keys given a token, per address
 	refusals     refusalCounter // requests refused by a limit, by limit and tier
+	turns        turns          // whose older-history read is under way, one per address and per token (historyTurn)
 	bans         banTable       // strikes and penalties (bans.go)
 	stats        struct {
 		keysMinted, keysRefusedUnsigned                                                                                                                                            atomic.Int64 // personal-token mints, and requests refused for not being signed
