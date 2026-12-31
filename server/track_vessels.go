@@ -87,26 +87,30 @@ func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, n
 		return nil, "", 0
 	}
 	place = &trackPlace{p: p, who: p.trackCallers(cl, addr, now), mmsi: mmsi, now: now}
-	t := &p.trackVessels
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	// The rows are read outside the lock, so a slow read holds up no other caller, and again when a place became a row
-	// meanwhile, which this request would find in neither.
 	opened := make([]map[uint32]int64, len(place.who))
-	for written := int64(-1); written != t.written; {
-		written = t.written
-		t.mu.Unlock()
-		var err error
+	read := func() (err error) {
 		for i, who := range place.who {
 			if opened[i], err = p.store.trackVesselsOf(who, now); err != nil {
-				break
+				return err
 			}
 		}
-		t.mu.Lock()
-		if err != nil {
-			log.Printf("track vessels: %v", err) // a limit that cannot be read refuses nobody
-			return nil, "", 0
-		}
+		return nil
+	}
+	// The rows are read outside the lock, so a slow read holds up no other caller. A place that became a row meanwhile
+	// would be in neither, so they are then read again, under the lock.
+	t := &p.trackVessels
+	t.mu.Lock()
+	written := t.written
+	t.mu.Unlock()
+	err := read()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err == nil && t.written != written {
+		err = read()
+	}
+	if err != nil {
+		log.Printf("track vessels: %v", err) // a limit that cannot be read refuses nobody
+		return nil, "", 0
 	}
 	for i, who := range place.who { // with two, both must have room, and the wait is the longer one's
 		if _, ok := opened[i][mmsi]; ok || t.reading[who][mmsi] > 0 {

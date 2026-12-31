@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -102,15 +103,25 @@ func TestTrackVesselsWithoutAnAccount(t *testing.T) {
 	refused("an account at the address", token("ed25519:member"), "2001:db8:1:2::9", false)
 	refused("no token elsewhere", "", "198.51.100.7", false)
 
-	// Both the token and its address must have room, so the wait is the longer of the two.
-	for i := range trackVesselsFree {
-		if err := p.store.openTrackVessel([]string{trackWho("address", "203.0.113.9")}, 258000001+uint32(i), time.Now().Add(-20*24*time.Hour)); err != nil {
-			t.Fatal(err)
+	// Both the token and its address must have room, so the wait is the longer of the two, whichever it is.
+	fill := func(kind, id string, age time.Duration) {
+		t.Helper()
+		for i := range trackVesselsFree {
+			if err := p.store.openTrackVessel([]string{trackWho(kind, id)}, 258000001+uint32(i), time.Now().Add(-age)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	var secs int
-	if fmt.Sscan(askTrack(p, stranger, "203.0.113.9", nextVessel, 5*24*time.Hour).Header().Get("Retry-After"), &secs); secs < 29*24*3600 {
-		t.Errorf("Retry-After %d, want the token's 30 days and not the address's 10", secs)
+	fill("address", "203.0.113.9", 20*24*time.Hour)
+	fill("token", "ed25519:early", 20*24*time.Hour)
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"the token's is longer":   askTrack(p, stranger, "203.0.113.9", nextVessel, 5*24*time.Hour),
+		"the address's is longer": askTrack(p, token("ed25519:early"), "2001:db8:1:2::9", nextVessel, 5*24*time.Hour),
+	} {
+		var secs int
+		if fmt.Sscan(w.Header().Get("Retry-After"), &secs); w.Code != 429 || secs < 29*24*3600 {
+			t.Errorf("%s: %d, Retry-After %d, want 30 days and not the other's 10", name, w.Code, secs)
+		}
 	}
 
 	// With a stale feed a token in no known account may be a new member's: its neighbors' use does not refuse it.
