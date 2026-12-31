@@ -284,9 +284,17 @@ export function trackPath(mmsi: number, q: { from?: number; to?: number; format?
   return `/v1/vessels/${mmsiSegment(mmsi)}/track?${params}`;
 }
 
+/** Why there is no track: the range is further back than the server allows without an account, or it did not answer. */
+export type TrackFailure = "account" | "unavailable";
+
 /** Where a vessel has been. The server thins the range to fit the token's limit. */
-export async function getTrack(auth: ApiAuth, mmsi: number, range: { from: number; to: number }): Promise<Track | undefined> {
-  return soft(get<Track>(auth, trackPath(mmsi, range)));
+export async function getTrack(auth: ApiAuth, mmsi: number, range: { from: number; to: number }): Promise<Track | TrackFailure> {
+  try {
+    return (await get<Track>(auth, trackPath(mmsi, range))) ?? "unavailable";
+  } catch (e) {
+    if (!(e instanceof ApiUnavailable)) throw e;
+    return e.status === 403 ? "account" : "unavailable";
+  }
 }
 
 export async function getStations(auth: ApiAuth): Promise<Station[] | undefined> {

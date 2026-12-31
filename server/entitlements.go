@@ -51,6 +51,7 @@ type entitlementSnapshot struct {
 	owners     map[string]*account // by key subject
 	revoked    map[string]bool
 	replaced   map[string]int64 // by key subject: its personal tokens issued before this time are refused
+	hasOwners  bool             // the feed listed accounts, if only an empty object
 	fetched    time.Time
 	validUntil time.Time
 
@@ -144,6 +145,20 @@ func (c *entitlementCache) account(sub string, now time.Time) *account {
 		return s.owners[sub]
 	}
 	return nil
+}
+
+// lastAccount is the account that owns sub in the last valid feed, however old, for a limit an account lifts: an
+// outage of the accounts service must not take away what a signed-in caller had. Without one, sure is whether the
+// feed can say so: it lists accounts, and is fresh enough to hold one made since the last poll or two.
+func (c *entitlementCache) lastAccount(sub string, now time.Time) (a *account, sure bool) {
+	s := c.snapshot.Load()
+	if s == nil || !s.hasOwners {
+		return nil, false
+	}
+	if a := s.owners[sub]; a != nil {
+		return a, true
+	}
+	return nil, now.Sub(s.fetched) < entitlementMaxStaleness
 }
 
 // revokedSub is whether the last valid feed revoked sub, however old the feed is.
@@ -359,6 +374,7 @@ func parseEntitlementFeed(body []byte) (*entitlementSnapshot, error) {
 	}
 	var badAccounts, badPlans, shared int
 	if raw := payload["accounts"]; raw != nil {
+		s.hasOwners = true
 		accounts, err := readEntitlementObject(json.NewDecoder(bytes.NewReader(raw)))
 		if err != nil {
 			return nil, errors.New("invalid entitlement feed accounts")

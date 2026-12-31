@@ -75,7 +75,6 @@ export const cases = [
     ] as Position[],
     place: "Quicks Hole, Massachusetts",
     date: "2026-12-14",
-    hours: [7, 12],
     story: "The Coast Guard rescued four crew members after Madison III ran aground, caught fire and began taking on water.",
     gap: "Madison III reported 6.1 knots at 08:44:34 UTC and zero knots at 08:50:06 UTC. The five-minute, 32-second gap leaves the exact grounding time unknown.",
     source: "The Martha’s Vineyard Times",
@@ -95,7 +94,6 @@ export const cases = [
     positions: reports,
     place: "Western Scheldt, Netherlands",
     date: "2026-12-13",
-    hours: [3, 5],
     story:
       "The container ship grounded outside the shipping channel near Biervliet. Tugs freed it later that day.",
     gap: "The last moving report and the first stationary report are five minutes apart. AIS does not pinpoint when the ship touched bottom.",
@@ -131,7 +129,6 @@ export const cases = [
     ] as Position[],
     place: "Ponza, Italy",
     date: "2026-12-16",
-    hours: [17, 20],
     story:
       "The hydrofoil struck Scoglio Rosso near the entrance to Ponza harbour.",
     gap: "The track ends at 17:39 UTC, about 56 minutes before the reported strike. The speed at impact is unknown.",
@@ -312,7 +309,6 @@ export const cases = [
     ] as Position[],
     place: "Sacramento River, California",
     date: "2026-12-15",
-    hours: [10, 23],
     story:
       "The bulk carrier struck a navigation aid and ran aground near the Rio Vista Bridge.",
     gap: "Reports stop at 14:12 UTC and resume at 19:22 UTC. The track shows the inbound voyage and the return toward San Francisco Bay.",
@@ -328,7 +324,6 @@ export const cases = [
     },
     kind: "Cargo ship",
     place: "Papenburg, Germany",
-    hours: [21, 22],
     breakBefore: "21:29:31",
     story: "Velox and the inland cargo vessel Marino collided on the Ems near Papenburg on December 6. This replay follows Velox only.",
     gap: "Police put the collision at about 21:30 UTC. The map leaves a break between the 21:28:01 and 21:29:31 reports near Marino. AIS cannot establish the exact moment of contact.",
@@ -377,7 +372,6 @@ export const cases = [
     ] as Position[],
     place: "Svolvær, Norway",
     date: "2026-12-10",
-    hours: [16, 21],
     story: "The cargo ship grounded near Svolvær in the Lofoten Islands.",
     gap: "Only three positions appear in five hours. Nearly two hours separate the first moving report from the stationary one.",
     source: "Teknisk Ukeblad",
@@ -400,7 +394,6 @@ export const cases = [
     ] as Position[],
     place: "Lit-et-Mixe, France",
     date: "2026-11-20",
-    hours: [23, 1],
     story:
       "The cargo ship grounded on the coast of the Landes early on November 20 local time.",
     gap: "Reports jump from 23:16 UTC on November 19 to 00:44 UTC the next day, missing the grounding.",
@@ -416,7 +409,6 @@ export const cases = [
     },
     place: "Tsing Yi, Hong Kong",
     kind: "High-speed ferry",
-    hours: [1, 2],
     breakBefore: "01:19:37",
     story: "The ferry struck a floating dry dock off Tsing Yi on its way from Sheung Wan to Shekou. Police received a report at 01:21 UTC on November 27.",
     gap: "Speed over ground fell from 16.9 knots at 01:14:12 UTC to 0.3 knots at 01:19:37 UTC. The map leaves that interval blank. The report time does not establish the impact time or speed.",
@@ -459,7 +451,6 @@ export const cases = [
     event: "grounding",
     place: "Hyannis, Massachusetts",
     date: "2026-11-23",
-    hours: [19, 22],
     breakBefore: "20:09:00",
     story: "The Steamship Authority ferry grounded near buoy 6 on its approach to Hyannis from Nantucket. It continued to the terminal.",
     gap: "The replay leaves a break between the 20:06:28 and 20:09:00 UTC reports near the buoy. AIS does not establish when the ferry touched bottom. Later gaps occurred at the terminal.",
@@ -516,7 +507,6 @@ export const cases = [
     event: "sinking",
     place: "Off Changi, Singapore",
     date: "2026-12-28",
-    hours: [7, 9],
     story: "The battery-electric cargo catamaran sank after what its owner called an incident with a bunker barge. The crew were evacuated and no injuries were reported.",
     gap: "Speed over ground fell from 5.3 knots at 08:22:37 UTC to 2.2 knots at 08:26:18 UTC. The vessel then moved slowly east until its last report at 08:55:38 UTC. AIS does not show what caused the loss of speed.",
     source: "The Maritime Executive",
@@ -609,19 +599,6 @@ export const cases = [
     ] as Position[],
   },
 ];
-
-export function track({
-  id,
-  date,
-  hours: [start, end],
-}: (typeof cases)[number]) {
-  const from = new Date(date),
-    to = new Date(date);
-  from.setUTCHours(start!);
-  if (start! > end!) from.setUTCDate(from.getUTCDate() - 1);
-  to.setUTCHours(end!);
-  return `https://ais.openwaters.io/v1/vessels/${id}/track?from=${from.toISOString()}&to=${to.toISOString()}&interval=1&simplify=false`;
-}
 
 export function slug(ship: (typeof cases)[number]) {
   return ship.date + "-" + ship.name.toLowerCase().replaceAll(" ", "-");

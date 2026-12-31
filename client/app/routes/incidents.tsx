@@ -6,7 +6,7 @@ import { RouteError, routeErrorMeta } from "../components/RouteError";
 import { ActionButton, ActionRow } from "../components/ui/ActionButton";
 import { List, ListRow } from "../components/ui/List";
 import { vesselPath } from "../lib/ais";
-import { cases, slug, track } from "../lib/incidents.server";
+import { cases, slug } from "../lib/incidents.server";
 import { useLive } from "../lib/live";
 import { pageMeta, SITE } from "../lib/meta";
 import { shareLink } from "../lib/share";
@@ -41,7 +41,6 @@ export function loader({ params }: Route.LoaderArgs) {
       ...details,
       reportIndex,
       pin: ship.marker.location ?? ([x, y] as [number, number]),
-      urlTrack: track(ship),
       times,
       coords: positions.map(([, , x, y]): [number, number] => [x, y]),
       speeds: positions.map(([, speed]) => speed),
@@ -180,9 +179,6 @@ function Replay({ ship, title, path }: { ship: Incident; title: string; path: st
         <Link className="block" to={vesselPath(ship.id, ship.name)}>
           {ship.name} · MMSI {ship.id}
         </Link>
-        <a className="block" href={ship.urlTrack}>
-          Track GeoJSON
-        </a>
         <p className="text-footnote text-fg-muted">
           <a href="https://openwaters.io/ais/">Open Waters AIS</a>.{" "}
           {ship.barentsWatch ? (

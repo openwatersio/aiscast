@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { silences, trackGap } from "./ais";
-import { browserAuth, getTrack } from "./api";
+import { browserAuth, getTrack, type TrackFailure } from "./api";
 import { rangeBounds, type TrackRange } from "./trackRange";
 
 export interface LoadedTrack {
@@ -28,9 +28,6 @@ export function trackBreaks(times: number[], breaks: number[] | undefined, inter
   return new Set(times.map((_, i) => i).filter(unheard));
 }
 
-/** Why there is no track: the API did not answer. */
-export type TrackFailure = "unavailable";
-
 /**
  * A vessel's positions over `range`. The server spreads the tier's limit over the whole range
  * at a round interval. The last track stays while the next loads, so the chart does not jump.
@@ -50,9 +47,9 @@ export function useTrack(
     void getTrack(browserAuth(), mmsi, { from, to }).then((t) => {
       if (!current) return;
       setLoading(false);
-      if (!t) {
+      if (typeof t === "string") {
         setTrack(undefined);
-        setFailure("unavailable");
+        setFailure(t);
         return;
       }
       const g = t.geometry;

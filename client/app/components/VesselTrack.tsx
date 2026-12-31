@@ -1,11 +1,12 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { speedAt } from "../lib/ais";
 import { cn } from "../lib/cn";
-import { publicApiBase, storedToken, trackPath } from "../lib/api";
+import { publicApiBase, storedToken, trackPath, type TrackFailure } from "../lib/api";
+import { ACCOUNT_TOKENS } from "../lib/links";
 import { useLive } from "../lib/live";
 import { earlier, later, rangeBounds, rangeLabel, timeTicks, TRACK_RANGES, utcMoment, type TrackRange, type TrackSpan } from "../lib/trackRange";
-import type { LoadedTrack, TrackFailure } from "../lib/useTrack";
+import type { LoadedTrack } from "../lib/useTrack";
 import { IconButton } from "./ui/IconButton";
 import { Menu, MenuRadioGroup, MenuRadioItem } from "./ui/Menu";
 import { Section } from "./ui/Section";
@@ -13,6 +14,15 @@ import { Section } from "./ui/Section";
 // Replay covers the whole track in about this many steps, one every PLAY_TICK_MS.
 const PLAY_STEPS = 240;
 const PLAY_TICK_MS = 90;
+
+const FAILURES: Record<TrackFailure, ReactNode> = {
+  account: (
+    <>
+      Tracks older than 7 days need a free account. <a href={ACCOUNT_TOKENS}>Sign in and create an API token</a>, then come back here.
+    </>
+  ),
+  unavailable: "The track is unavailable right now.",
+};
 
 /** A moment on this track, dated when the track is not simply the last day. */
 const momentOn = (track: LoadedTrack, t: number) => utcMoment(t, !track.live || track.to - track.from > 24 * 3600e3);
@@ -167,8 +177,8 @@ export function VesselTrack({
             ? "Loading…"
             : track && points === 1
               ? `Heard once, at ${momentOn(track, track.times[0]!)} UTC.`
-              : failure === "unavailable"
-                ? "The track is unavailable right now."
+              : failure
+                ? FAILURES[failure]
                 : range.end == null
                   ? `Not heard in the ${label.toLowerCase()}.`
                   : "Not heard in this period."}
@@ -179,7 +189,7 @@ export function VesselTrack({
         <span>Times in UTC</span>
         {/* Until a track loads, a range ending now has no fixed bounds, and computing them would
             differ between the server's render and the browser's. */}
-        <GpxLink mmsi={mmsi} range={track ?? (range.end != null ? rangeBounds(range) : undefined)} />
+        {failure !== "account" && <GpxLink mmsi={mmsi} range={track ?? (range.end != null ? rangeBounds(range) : undefined)} />}
       </div>
     </Section>
   );

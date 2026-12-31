@@ -22,8 +22,8 @@ const (
 	trackDefaultLimit = 1000
 )
 
-// trackLimit is the most positions one track request returns for a tier. Every tier reaches the same history;
-// the cap bounds the answer, and trackStep the step anonymous and personal requests read it at.
+// trackLimit is the most positions one track request returns for a tier. The cap bounds the answer, trackStep the
+// step anonymous and personal requests read it at, and trackAccountRefusal how far back they reach.
 func trackLimit(cl *Claims) int {
 	switch {
 	case lowTier(cl):
@@ -294,6 +294,10 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, status)
 		return
 	}
+	if msg := p.trackAccountRefusal(cl, q.from, now); msg != "" {
+		http.Error(w, msg, http.StatusForbidden)
+		return
+	}
 	if p.trackReader() == nil {
 		http.Error(w, errNoTracks.Error(), http.StatusServiceUnavailable)
 		return
@@ -469,7 +473,7 @@ const mcpTrackDefaultLimit = 50
 type mcpTrackIn struct {
 	MMSI            uint32 `json:"mmsi,omitempty" jsonschema:"the vessel's MMSI, as an alternative to its IMO number"`
 	IMO             uint32 `json:"imo,omitempty" jsonschema:"the vessel's IMO number, instead of mmsi; needs a feeder or partner token. Follows the one vessel the IMO names: its only MMSI, or the only one heard in the last 30 days"`
-	From            string `json:"from,omitempty" jsonschema:"start, RFC 3339 UTC; default 24 hours before to. A call covers up to 366 days"`
+	From            string `json:"from,omitempty" jsonschema:"start, RFC 3339 UTC; default 24 hours before to. A call covers up to 366 days. Past 7 days back needs a token from an Open Waters account"`
 	To              string `json:"to,omitempty" jsonschema:"end, RFC 3339 UTC; default now"`
 	IntervalMinutes int    `json:"interval_minutes,omitempty" jsonschema:"at most one position per this many minutes, evenly spaced; by default the track is simplified by shape instead, keeping the positions that hold its path. Anonymous and personal calls reaching past 48 hours are rounded up to whole minutes"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"positions to return: default 50, maximum 200; when more match, the newest are kept"`
@@ -523,6 +527,9 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	now := time.Now()
 	from, to, _, msg := parseTrackRange(in.From, in.To, now)
 	if msg != "" {
+		return nil, mcpTrack{}, errors.New(msg)
+	}
+	if msg := p.trackAccountRefusal(cl, from, now); msg != "" {
 		return nil, mcpTrack{}, errors.New(msg)
 	}
 	if in.IntervalMinutes < 0 {

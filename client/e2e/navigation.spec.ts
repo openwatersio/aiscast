@@ -203,3 +203,14 @@ test("the bar takes the page's title once the large title scrolls under its butt
   await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
   await expect(barTitle).toHaveAttribute("aria-hidden", "false");
 });
+
+test("a track the API keeps for accounts asks the reader to sign in", async ({ page }) => {
+  await page.route(/\/v1\/vessels\/\d+\/track\?/, (route) =>
+    route.fulfill({ status: 403, headers: { "access-control-allow-origin": "*" }, body: "needs an account" }),
+  );
+  const { mmsi, name } = await namedVessel();
+  await page.goto(`/ais${vesselPath(mmsi, name)}`);
+  await expect(page.getByText("Tracks older than 7 days need a free account.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in and create an API token" })).toHaveAttribute("href", "https://openwaters.io/account/ais/tokens");
+  await expect(page.getByRole("link", { name: "Download GPX" })).toBeHidden();
+});
