@@ -31,3 +31,24 @@ func TestAisstreamEnvelopeMapping(t *testing.T) {
 		t.Errorf("position round trip: %v %v", pr.Latitude, pr.Longitude)
 	}
 }
+
+// Replay is the decoder's only caller: every archived fixture line must still reach it and become an event.
+func TestReplayDecodesArchivedAisstream(t *testing.T) {
+	p := testPipeline(t)
+	sub := p.subscribe()
+	recv := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	recs := fixtureLines(t, "aisstream.lines")
+	for _, rec := range recs {
+		if err := dispatch(p, "aisstream", Reception{Source: "aisstream", Station: rec.station, RecvTime: recv, Body: rec.body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(recs) == 0 || len(sub.ch) != len(recs) {
+		t.Fatalf("events=%d want %d", len(sub.ch), len(recs))
+	}
+	for range recs {
+		if ev := <-sub.ch; ev.Source != "aisstream" {
+			t.Errorf("source %q, want aisstream", ev.Source)
+		}
+	}
+}
