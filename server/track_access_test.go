@@ -20,6 +20,7 @@ func oldTrackPipeline(t *testing.T, n int) (*Pipeline, string, ed25519.PrivateKe
 	t.Cleanup(func() { noAuth = true })
 	kid, key := testIssuer(t, p)
 	p.auth.entitlements = &entitlementCache{}
+	p.auth.entitlements.polling.Store(true)
 	v := newVessel()
 	v.Lat, v.Lon = 59.9, 10.7
 	var points []trackPoint
@@ -127,7 +128,12 @@ func TestOldTracksWithoutAFreshFeed(t *testing.T) {
 	setFeed(t, p, memberFeed("ed25519:member"), time.Now().Add(-60*24*time.Hour))
 	check("a stale feed", 200)
 
-	p.auth.entitlements = nil // a server with no feed configured has no accounts to ask for
+	// A server that polls no feed, for want of one or because its settings are invalid, has no accounts to ask for.
+	p.auth.entitlements = &entitlementCache{}
+	if w := askTrack(p, "", ip, "257000001", month); w.Code != 200 {
+		t.Errorf("no feed polled: %d %s", w.Code, w.Body)
+	}
+	p.auth.entitlements = nil
 	if w := askTrack(p, "", ip, "257000001", month); w.Code != 200 {
 		t.Errorf("no feed configured: %d %s", w.Code, w.Body)
 	}

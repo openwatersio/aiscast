@@ -12,10 +12,10 @@ const (
 )
 
 // trackAccountRefusal is why cl may not read a track that starts at from, or "": on the free tiers a range past
-// trackNoAccountSpan is for tokens in an account. A server without an entitlement feed knows no accounts, so nobody
+// trackNoAccountSpan is for tokens in an account. A server that polls no entitlement feed knows no accounts, so nobody
 // could meet the rule there and it does not apply.
 func (p *Pipeline) trackAccountRefusal(cl *Claims, from, now time.Time) string {
-	if !lowTier(cl) || !from.Before(now.Add(-trackNoAccountSpan-trackNoAccountSlack)) || p.auth == nil || p.auth.entitlements == nil {
+	if !lowTier(cl) || !from.Before(now.Add(-trackNoAccountSpan-trackNoAccountSlack)) || !p.auth.knowsAccounts() {
 		return ""
 	}
 	if cl != nil && cl.Role == "personal" {

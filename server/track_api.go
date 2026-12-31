@@ -473,7 +473,7 @@ const mcpTrackDefaultLimit = 50
 type mcpTrackIn struct {
 	MMSI            uint32 `json:"mmsi,omitempty" jsonschema:"the vessel's MMSI, as an alternative to its IMO number"`
 	IMO             uint32 `json:"imo,omitempty" jsonschema:"the vessel's IMO number, instead of mmsi; needs a feeder or partner token. Follows the one vessel the IMO names: its only MMSI, or the only one heard in the last 30 days"`
-	From            string `json:"from,omitempty" jsonschema:"start, RFC 3339 UTC; default 24 hours before to. A call covers up to 366 days. Past 7 days back needs a token from an Open Waters account"`
+	From            string `json:"from,omitempty" jsonschema:"start, RFC 3339 UTC; default 24 hours before to. A call covers up to 366 days. Past 7 days back needs a token from an Open Waters account, or a feeder, partner or paid one"`
 	To              string `json:"to,omitempty" jsonschema:"end, RFC 3339 UTC; default now"`
 	IntervalMinutes int    `json:"interval_minutes,omitempty" jsonschema:"at most one position per this many minutes, evenly spaced; by default the track is simplified by shape instead, keeping the positions that hold its path. Anonymous and personal calls reaching past 48 hours are rounded up to whole minutes"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"positions to return: default 50, maximum 200; when more match, the newest are kept"`

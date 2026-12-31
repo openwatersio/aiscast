@@ -147,6 +147,11 @@ func (c *entitlementCache) account(sub string, now time.Time) *account {
 	return nil
 }
 
+// knowsAccounts is whether this server polls an entitlement feed, the one place it learns of accounts.
+func (v *verifier) knowsAccounts() bool {
+	return v != nil && v.entitlements != nil && v.entitlements.polling.Load()
+}
+
 // lastAccount is the account that owns sub in the last valid feed, however old, for a limit an account lifts: an
 // outage of the accounts service must not take away what a signed-in caller had. Without one, sure is whether the
 // feed can say so: it lists accounts, and is fresh enough to hold one made since the last poll or two.

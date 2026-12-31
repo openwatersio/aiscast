@@ -35,10 +35,11 @@ export function trackBreaks(times: number[], breaks: number[] | undefined, inter
 export function useTrack(
   mmsi: number,
   range: TrackRange,
-): { track?: LoadedTrack; loading: boolean; failure?: TrackFailure } {
+): { track?: LoadedTrack; loading: boolean; failure?: TrackFailure; retry(): void } {
   const [track, setTrack] = useState<LoadedTrack>();
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<TrackFailure>();
+  const [tries, setTries] = useState(0);
   const { span, end } = range;
   useEffect(() => {
     let current = true;
@@ -70,6 +71,6 @@ export function useTrack(
     return () => {
       current = false;
     };
-  }, [mmsi, span, end]);
-  return { track, loading, failure };
+  }, [mmsi, span, end, tries]);
+  return { track, loading, failure, retry: () => setTries((n) => n + 1) };
 }

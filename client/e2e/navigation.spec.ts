@@ -213,4 +213,20 @@ test("a track the API keeps for accounts asks the reader to sign in", async ({ p
   await expect(page.getByText("Tracks older than 7 days need a free account.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Sign in and create an API token" })).toHaveAttribute("href", "https://openwaters.io/account/ais/tokens");
   await expect(page.getByRole("link", { name: "Download GPX" })).toBeHidden();
+
+  // Back with an account, the same range loads.
+  await page.unroute(/\/v1\/vessels\/\d+\/track\?/);
+  await page.route(/\/v1\/vessels\/\d+\/track\?/, (route) =>
+    route.fulfill({
+      headers: { "access-control-allow-origin": "*" },
+      json: {
+        type: "Feature",
+        geometry: null,
+        properties: { mmsi, points: 0, from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", truncated: false, times: [], sog: [] },
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "try again" }).click();
+  await expect(page.getByText("Tracks older than 7 days need a free account.")).toBeHidden();
+  await expect(page.getByText("Not heard in the last 24 hours.")).toBeVisible();
 });
