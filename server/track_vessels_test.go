@@ -397,4 +397,13 @@ func TestTrackVesselsTrialOfAnAccountToken(t *testing.T) {
 			t.Errorf("trial %q: %d %s", trial, w.Code, w.Body)
 		}
 	}
+
+	// In an account, it opens the account's vessels and has none of its own.
+	setFeed(t, p, trialFeed(`,"trial":true`, "ed25519:one", "acct:alone"), time.Now())
+	if w := askTrack(p, alone, "192.0.2.1", "257000001", 5*24*time.Hour); w.Code != 200 {
+		t.Errorf("in an account with room: %d %s", w.Code, w.Body)
+	}
+	if open, err := p.store.trackVesselsOf(trackWho("trial", ownerA), time.Now()); err != nil || len(open) != 1 {
+		t.Errorf("vessels the account has open: %d %v, want 1", len(open), err)
+	}
 }

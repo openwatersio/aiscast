@@ -69,7 +69,9 @@ func trackVesselsLimit(cl *Claims) (limit int, trial *Claims) {
 		switch {
 		case lowTier(o):
 		case o.Trial:
-			trial = o
+			if trial == nil { // the account's comes before a subscription token's own, which it shares a count with
+				trial = o
+			}
 		default:
 			return 0, nil
 		}

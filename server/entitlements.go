@@ -470,8 +470,9 @@ func parseEntitlementFeed(body []byte) (*entitlementSnapshot, error) {
 var entitlementFields = []string{"conns", "area", "mmsis", "access_until"}
 
 // parseEntitlement reads a subscription or plan: its four limits must all be present and valid. Other fields
-// are ignored, as is a trial that is not true or false, except one that differs from a limit's name only in case, which encoding/json would take as
+// are ignored, except one that differs from a limit's name only in case, which encoding/json would take as
 // that limit, so the entry is refused instead of guessed at. A repeated field refuses the whole feed (err).
+// trial is optional, and one that is not true or false counts as paid.
 func parseEntitlement(raw json.RawMessage) (entitlement, bool, error) {
 	fields, err := readEntitlementObject(json.NewDecoder(bytes.NewReader(raw)))
 	if errors.Is(err, errDuplicateField) {
@@ -500,7 +501,7 @@ func parseEntitlement(raw json.RawMessage) (entitlement, bool, error) {
 		return entitlement{}, false, nil
 	}
 	var trial bool
-	json.Unmarshal(fields["trial"], &trial) // optional: absent or malformed, it takes nothing from a paying subscription
+	json.Unmarshal(fields["trial"], &trial) // a mistake in it must not take limits from a paying subscription
 	return entitlement{conns, area, mmsis, until, trial}, true, nil
 }
 
