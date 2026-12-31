@@ -246,6 +246,7 @@ func (p *Pipeline) countRequests(h http.Handler) http.Handler {
 		}
 		status := cmp.Or(sw.status, http.StatusOK)
 		p.requests.observe(route, status, end.Sub(start))
+		note.writeFailed = sw.failed
 		p.logAccess(r, note, route, status, sw.bytes, start, end)
 	})
 }

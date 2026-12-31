@@ -89,6 +89,7 @@ type Pipeline struct {
 	access        *archive
 	accessDropped atomic.Int64 // lines dropped because the writer fell behind
 	accessCapped  atomic.Int64 // subscriptions past subscriptionLogLimit
+	accessTracks  bool         // ACCESS_TRACKS: count what track answers hold (access_tracks.go)
 	codec         *ais.Codec
 
 	mu      sync.Mutex         // ponytail: one lock around parse+dedupe; shard per station if it shows up in profiles
@@ -212,6 +213,7 @@ func newPipeline(arch *archive) *Pipeline {
 		subs:    map[*subscriber]struct{}{},
 
 		historyReads: make(chan struct{}, max(envInt("HISTORY_READS", historyReadsDefault), 1)),
+		accessTracks: os.Getenv("ACCESS_TRACKS") == "1",
 
 		renameAuth: newStationRenameAuth(),
 	}

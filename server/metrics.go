@@ -203,6 +203,7 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int64
+	failed bool // a write returned an error
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -218,6 +219,7 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
+	w.failed = w.failed || err != nil
 	return n, err
 }
 

@@ -446,6 +446,7 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		unknownVessel(w)
 		return
 	}
+	p.noteTrack(r.Context(), q, s, now)
 	attribution := map[string]string{}
 	for _, src := range pointSources(s.points) {
 		noteAttribution(attribution, src)
@@ -697,6 +698,8 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	if len(s.points) == 0 && !known {
 		return nil, mcpTrack{}, fmt.Errorf("no vessel with MMSI %d has been heard", in.MMSI)
 	}
+	q.interval = interval
+	p.noteTrack(ctx, q, s, now)
 	out := mcpTrack{MMSI: in.MMSI, Name: name, From: from.Format(time.RFC3339), To: to.Format(time.RFC3339),
 		IntervalS: int64(interval / time.Second), Positions: []mcpTrackPoint{}, Truncated: s.more, Attribution: map[string]string{},
 		Simplified: s.simplified}

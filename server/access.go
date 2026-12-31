@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,12 +51,20 @@ type accessLine struct {
 	Vessels  int            `json:"vessels,omitempty"`  // how many MMSI and IMO numbers a subscription named, never which
 	Cells    map[string]int `json:"cells,omitempty"`    // how many of them were last heard in each 1° cell, by its south-west corner
 	Unplaced int            `json:"unplaced,omitempty"` // how many have no known position
+
+	Tracks     []accessTrack `json:"tracks,omitempty"`     // the track answers it got, more than one from an MCP batch; ACCESS_TRACKS only
+	Incomplete bool          `json:"incomplete,omitempty"` // with tracks: not all of the answer was written
 }
 
 // accessNote collects what the handler learns about a request's caller, for its access line.
 type accessNote struct {
 	sub, role string
 	distinct  int
+
+	writeFailed bool // a write of the response returned an error
+
+	mu     sync.Mutex // an MCP batch runs its calls at once, and one can outlive a request its caller dropped
+	tracks []accessTrack
 }
 
 type accessNoteKey struct{}
@@ -126,9 +135,13 @@ func clientNet(ip string) (network, hash string) {
 		bits = 24
 	}
 	pfx, _ := a.Prefix(bits)
+	return pfx.String(), accessHash(a.String())
+}
+
+func accessHash(s string) string {
 	m := hmac.New(sha256.New, stationSalt)
-	m.Write([]byte("access\x00" + a.String()))
-	return pfx.String(), hex.EncodeToString(m.Sum(nil)[:8])
+	m.Write([]byte("access\x00" + s))
+	return hex.EncodeToString(m.Sum(nil)[:8])
 }
 
 // accessParams are the query parameters the access log keeps: those the server reads, less key.
@@ -282,7 +295,9 @@ func (p *Pipeline) logAccess(r *http.Request, n *accessNote, route string, statu
 	}
 	query := r.URL.Query()
 	dropVessels(route, query)
-	p.offerAccess(accessLineFor(r, n, route, query, status, bytes, start, end), end)
+	l := accessLineFor(r, n, route, query, status, bytes, start, end)
+	l.addTracks(r.Context(), n)
+	p.offerAccess(l, end)
 }
 
 // dropVessels keeps the vessels a stream's URL names out of its line. An unmatched route may be a mistyped stream.
