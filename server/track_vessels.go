@@ -83,7 +83,10 @@ func (p *Pipeline) trackCallers(cl *Claims, addr string, now time.Time) []string
 // takeTrackVessel admits cl, at addr, to mmsi's track from from, or says why not and how long until there is room.
 // The caller settles the place it gets.
 func (p *Pipeline) takeTrackVessel(cl *Claims, addr string, mmsi uint32, from, now time.Time) (place *trackPlace, msg string, wait time.Duration) {
-	if !lowTier(cl) || !pastTrackWindow(from, now) || p.store == nil {
+	// By everything the token draws on, not the allowance this request was given: a plan by MMSI only admits no box,
+	// so a stray bbox would otherwise put a paying customer on the token's own.
+	lifted := slices.ContainsFunc(cl.choices(), func(o *Claims) bool { return !lowTier(o) })
+	if lifted || !pastTrackWindow(from, now) || p.store == nil {
 		return nil, "", 0
 	}
 	place = &trackPlace{p: p, who: p.trackCallers(cl, addr, now), mmsi: mmsi, now: now}

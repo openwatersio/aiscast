@@ -80,6 +80,9 @@ func TestTrackVesselsCountPerAccount(t *testing.T) {
 	if w := askTrack(p, one, "192.0.2.1", nextVessel, 5*24*time.Hour); w.Code != 200 {
 		t.Errorf("a plan: %d %s", w.Code, w.Body)
 	}
+	if w := get(t, p, "/v1/vessels/"+nextVessel+"/track?bbox=0,0,1,1&from="+time.Now().Add(-5*24*time.Hour).UTC().Format(time.RFC3339)+"&key="+one); w.Code != 200 {
+		t.Errorf("a plan that admits no box, naming one: %d %s", w.Code, w.Body)
+	}
 	credit(p, "ed25519:two")
 	credit(p, "ed25519:two")
 	if w := askTrack(p, two, "198.51.100.7", nextVessel, 5*24*time.Hour); w.Code != 200 {
