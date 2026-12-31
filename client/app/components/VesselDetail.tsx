@@ -65,7 +65,7 @@ export function VesselDetail({
   const live = useLive();
   const heard = useLiveVessel(mmsi);
   const [trackRange, setTrackRange] = useState<TrackRange>({ span: 24, end: null });
-  const { track, loading: trackLoading, failure: trackFailure } = useTrack(mmsi, trackRange);
+  const { track, loading: trackLoading, failure: trackFailure, retry: retryTrack } = useTrack(mmsi, trackRange);
 
   const p = feature?.properties;
   const recordAt = p && feature?.geometry ? positionTime(p) : 0;
@@ -257,6 +257,7 @@ export function VesselDetail({
         track={track}
         loading={trackLoading}
         failure={trackFailure}
+        onRetry={retryTrack}
         range={trackRange}
         firstSeen={p?.first_seen ? Date.parse(p.first_seen) : undefined}
         onRangeChange={setTrackRange}

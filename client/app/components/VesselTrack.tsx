@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { speedAt } from "../lib/ais";
 import { cn } from "../lib/cn";
 import { publicApiBase, storedToken, trackPath, type TrackFailure } from "../lib/api";
@@ -15,20 +15,28 @@ import { Section } from "./ui/Section";
 const PLAY_STEPS = 240;
 const PLAY_TICK_MS = 90;
 
-const FAILURES: Record<TrackFailure, ReactNode> = {
-  account: (
+/** Why there is no track. An account made in another tab, or a moment ago, is in effect only once asked again. */
+function Failure({ why, onRetry }: { why: TrackFailure; onRetry(): void }) {
+  if (why === "unavailable") return <>The track is unavailable right now.</>;
+  const retry = (
+    <button type="button" className="text-accent hover:underline" onClick={onRetry}>
+      try again
+    </button>
+  );
+  if (why === "account") {
+    return (
+      <>
+        Tracks older than 7 days need a free account. <a href={ACCOUNT_TOKENS}>Sign in and create an API token</a>, wait a minute, then {retry}.
+      </>
+    );
+  }
+  return (
     <>
-      Tracks older than 7 days need a free account. <a href={ACCOUNT_TOKENS}>Sign in and create an API token</a>, then come back here.
+      The free tiers show tracks older than 48 hours for 100 vessels in 30 days, and those are used up. If you have no account,{" "}
+      <a href={ACCOUNT_TOKENS}>sign in</a> for a count of your own and {retry}. Or <a href={PRICING}>compare plans</a>.
     </>
-  ),
-  vessels: (
-    <>
-      The free tiers show tracks older than 48 hours for 100 vessels in 30 days, and those are used up. <a href={ACCOUNT_TOKENS}>Sign in</a> for a
-      count of your own, or <a href={PRICING}>compare plans</a>.
-    </>
-  ),
-  unavailable: "The track is unavailable right now.",
-};
+  );
+}
 
 /** A moment on this track, dated when the track is not simply the last day. */
 const momentOn = (track: LoadedTrack, t: number) => utcMoment(t, !track.live || track.to - track.from > 24 * 3600e3);
@@ -44,6 +52,7 @@ export function VesselTrack({
   track,
   loading,
   failure,
+  onRetry,
   range,
   firstSeen,
   onRangeChange,
@@ -52,6 +61,8 @@ export function VesselTrack({
   track: LoadedTrack | undefined;
   loading: boolean;
   failure: TrackFailure | undefined;
+  /** Asks for the same range again. */
+  onRetry(): void;
   range: TrackRange;
   /** The earliest the network heard the vessel, before which there is nothing to page back to. */
   firstSeen: number | undefined;
@@ -184,7 +195,7 @@ export function VesselTrack({
             : track && points === 1
               ? `Heard once, at ${momentOn(track, track.times[0]!)} UTC.`
               : failure
-                ? FAILURES[failure]
+                ? <Failure why={failure} onRetry={onRetry} />
                 : range.end == null
                   ? `Not heard in the ${label.toLowerCase()}.`
                   : "Not heard in this period."}

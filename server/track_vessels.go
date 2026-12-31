@@ -66,7 +66,7 @@ func (p *Pipeline) trackCallers(cl *Claims, addr string, now time.Time) []string
 	var who []string
 	placed := true
 	if cl.Role == "personal" {
-		if p.auth != nil && p.auth.entitlements != nil {
+		if p.auth.knowsAccounts() {
 			var a *account
 			if a, placed = p.auth.entitlements.lastAccount(cl.Sub, now); a != nil {
 				return []string{trackWho("account", a.id)}
