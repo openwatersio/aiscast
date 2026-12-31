@@ -40,7 +40,7 @@ var waivers = map[string][]string{
 
 // controlTypes are record types a source sends that carry no data: acknowledgements and the like.
 var controlTypes = map[string]bool{
-	"aisstream/SubscriptionConfirmation": true, // the reply to our subscription
+	"aisstream/SubscriptionConfirmation": true, // the reply to a subscription, archived with the data
 }
 
 var shadowEvery = int64(1024) // sample rate; tests set 1 to check every record
