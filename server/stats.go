@@ -246,8 +246,8 @@ func (p *Pipeline) countRequests(h http.Handler) http.Handler {
 		}
 		status := cmp.Or(sw.status, http.StatusOK)
 		p.requests.observe(route, status, end.Sub(start))
-		if note.track != nil && (sw.shortWrite || sw.bytes == 0 || status != http.StatusOK) {
-			note.track.Incomplete = true
+		if sw.shortWrite || sw.bytes == 0 || status != http.StatusOK {
+			note.trackIncomplete()
 		}
 		p.logAccess(r, note, route, status, sw.bytes, start, end)
 	})

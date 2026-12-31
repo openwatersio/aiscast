@@ -420,7 +420,9 @@ func (p *Pipeline) socketClaims(r *http.Request) (*Claims, error) {
 		return nil, errors.New("token not valid from this address")
 	}
 	resolved, owner := p.effectiveWithOwner(c, clientIP(r))
-	if p.trackUsage && owner != "" && r.Method == http.MethodGet && r.Pattern == "/v1/vessels/{mmsi}/track" {
+	// The routes that read tracks. The access line keeps an /mcp request's owner only if it called the track tool.
+	track := r.Method == http.MethodGet && r.Pattern == "/v1/vessels/{mmsi}/track" || r.Method == http.MethodPost && r.Pattern == "/mcp"
+	if p.trackUsage && owner != "" && track {
 		if n, ok := r.Context().Value(accessNoteKey{}).(*accessNote); ok {
 			n.trackOwner = usageID("owner", owner)
 		}

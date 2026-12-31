@@ -54,6 +54,30 @@ class TrackReport(unittest.TestCase):
                                     subminute_days=2).items():
             self.assertEqual(rows["a"][field], str(expected), field)
 
+    def test_minutes_and_mcp(self):
+        minutes = dict(returned_recent=0, returned_older=2, covered_recent=10, covered_older=500)
+        read = self.base | dict(minutes=minutes)
+        mcp = dict(route="/mcp", method="POST", track_owner="a")
+        self.write(1, track_owner="a", track=read)
+        # A batch: the same days again, which the date union counts once, and a call that answered an error.
+        self.write(2, **mcp, mcp_tracks=[read, None])
+        self.write(3, **mcp, mcp_tracks=[read | dict(incomplete=True)])
+        self.write(4, **mcp)  # another tool
+        self.write(5, track_owner="a", track=self.base)  # a read that could not count
+        row = self.report()["a"]
+        for field, expected in dict(attempts=5, completed=3, non_200=0, unmeasured=0, incomplete=1,
+                                    mcp_attempts=3, mcp_errors=1, mcp_completed=1, minutes_uncounted=1,
+                                    covered_recent_minutes=20, covered_older_minutes=1000,
+                                    returned_recent_minutes=0, returned_older_minutes=4,
+                                    mcp_covered_minutes=510, mcp_returned_minutes=2,
+                                    older_vessels=1, unique_searched=3, unique_populated=2).items():
+            self.assertEqual(row[field], str(expected), field)
+
+    def test_impossible_minutes(self):
+        self.write(2, track=self.base | dict(minutes=dict(returned_recent=0, returned_older=3,
+                                                          covered_recent=0, covered_older=3)))
+        self.report("Invalid track measurement")
+
     def test_malformed(self):
         self.write(2, track={})
         self.report("Invalid track measurement")

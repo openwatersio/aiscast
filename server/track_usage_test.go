@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
@@ -170,11 +172,214 @@ func TestTrackUsageSQLContract(t *testing.T) {
 			t.Errorf("missing envelope column %q", field)
 		}
 	}
-	typ := reflect.TypeOf(trackUsage{})
-	for i := 0; i < typ.NumField(); i++ {
-		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
-		if !regexp.MustCompile("\\b" + name + " (VARCHAR|BIGINT|INTEGER|BOOLEAN)").Match(sql) {
-			t.Errorf("missing SQL column %q", name)
+	for _, typ := range []reflect.Type{reflect.TypeOf(trackUsage{}), reflect.TypeOf(usageMinutes{})} {
+		for i := 0; i < typ.NumField(); i++ {
+			name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+			if !regexp.MustCompile("\\b" + name + " (VARCHAR|BIGINT|INTEGER|BOOLEAN|STRUCT)").Match(sql) {
+				t.Errorf("missing SQL column %q", name)
+			}
 		}
+	}
+	if f, _ := line.FieldByName("MCPTracks"); !strings.Contains(string(sql), "'mcp_tracks':") || f.Tag.Get("json") != "mcp_tracks,omitempty" {
+		t.Error("missing envelope column mcp_tracks")
+	}
+}
+
+func TestTrackUsageCountMinutes(t *testing.T) {
+	cutoff := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration, still bool, lat float64) trackPoint {
+		return trackPoint{ts: cutoff.Add(d), still: still, lat6: int32(lat * 600000), lon6: 6000000}
+	}
+	got := countMinutes([]trackPoint{
+		at(-time.Hour, false, 59), at(-time.Hour+20*time.Second, false, 59.5), // one minute under way
+		at(-50*time.Minute, true, 59), at(-40*time.Minute, true, 59), // one half hour in one place
+		at(-35*time.Minute, true, 60), // and another place in it
+		at(-29*time.Minute, true, 59), // the next half hour
+		at(0, false, 59), at(time.Minute, false, 59),
+	}, cutoff)
+	if got != (trackMinutes{recent: 2, older: 4}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A caller that asks for few positions over a long range covers all of it and is returned little.
+func TestTrackUsageMinutesAndMCP(t *testing.T) {
+	p, kid, key := accountPipeline(t)
+	setFeed(t, p, fleetFeed(2, "ed25519:me"), time.Now())
+	ch := &memCH{}
+	p.attachClickHouse(&chStore{w: ch, r: ch})
+	v := newVessel()
+	v.Lat, v.Lon = 59.9, 10.7
+	p.vessels[257000001] = v
+	now := time.Now()
+	for _, age := range []time.Duration{90 * time.Hour, 80 * time.Hour, 70 * time.Hour, 3 * time.Hour, 2 * time.Hour} {
+		ch.insert(context.Background(), "", []trackPoint{newTrackPoint(257000001, now.Add(-age).UTC(), v, "aishub")})
+	}
+	dir := t.TempDir()
+	p.access = newAccessArchive(dir, nil)
+	tok := signedToken(t, key, Claims{Kid: kid, Role: "personal", Sub: "ed25519:me"})
+	from := now.Add(-96 * time.Hour).UTC().Format(time.RFC3339)
+	h := httpHandler(p)
+	post := func(w http.ResponseWriter, body string) {
+		r := httptest.NewRequest("POST", "/mcp?key="+tok, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		h.ServeHTTP(w, r)
+	}
+	call := func(mmsi int) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"get_vessel_track","arguments":{"mmsi":%d,"from":%q,"limit":1}}}`, mmsi%100, mmsi, from)
+	}
+
+	off := httptest.NewRecorder()
+	post(off, call(257000001))
+	p.trackUsage = true
+	on := httptest.NewRecorder()
+	post(on, call(257000001))
+	if on.Code != 200 || on.Body.String() != off.Body.String() {
+		t.Fatalf("answer changed: %d %s\n%s", on.Code, on.Body, off.Body)
+	}
+	get(t, p, "/v1/vessels/257000001/track?interval=1m&limit=1&from="+from+"&key="+tok)
+	post(httptest.NewRecorder(), "["+call(257000001)+","+call(999999999)+"]")
+	post(httptest.NewRecorder(), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_coverage","arguments":{}}}`)
+	post(cutTrackWrite{httptest.NewRecorder()}, call(257000001))
+
+	lines, raw := readAccess(t, p, dir)
+	if len(lines) != 6 || lines[0].MCPTracks != nil || lines[0].TrackOwner != "" || strings.Contains(raw, "59.9") {
+		t.Fatalf("%d lines: %s", len(lines), raw)
+	}
+	owner := usageID("owner", ownerA)
+	mcp, viaHTTP := lines[1], lines[2].Track
+	if mcp.TrackOwner != owner || mcp.Track != nil || len(mcp.MCPTracks) != 1 || viaHTTP == nil || lines[2].TrackOwner != owner {
+		t.Fatalf("%+v %+v", mcp, lines[2])
+	}
+	// One position back either way, of the five in the range: simplified keeps the oldest, a limit the newest.
+	for u, want := range map[*trackUsage]usageMinutes{
+		mcp.MCPTracks[0]: {ReturnedOlder: 1, CoveredRecent: 2, CoveredOlder: 3},
+		viaHTTP:          {ReturnedRecent: 1, CoveredRecent: 2, CoveredOlder: 3},
+	} {
+		if u.Vessel != usageID("vessel", "257000001") || u.Points != 1 || u.Minutes == nil || *u.Minutes != want {
+			t.Fatalf("%+v %+v", u, u.Minutes)
+		}
+	}
+	batch := lines[3].MCPTracks
+	failed := slices.Index(batch, nil)
+	if len(batch) != 2 || failed < 0 || batch[1-failed] == nil || batch[1-failed].Incomplete || lines[3].TrackOwner != owner {
+		t.Fatalf("batch: %+v", batch)
+	}
+	if other := lines[4]; other.TrackOwner != "" || other.MCPTracks != nil {
+		t.Fatalf("another tool: %+v", other)
+	}
+	if cut := lines[5].MCPTracks; len(cut) != 1 || !cut[0].Incomplete {
+		t.Fatalf("cut short: %+v", cut)
+	}
+}
+
+// Off, nothing asks the read to count.
+func TestTrackUsageOffReadsPlain(t *testing.T) {
+	p, _ := trackPipeline(t)
+	if ctx, c := p.coverTrack(context.Background(), time.Now().Add(-72*time.Hour), time.Now()); c != nil || ctx.Value(trackCoverKey{}) != nil {
+		t.Fatal("counting with track usage off")
+	}
+}
+
+// Covered is positions_1m's own count on every way a track is read, and counting changes no position.
+func TestClickHouseCountsTrackMinutes(t *testing.T) {
+	url := os.Getenv("CLICKHOUSE_TEST_URL")
+	if url == "" {
+		t.Skip("CLICKHOUSE_TEST_URL is not set")
+	}
+	ctx := context.Background()
+	db := fmt.Sprintf("aiscast_test_%d", time.Now().UnixNano())
+	conn, err := openClickHouse(ctx, strings.TrimRight(url, "/")+"/"+db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.conn.Exec(ctx, "DROP DATABASE "+db); conn.conn.Close() })
+	now := time.Now().UTC()
+	// A report every 20 s: half an hour under way, half an hour moored, then another hour under way, both four
+	// days ago and three hours ago.
+	var pts []trackPoint
+	for _, start := range []time.Time{now.Add(-96 * time.Hour).Truncate(time.Hour), now.Add(-3 * time.Hour).Truncate(time.Hour)} {
+		for i := range 360 {
+			still := i >= 90 && i < 180
+			lat := 59 + float64(i)/10000
+			if still {
+				lat = 59.5
+			}
+			ts := start.Add(time.Duration(i) * 20 * time.Second)
+			pts = append(pts, trackPoint{mmsi: 257000001, ts: ts, txAt: ts, recv: ts, lat6: int32(lat * 600000), lon6: 6420000,
+				sog10: 100, cog10: 3600, heading: 511, navStatus: 15, source: "aishub", station: "aishub", still: still})
+		}
+	}
+	if err := conn.insert(ctx, "minutes", pts); err != nil {
+		t.Fatal(err)
+	}
+	from := now.Add(-100 * time.Hour)
+	for _, c := range []struct {
+		name  string
+		from  time.Time
+		step  time.Duration
+		limit int
+	}{
+		{"positions_1m, every minute", from, time.Minute, 5000},
+		{"positions_1m, newest few", from, time.Minute, 3},
+		{"positions_1m, every 12 hours", from, 12 * time.Hour, 5000},
+		{"positions_1m, a step minutes do not divide", from, 90 * time.Second, 5000},
+		{"view, every position", from, 0, 5000},
+		{"view, newest few", from, 0, 3},
+		{"view, recent, every hour", now.Add(-4 * time.Hour), time.Hour, 5000},
+		{"view, recent, every 2 seconds", now.Add(-4 * time.Hour), 2 * time.Second, 50000},
+		{"nothing heard", now.Add(-200 * time.Hour), time.Minute, 10},
+	} {
+		to := now
+		if c.name == "nothing heard" {
+			to = c.from.Add(time.Hour)
+		}
+		cutoff := usageCutoff(c.from, now)
+		var recent, older uint64
+		if err := conn.conn.QueryRow(ctx, "SELECT countIf(ts >= fromUnixTimestamp64Milli(?)), countIf(ts < fromUnixTimestamp64Milli(?)) FROM "+db+
+			".positions_1m FINAL WHERE ts >= ? AND ts <= ?", max(cutoff.UnixMilli(), 0), max(cutoff.UnixMilli(), 0), c.from, to).Scan(&recent, &older); err != nil {
+			t.Fatal(err)
+		}
+		plain, err := conn.history(ctx, 257000001, c.from, to, c.step, c.limit, now)
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		cover := &trackCover{cutoff: cutoff}
+		got, err := conn.history(context.WithValue(ctx, trackCoverKey{}, cover), 257000001, c.from, to, c.step, c.limit, now)
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		// Each stretch is 30 minutes under way, one half hour moored, and 60 under way.
+		if c.name == "positions_1m, newest few" && cover.covered != (trackMinutes{91, 91}) {
+			t.Errorf("%s: covered %+v, want 91 and 91", c.name, cover.covered)
+		}
+		if !cover.counted || cover.covered != (trackMinutes{int(recent), int(older)}) {
+			t.Errorf("%s: covered %+v, positions_1m holds %d recent and %d older", c.name, cover, recent, older)
+		}
+		returned := countMinutes(got, cutoff)
+		if returned.recent > int(recent) || returned.older > int(older) || (len(got) > 0 && returned == (trackMinutes{})) {
+			t.Errorf("%s: returned %+v of %d and %d", c.name, returned, recent, older)
+		}
+		// Uncut and at least a minute apart at most, the answer carries every one.
+		if c.limit >= 5000 && c.step <= 2*time.Second && returned != (trackMinutes{int(recent), int(older)}) {
+			t.Errorf("%s: returned %+v, want all %d and %d", c.name, returned, recent, older)
+		}
+		for i := range got {
+			got[i].still = false
+		}
+		if !slices.Equal(got, plain) {
+			t.Errorf("%s: counting changed the positions: %d, %d", c.name, len(got), len(plain))
+		}
+	}
+
+	// A count ClickHouse refuses costs the count, never the answer: here over a view without moving.
+	if err := conn.exec(ctx, strings.Replace(chPositionsView(false), ", f.9 AS moving", "", 1)); err != nil {
+		t.Fatal(err)
+	}
+	cover := &trackCover{cutoff: usageCutoff(from, now)}
+	got, err := conn.history(context.WithValue(ctx, trackCoverKey{}, cover), 257000001, from, now, 0, 5000, now)
+	if err != nil || len(got) != len(pts) || cover.counted {
+		t.Fatalf("refused count: %v, %d positions, %+v", err, len(got), cover)
 	}
 }

@@ -21,14 +21,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // accessLine is one request. Stream routes log when the stream closes, so ms is how long it stayed open; each
 // subscription a stream accepts is a line of its own, with subscribeSuffix on its route.
 type accessLine struct {
-	TrackOwner string      `json:"track_owner,omitempty"`
-	Track      *trackUsage `json:"track,omitempty"`
+	TrackOwner string        `json:"track_owner,omitempty"`
+	Track      *trackUsage   `json:"track,omitempty"`
+	MCPTracks  []*trackUsage `json:"mcp_tracks,omitempty"` // one per get_vessel_track call, null for a call that answered an error
 
 	T         string  `json:"t"`            // when the response finished or the subscription started, UTC
 	ID        string  `json:"id,omitempty"` // Caddy's request id, also in its access log
@@ -61,6 +63,9 @@ type accessNote struct {
 	track      *trackUsage
 	sub, role  string
 	distinct   int
+
+	mu        sync.Mutex // an MCP batch runs its calls at once
+	mcpTracks []*trackUsage
 }
 
 type accessNoteKey struct{}
@@ -107,6 +112,12 @@ func accessLineFor(r *http.Request, n *accessNote, route string, query url.Value
 		Status: status, Ms: float64(end.Sub(start).Microseconds()) / 1000, Bytes: bytes, Sub: n.sub, Role: n.role,
 		UA: r.Header.Get("User-Agent"), Origin: r.Header.Get("Origin"), Referer: stripQuery(r.Header.Get("Referer")),
 		Distinct: n.distinct, Track: n.track, TrackOwner: n.trackOwner,
+	}
+	n.mu.Lock()
+	l.MCPTracks = slices.Clone(n.mcpTracks)
+	n.mu.Unlock()
+	if route == "/mcp" && len(l.MCPTracks) == 0 {
+		l.TrackOwner = ""
 	}
 	l.Path, l.Z = canonicalPath(r, route)
 	for _, s := range []*string{&l.Path, &l.Query, &l.UA, &l.Origin, &l.Referer} {

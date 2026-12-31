@@ -275,10 +275,14 @@ func (p *Pipeline) readTrack(ctx context.Context, cl *Claims, addr string, q tra
 		}
 		ctx = chFreeRead(ctx)
 	}
+	ctx, cover := p.coverTrack(ctx, q.from, now)
 	if q.shape {
-		return p.trackShape(ctx, q.mmsi, q.from, q.to, q.limit, now)
+		s, step, err := p.trackShape(ctx, q.mmsi, q.from, q.to, q.limit, now)
+		s.cover = cover
+		return s, step, err
 	}
 	s, err := p.trackPoints(ctx, q.mmsi, q.from, q.to, q.interval, q.limit, now)
+	s.cover = cover
 	return s, q.interval, err
 }
 
@@ -646,6 +650,8 @@ type mcpTrack struct {
 }
 
 func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest, in mcpTrackIn) (*mcp.CallToolResult, mcpTrack, error) {
+	var usage *trackUsage // stays nil through every error return
+	defer func() { p.noteMCPTrack(ctx, usage) }()
 	now := time.Now()
 	from, to, _, msg := parseTrackRange(in.From, in.To, now)
 	pick := trackLimitFor
@@ -743,6 +749,10 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	}
 	for _, src := range pointSources(s.points) {
 		noteAttribution(out.Attribution, src)
+	}
+	if p.trackUsage {
+		q.interval = interval
+		usage = measureTrack(q, s, now)
 	}
 	return nil, out, nil
 }
