@@ -33,6 +33,7 @@ type entitlement struct {
 	Area        float64
 	MMSIs       int
 	AccessUntil int64
+	Trial       bool // the subscription's trial is still running; a feed that never says so gives no trials
 }
 
 // account is one owner in the entitlement feed: the keys it owns, the UDP stations linked to it, and its plan.
@@ -471,6 +472,7 @@ var entitlementFields = []string{"conns", "area", "mmsis", "access_until"}
 // parseEntitlement reads a subscription or plan: its four limits must all be present and valid. Other fields
 // are ignored, except one that differs from a limit's name only in case, which encoding/json would take as
 // that limit, so the entry is refused instead of guessed at. A repeated field refuses the whole feed (err).
+// trial is optional, and one that is not true or false counts as paid.
 func parseEntitlement(raw json.RawMessage) (entitlement, bool, error) {
 	fields, err := readEntitlementObject(json.NewDecoder(bytes.NewReader(raw)))
 	if errors.Is(err, errDuplicateField) {
@@ -498,7 +500,9 @@ func parseEntitlement(raw json.RawMessage) (entitlement, bool, error) {
 	if conns <= 0 || (area < 0 && area != -1) || mmsis < 0 || until <= 0 {
 		return entitlement{}, false, nil
 	}
-	return entitlement{conns, area, mmsis, until}, true, nil
+	var trial bool
+	json.Unmarshal(fields["trial"], &trial) // a mistake in it must not take limits from a paying subscription
+	return entitlement{conns, area, mmsis, until, trial}, true, nil
 }
 
 // parseAccount reads one account entry. ok is false for an entry that is skipped whole: an owner id that is
