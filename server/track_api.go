@@ -302,7 +302,13 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errNoTracks.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	place, msg, wait := p.takeTrackVessel(cl, limitKey(r), q.mmsi, q.from, now)
+	if msg != "" {
+		p.refuseTrackVessel(w, cl, msg, wait)
+		return
+	}
 	var s shape
+	defer func() { place.settle(s.points, err) }()
 	if q.shape {
 		s, q.interval, err = p.trackShape(r.Context(), q.mmsi, q.from, q.to, q.limit, now)
 	} else {
@@ -551,9 +557,16 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	}
 	// An assistant asking for a day wants the shape of the vessel's day, not its last few minutes at full rate,
 	// so without an interval the track is simplified by shape to fit the limit.
+	addr, _ := ctx.Value(mcpAddrKey{}).(string)
+	place, msg, wait := p.takeTrackVessel(cl, addr, in.MMSI, from, now)
+	if msg != "" {
+		p.refuse("track_vessels", tierOf(cl))
+		return nil, mcpTrack{}, fmt.Errorf("%s. Retry in %d s", msg, retrySecs(wait))
+	}
 	var s shape
 	var interval time.Duration
 	var err error
+	defer func() { place.settle(s.points, err) }()
 	if in.IntervalMinutes == 0 {
 		s, interval, err = p.trackShape(ctx, in.MMSI, from, to, limit, now)
 	} else {

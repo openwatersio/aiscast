@@ -1,0 +1,217 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// useUp reads the older history of n vessels from 257000001 up, which must all be answered.
+func useUp(t *testing.T, p *Pipeline, tok, ip string, n int) {
+	t.Helper()
+	for i := range n {
+		httpLimit, anonTrackLimit = newLimiter("http", httpPerMinute), newLimiter("track", anonTracksPerMinute)
+		if w := askTrack(p, tok, ip, fmt.Sprint(257000001+i), 5*24*time.Hour); w.Code != 200 {
+			t.Fatalf("vessel %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+}
+
+// oldTracks is oldTrackPipeline with the older position 4 days back, inside what a caller without an account may read.
+func oldTracks(t *testing.T, n int, members ...string) (*Pipeline, func(sub string) string) {
+	t.Helper()
+	p, kid, key := oldTrackPipeline(t, 0)
+	v := newVessel()
+	v.Lat, v.Lon = 59.9, 10.7
+	var points []trackPoint
+	for i := range n {
+		for _, age := range []time.Duration{4 * 24 * time.Hour, 3 * time.Hour} {
+			points = append(points, newTrackPoint(257000001+uint32(i), time.Now().Add(-age).Truncate(time.Second), v, "aishub"))
+		}
+	}
+	p.ch.w.insert(context.Background(), "", points)
+	setFeed(t, p, memberFeed(members...), time.Now())
+	return p, func(sub string) string { return signedToken(t, key, personalClaims(kid, sub, time.Now())) }
+}
+
+const nextVessel = "257000101" // the first past trackVesselsFree
+
+func TestTrackVesselsCountPerAccount(t *testing.T) {
+	p, token := oldTracks(t, 102, "ed25519:one", "ed25519:two")
+	one, two := token("ed25519:one"), token("ed25519:two")
+	useUp(t, p, one, "192.0.2.1", trackVesselsFree-1)
+
+	// None of these takes the last place.
+	useUp(t, p, one, "192.0.2.1", 3) // vessels already counted
+	if w := askTrack(p, one, "192.0.2.1", nextVessel, 48*time.Hour); w.Code != 200 {
+		t.Errorf("the last 48 hours of a new vessel: %d", w.Code)
+	}
+	if w := askTrack(p, one, "192.0.2.1", "257000999", 5*24*time.Hour); w.Code != 404 {
+		t.Errorf("a vessel never heard: %d", w.Code)
+	}
+	useUp(t, p, two, "198.51.100.7", trackVesselsFree) // the account's other token takes it, and repeats the rest
+
+	for who, w := range map[string]*struct{ tok, ip string }{"the first token": {one, "192.0.2.1"}, "the second": {two, "198.51.100.7"}, "elsewhere": {one, "203.0.113.9"}} {
+		r := askTrack(p, w.tok, w.ip, nextVessel, 5*24*time.Hour)
+		if r.Code != 429 || !strings.HasPrefix(r.Body.String(), "history limit: 100 ") {
+			t.Errorf("%s, one vessel too many: %d %s", who, r.Code, r.Body)
+		}
+		var secs int
+		if fmt.Sscan(r.Header().Get("Retry-After"), &secs); secs < 29*24*3600 || secs > 30*24*3600+1 {
+			t.Errorf("Retry-After %d, want about 30 days", secs)
+		}
+	}
+	if w := askTrack(p, one, "192.0.2.1", nextVessel, 47*time.Hour); w.Code != 200 {
+		t.Errorf("the last 48 hours at the limit: %d", w.Code)
+	}
+	if w := askTrack(p, one, "192.0.2.1", "257000001", 30*24*time.Hour); w.Code != 200 {
+		t.Errorf("a counted vessel at the limit: %d", w.Code)
+	}
+	if n := p.refusals.snapshot()[[2]string{"track_vessels", "personal"}]; n != 3 {
+		t.Errorf("refusals counted: %d, want 3", n)
+	}
+
+	// A plan on the account lifts it, as does a feeder's own station.
+	setFeed(t, p, fleetFeed(3, "ed25519:one"), time.Now())
+	if w := askTrack(p, one, "192.0.2.1", nextVessel, 5*24*time.Hour); w.Code != 200 {
+		t.Errorf("a plan: %d %s", w.Code, w.Body)
+	}
+	credit(p, "ed25519:two")
+	credit(p, "ed25519:two")
+	if w := askTrack(p, two, "198.51.100.7", nextVessel, 5*24*time.Hour); w.Code != 200 {
+		t.Errorf("a feeder: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestTrackVesselsWithoutAnAccount(t *testing.T) {
+	p, token := oldTracks(t, 102, "ed25519:member")
+	refused := func(name, tok, ip string, want bool) {
+		t.Helper()
+		if w := askTrack(p, tok, ip, nextVessel, 5*24*time.Hour); (w.Code == 429) != want || (!want && w.Code != 200) {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	stranger := token("ed25519:stranger")
+	useUp(t, p, stranger, "2001:db8:1:2::1", trackVesselsFree)
+	refused("the token at another address", stranger, "198.51.100.7", true)
+	refused("another token at the address", token("ed25519:third"), "2001:db8:1:2::9", true)
+	refused("no token at the address", "", "2001:db8:1:2::9", true)
+	refused("an account at the address", token("ed25519:member"), "2001:db8:1:2::9", false)
+	refused("no token elsewhere", "", "198.51.100.7", false)
+
+	// With a stale feed a token in no known account may be a new member's: its neighbors' use does not refuse it.
+	setFeed(t, p, memberFeed("ed25519:member"), time.Now().Add(-time.Hour))
+	refused("a token the stale feed cannot place", token("ed25519:new"), "2001:db8:1:2::9", false)
+}
+
+// A member keeps the account's count through an outage of the accounts service.
+func TestTrackVesselsWithAStaleFeed(t *testing.T) {
+	p, token := oldTracks(t, 102, "ed25519:one", "ed25519:two")
+	useUp(t, p, token("ed25519:one"), "192.0.2.1", trackVesselsFree)
+	setFeed(t, p, memberFeed("ed25519:one", "ed25519:two"), time.Now().Add(-60*24*time.Hour))
+	if w := askTrack(p, token("ed25519:two"), "198.51.100.7", nextVessel, 5*24*time.Hour); w.Code != 429 {
+		t.Errorf("the account's other token: %d", w.Code)
+	}
+}
+
+func TestTrackVesselsLastAcrossARestartAndExpire(t *testing.T) {
+	p, token := oldTracks(t, 102, "ed25519:one")
+	one := token("ed25519:one")
+	useUp(t, p, one, "192.0.2.1", trackVesselsFree)
+	if err := p.sweepTrackVessels(time.Now()); err != nil || p.trackVessels.rows.Load() != trackVesselsFree {
+		t.Fatalf("rows: %d %v", p.trackVessels.rows.Load(), err)
+	}
+
+	next := restartedPipeline(t, p)
+	noAuth = false
+	next.auth = p.auth
+	next.attachClickHouse(p.ch)
+	if w := askTrack(next, one, "192.0.2.1", nextVessel, 5*24*time.Hour); w.Code != 429 {
+		t.Fatalf("after a restart: %d", w.Code)
+	}
+
+	// One vessel's 30 days end, whether or not the sweep has run, and coming back to it did not extend them.
+	useUp(t, next, one, "192.0.2.1", 1)
+	if _, err := next.store.db.Exec(`UPDATE track_vessels SET at = at - ? WHERE mmsi = 257000001`, int64(trackVesselsKeep/time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if w := askTrack(next, one, "192.0.2.1", nextVessel, 5*24*time.Hour); w.Code != 200 {
+		t.Errorf("a place that expired: %d %s", w.Code, w.Body)
+	}
+	if w := askTrack(next, one, "192.0.2.1", "257000102", 5*24*time.Hour); w.Code != 429 {
+		t.Errorf("only one place expired: %d", w.Code)
+	}
+	if err := next.sweepTrackVessels(time.Now().Add(trackVesselsKeep + time.Second)); err != nil || next.trackVessels.rows.Load() != 0 {
+		t.Errorf("rows kept past 30 days: %d %v", next.trackVessels.rows.Load(), err)
+	}
+}
+
+// Requests in flight together cannot each take the last place, and one that finds nothing gives its place back.
+func TestTrackVesselsInFlight(t *testing.T) {
+	p, _ := oldTracks(t, 0)
+	now := time.Now()
+	from := now.Add(-5 * 24 * time.Hour)
+	cl := anonymousClaims("192.0.2.1")
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var places []*trackPlace
+	for i := range 3 * trackVesselsFree {
+		wg.Go(func() {
+			if pl, msg, _ := p.takeTrackVessel(cl, "192.0.2.1", 257000001+uint32(i), from, now); msg == "" {
+				mu.Lock()
+				places = append(places, pl)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if len(places) != trackVesselsFree {
+		t.Fatalf("%d admitted together, want %d", len(places), trackVesselsFree)
+	}
+	old := []trackPoint{{ts: from}}
+	places[0].settle(nil, nil)
+	places[1].settle([]trackPoint{{ts: now.Add(-time.Hour)}}, nil)
+	places[2].settle(old, context.Canceled)
+	for _, pl := range places[3:] {
+		wg.Go(func() { pl.settle(old, nil) })
+	}
+	wg.Wait()
+	for i := range 4 {
+		pl, msg, wait := p.takeTrackVessel(cl, "192.0.2.1", 258000001+uint32(i), from, now)
+		if (msg == "") != (i < 3) {
+			t.Fatalf("place %d of the 3 given back: %q %v", i, msg, wait)
+		}
+		pl.settle(old, nil)
+	}
+	if len(p.trackVessels.reading) != 0 {
+		t.Errorf("reads still held: %v", p.trackVessels.reading)
+	}
+}
+
+// The MCP tool counts against the same allowance as the track endpoint.
+func TestMCPTrackVessels(t *testing.T) {
+	p, token := oldTracks(t, 101, "ed25519:one")
+	useUp(t, p, token("ed25519:one"), "192.0.2.1", trackVesselsFree-1)
+	c := personalClaims("t", "ed25519:one", time.Now())
+	ctx := context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{}, p.effective(&c, "")), mcpAddrKey{}, "198.51.100.7")
+	cs := mcpClientCtx(t, p, ctx)
+	ask := func(mmsi int) string {
+		var out mcpTrack
+		return mcpCall(t, cs, "get_vessel_track", map[string]any{"mmsi": mmsi, "from": time.Now().Add(-5 * 24 * time.Hour).UTC().Format(time.RFC3339)}, &out)
+	}
+	if msg := ask(257000100); msg != "" {
+		t.Errorf("the last place: %s", msg)
+	}
+	if msg := ask(257000101); !strings.HasPrefix(msg, "history limit:") || !strings.Contains(msg, "Retry in") {
+		t.Errorf("past the limit: %q", msg)
+	}
+	if msg := ask(257000001); msg != "" {
+		t.Errorf("a vessel counted over HTTP: %s", msg)
+	}
+	if w := askTrack(p, token("ed25519:one"), "192.0.2.1", nextVessel, 5*24*time.Hour); w.Code != 429 {
+		t.Errorf("HTTP after MCP took the last place: %d", w.Code)
+	}
+}

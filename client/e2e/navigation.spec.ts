@@ -214,3 +214,13 @@ test("a track the API keeps for accounts asks the reader to sign in", async ({ p
   await expect(page.getByRole("link", { name: "Sign in and create an API token" })).toHaveAttribute("href", "https://openwaters.io/account/ais/tokens");
   await expect(page.getByRole("link", { name: "Download GPX" })).toBeHidden();
 });
+
+test("a visitor out of older tracks is told what the limit is", async ({ page }) => {
+  await page.route(/\/v1\/vessels\/\d+\/track\?/, (route) =>
+    route.fulfill({ status: 429, headers: { "access-control-allow-origin": "*" }, body: "history limit: 100 different vessels in 30 days" }),
+  );
+  const { mmsi, name } = await namedVessel();
+  await page.goto(`/ais${vesselPath(mmsi, name)}`);
+  await expect(page.getByText("tracks older than 48 hours for 100 vessels in 30 days")).toBeVisible();
+  await expect(page.getByRole("link", { name: "compare plans" })).toHaveAttribute("href", "https://openwaters.io/ais/pricing/");
+});

@@ -23,7 +23,7 @@ import (
 
 // mcpVersion is the tool-set version clients see; server.json at the repo root carries the same number
 // and the two are checked against each other in mcp_test.go. Bump on any change to a tool or its schema.
-const mcpVersion = "0.22.0"
+const mcpVersion = "0.23.0"
 
 const (
 	mcpDefaultLimit    = 50  // rows per call unless asked; ~120 B of JSON each keeps a page under 10k tokens
@@ -44,7 +44,7 @@ const mcpInstructions = `Open Waters AIS (https://openwaters.io/ais/) is the ope
 - Looking vessels up by ENI, the eight-digit European number of an inland vessel, is open to every caller, with or without a token. An ENI comes from the Inland AIS static message, so only sources that carry binary messages supply it (such as volunteer stations and Kystverket), and a vessel is found by ENI only once that message has been heard. One ENI can be reported by several vessels.
 - The credit lines in each result's attribution field are required wherever the data is displayed.
 - A supplement to onboard AIS, never a substitute, and not for safety of navigation.
-- get_vessel_track answers where a vessel has been, up to a year per call. A range that starts more than 7 days ago needs a token from a free Open Waters account, made at ` + accountURL + `, or a feeder, partner or paid one.
+- get_vessel_track answers where a vessel has been, up to a year per call. A range that starts more than 7 days ago needs a token from a free Open Waters account, made at ` + accountURL + `, or a feeder, partner or paid one. Without a feeder, partner or paid token, ranges that start more than 48 hours ago are answered for 100 different vessels in any 30 days; a vessel already counted stays open.
 - These tools answer one question at a time. Continuous updates are available over the WebSocket stream at wss://ais.openwaters.io/v1/stream, documented at ` + mcpDocsURL + `.
 - get_vessels adds particulars for vessels an enrichment source knows, merged into one vocabulary, with a provenance map naming each field's source and a sources map carrying each source's credit, license, and its own page for the vessel. The sources: Wikidata, by IMO number; the US Coast Guard's PSIX, for a US-flag vessel matched by call sign and name or by its FCC license's official number; the FCC's ship station licenses, by MMSI; Norway's fishing vessel register, matched as PSIX is; Transport Canada's vessel register (Open Government Licence - Canada), by IMO and name for a CA-flag vessel; AMSA's list of registered Australian ships (CC BY 4.0), the same way for an AU-flag vessel; and ISED's Canadian MMSI registry, asked on demand for heard nine-digit Canadian ship MMSIs. Each field is present only when a source has it; the registers refresh weekly, and the Canadian MMSI registry answers stand about ninety days. Registered dimensions can differ from the ones AIS reports, and the draught AIS reports is the current voyage's. Wikidata is CC0 and the US sources public domain; the Norwegian, Canadian, and Australian registers' licenses ask for the credit their sources entries carry.
 - The network holds no port call, weather, or inspection data. Owners and operators come only from Wikidata, for the ships whose items list them.`
