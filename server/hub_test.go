@@ -27,6 +27,7 @@ func testPipeline(t *testing.T) *Pipeline {
 	anonAreaLimit, personalAreaLimit = newLimiter("area", anonAreaLimit.max), newLimiter("area", personalAreaLimit.max)
 	tokenAreaLimit = newLimiter("area", tokenAreaLimit.max)
 	anonTrackLimit = newLimiter("track", anonTrackLimit.max)
+	historyLimit, tokenHistoryLimit = newLimiter("history", historyLimit.max), newLimiter("history", tokenHistoryLimit.max)
 	tileLimit = newLimiter("tiles", tileLimit.max)
 	subscriptionLogLimit = newLimiter("subscription_log", subscriptionLogLimit.max)
 	distinctTiles, distinctBoxes = newDistinctBudget("tiles", distinctTiles.max), newDistinctBudget("boxes", distinctBoxes.max)
