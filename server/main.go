@@ -91,6 +91,7 @@ func main() {
 	p := newPipeline(arch)
 	p.auth.startEntitlements()
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
+	p.trackUsage = p.access.dir != "" && os.Getenv("ACCESS_TRACK_USAGE") == "1"
 	if _, err := os.Stat("access"); p.access.dir == "" && err == nil && os.Getenv("ACCESS_DIR") == "" {
 		log.Printf("keeping no access log, and ./access holds hours nothing will delete: set ACCESS_DIR=access to keep sweeping them, or remove the directory")
 	}

@@ -463,6 +463,11 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		noteAttribution(attribution, src)
 	}
 	setContentLocation(w, location)
+	if p.trackUsage && r.Method == http.MethodGet {
+		if note, ok := r.Context().Value(accessNoteKey{}).(*accessNote); ok {
+			note.track = p.measureTrack(cl, q, s, now)
+		}
+	}
 	if format == "gpx" {
 		w.Header().Set("Content-Type", "application/gpx+xml")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%d.gpx"`, q.mmsi))

@@ -296,6 +296,23 @@ DMA (`DMA`) is the Danish Maritime Authority's archive: every report its shore s
 
 `/metrics` reports each archive's newest day loaded, 0 until one has, files loaded and failed, checks that failed before any file, such as a listing that stalled, and rows.
 
+## Track usage
+
+Set `ACCESS_TRACK_USAGE=1` alongside the private access log to measure completed HTTP GET track responses. Restart to change the setting. Unset by default. With no access log the setting does nothing. The observer uses the same bounded queue, private storage and 90-day retention as the access log. Leave it off if the files are shared. It has no effect on access limits.
+
+A successful GeoJSON or GPX request adds a `track` object. The vessel and, when a fresh entitlement feed links the key to an account, owner are separate keyed pseudonyms derived with the station salt. Rotating the salt breaks continuity. The surrounding private access line still contains the usual subject and path. Restrict raw files and derived reports to operators.
+
+- `first_day` is the UTC day since 1970-01-01 of the normalized start. `searched` counts UTC dates touched by the older part of the inclusive request. `populated` lists older UTC day numbers actually present after filtering and the page limit. Empty lists are omitted. A point exactly 48 hours old counts as recent. The separate rate limiter has clock slack.
+- `points` counts the entire page, `older_points` its older portion. `step_ms` records the effective interval, or the underlying read step for `simplified` tracks. `more` flags truncation. A failed or short application write sets `incomplete`. Even a complete write cannot confirm client receipt.
+
+Run from `server/` against a private directory of hourly files for a single UTC day. Use a fresh in-memory DuckDB process and supply each file once.
+
+```sh
+rtk duckdb -no-agent -csv :memory: -cmd "SET VARIABLE access_files='/private/path/to/day/*.gz'" ".read ../analysis/track-usage.sql"
+```
+
+Check for all expected hours, stable salt and no increase in `aiscast_access_dropped_total` before interpreting totals. The report groups by completion date. It counts repeats per call and unions older dates per owner and vessel across keys. Anonymous and unmapped traffic has no per-owner distinct totals. Failed writes and unmeasured HTTP 200s are excluded from delivery counts. Check these separately during rollout. The report cannot distinguish deliberate repeats from retries or account for lost log lines, MCP or streams. Do not use it to bill customers.
+
 ## Access log
 
 Every HTTP request is one JSON line in the access log, written when the response finishes, so a stream is logged when it closes, and one still open when the server stops is not. Each subscription a stream accepts is also a line of its own, written as it starts ([below](#subscriptions)). With `ACCESS_DIR` set, lines go into hourly gzip files under it and upload to `access/v1/YYYY/MM/DD/HH.gz` in `ACCESS_BUCKET`, through the same rotation and disk sweep as the archive. It is a private bucket of its own and never the archive's, because the raw archive is meant to become publicly mirrorable and R2 makes a whole bucket public at once. Its keys have the shape of raw hours, so `aiscast replay` skips `access/` by name if a copy ever lands beside the raw archive.

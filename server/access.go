@@ -27,6 +27,8 @@ import (
 // accessLine is one request. Stream routes log when the stream closes, so ms is how long it stayed open; each
 // subscription a stream accepts is a line of its own, with subscribeSuffix on its route.
 type accessLine struct {
+	Track *trackUsage `json:"track,omitempty"`
+
 	T         string  `json:"t"`            // when the response finished or the subscription started, UTC
 	ID        string  `json:"id,omitempty"` // Caddy's request id, also in its access log
 	Method    string  `json:"method"`
@@ -54,6 +56,7 @@ type accessLine struct {
 
 // accessNote collects what the handler learns about a request's caller, for its access line.
 type accessNote struct {
+	track     *trackUsage
 	sub, role string
 	distinct  int
 }
@@ -101,7 +104,7 @@ func accessLineFor(r *http.Request, n *accessNote, route string, query url.Value
 		T: end.UTC().Format(time.RFC3339Nano), Method: r.Method, Route: route, Path: r.URL.Path, Query: vals.Encode(),
 		Status: status, Ms: float64(end.Sub(start).Microseconds()) / 1000, Bytes: bytes, Sub: n.sub, Role: n.role,
 		UA: r.Header.Get("User-Agent"), Origin: r.Header.Get("Origin"), Referer: stripQuery(r.Header.Get("Referer")),
-		Distinct: n.distinct,
+		Distinct: n.distinct, Track: n.track,
 	}
 	l.Path, l.Z = canonicalPath(r, route)
 	for _, s := range []*string{&l.Path, &l.Query, &l.UA, &l.Origin, &l.Referer} {
