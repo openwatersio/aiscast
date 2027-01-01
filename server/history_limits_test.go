@@ -524,3 +524,101 @@ func TestFreeReadThreads(t *testing.T) {
 		}
 	}
 }
+
+// The rules on free callers' older history meet one another: a request that any of them refuses opens no vessel
+// and leaves no turn, read or place held.
+func TestOlderHistoryRulesTogether(t *testing.T) {
+	t.Setenv("HISTORY_READS", "2")
+	synctest.Test(t, func(t *testing.T) {
+		p, token := oldTracks(t, 0, "ed25519:one")
+		ch := p.stubTracks()
+		one, ip, account := token("ed25519:one"), "192.0.2.1", trackWho("account", ownerA)
+		ctx := context.WithValue(context.WithValue(context.Background(), mcpClaimsKey{},
+			p.effective(mcpPtr(personalClaims("t", "ed25519:one", time.Now())), "")), mcpAddrKey{}, ip)
+		in := mcpTrackIn{MMSI: 257000001, From: time.Now().Add(-5 * 24 * time.Hour).UTC().Format(time.RFC3339)}
+		refused := func(name string, status int, want, who string, open int, age time.Duration) {
+			t.Helper()
+			tok := one
+			if who == "" { // no token
+				tok = ""
+			}
+			w := askTrack(p, tok, ip, "257000001", age)
+			if w.Code != status || !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%s: %d %s", name, w.Code, w.Body)
+			}
+			vessels, err := p.store.trackVesselsOf(account, time.Now())
+			if err != nil || len(vessels) != open {
+				t.Errorf("%s: %d vessels open, want %d: %v", name, len(vessels), open, err)
+			}
+			if len(p.trackVessels.reading) != 0 || ch.reads.Load() != 0 {
+				t.Errorf("%s: places held %v, %d reads", name, p.trackVessels.reading, ch.reads.Load())
+			}
+		}
+		age := 5 * 24 * time.Hour
+
+		refused("no account", 403, "needs a free Open Waters account", "", 0, 30*24*time.Hour)
+
+		release, _ := p.turns.take(context.Background(), "a:"+ip)
+		refused("the caller's turn taken", 429, "one older-history request at a time", "one", 0, age)
+		if _, _, err := p.mcpGetVesselTrack(ctx, nil, in); !errors.Is(err, errHistoryBusy) {
+			t.Errorf("MCP with the turn taken: %v", err)
+		}
+		release()
+
+		for range cap(p.historyReads) {
+			p.historyReads <- struct{}{}
+		}
+		refused("every read busy", 503, "all are in use", "one", 0, age)
+		if _, _, err := p.mcpGetVesselTrack(ctx, nil, in); !errors.Is(err, errHistoryFull) {
+			t.Errorf("MCP with every read busy: %v", err)
+		}
+		if len(p.turns.m) != 0 || len(p.trackVessels.reading) != 0 {
+			t.Errorf("after busy refusals: %d turns, places %v", len(p.turns.m), p.trackVessels.reading)
+		}
+
+		historyLimit = newLimiter("history", historyPerMinute)
+		for range historyPerMinute {
+			historyLimit.check(ip, historyLimit.max)
+		}
+		refused("12 a minute spent", 429, "12 older-history requests a minute", "one", 0, age)
+
+		// With the vessels used up, the refusal comes at once, without waiting for a turn or a read.
+		historyLimit, tokenHistoryLimit = newLimiter("history", historyPerMinute), newLimiter("history", historyPerMinute)
+		for i := range trackVesselsFree {
+			if err := p.store.openTrackVessel([]string{account}, 258000001+uint32(i), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := time.Now()
+		refused("the vessels used up", 429, "history limit:", "one", trackVesselsFree, age)
+		if waited := time.Since(start); waited != 0 {
+			t.Errorf("a request past the vessel limit waited %v", waited)
+		}
+	})
+}
+
+// A plan is not on the free limits whatever a request names: a plan by MMSI only admits no box, and a stray bbox
+// must not put a paying customer on the token's own allowance.
+func TestOlderHistoryPlanNamingABox(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, token := oldTracks(t, 0)
+		p.stubTracks()
+		setFeed(t, p, fleetFeed(3, "ed25519:plan"), time.Now())
+		for range cap(p.historyReads) {
+			p.historyReads <- struct{}{}
+		}
+		release, _ := p.turns.take(context.Background(), "a:192.0.2.1")
+		defer release()
+		for _, age := range []time.Duration{5 * 24 * time.Hour, 30 * 24 * time.Hour} {
+			from := time.Now().Add(-age).UTC().Format(time.RFC3339)
+			for i := range 2 * historyPerMinute {
+				r := reqFrom("GET", "/v1/vessels/257000001/track?bbox=0,0,1,1&from="+from, "192.0.2.1", token("ed25519:plan"))
+				w := httptest.NewRecorder()
+				httpHandler(p).ServeHTTP(w, r)
+				if w.Code != 200 {
+					t.Fatalf("request %d, %v back: %d %s", i, age, w.Code, w.Body)
+				}
+			}
+		}
+	})
+}

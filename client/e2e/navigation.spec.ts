@@ -203,3 +203,40 @@ test("the bar takes the page's title once the large title scrolls under its butt
   await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
   await expect(barTitle).toHaveAttribute("aria-hidden", "false");
 });
+
+test("a track the API keeps for accounts asks the reader to sign in, then loads with the account's token", async ({ page }) => {
+  const { mmsi, name } = await namedVessel();
+  const track = {
+    type: "Feature",
+    geometry: null,
+    properties: { mmsi, points: 0, from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", truncated: false, times: [], sog: [] },
+  };
+  const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization" };
+  await page.route(/\/v1\/vessels\/\d+\/track\?/, (route) => {
+    const old = Date.now() - Date.parse(new URL(route.request().url()).searchParams.get("from")!) > 8 * 24 * 3600e3;
+    const member = route.request().headers()["authorization"] === "Bearer from-the-account";
+    return old && !member ? route.fulfill({ status: 403, headers, body: "needs an account" }) : route.fulfill({ headers, json: track });
+  });
+  await page.goto(`/ais${vesselPath(mmsi, name)}`);
+  await expect(page.getByText("Not heard in the last 24 hours.")).toBeVisible();
+  await page.getByRole("button", { name: "Last 24 hours" }).click();
+  await page.getByRole("menuitemradio", { name: "Last 30 days" }).click();
+  await expect(page.getByText("Tracks older than 7 days need a free account.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sign in and create an API token" })).toHaveAttribute("href", "https://openwaters.io/account/ais/tokens");
+  await expect(page.getByRole("link", { name: "Download GPX" })).toBeHidden();
+
+  // What the account page does in another tab.
+  await page.evaluate(() => localStorage.setItem("aiscast.token", JSON.stringify({ token: "from-the-account" })));
+  await page.getByRole("button", { name: "try again" }).click();
+  await expect(page.getByText("Not heard in the last 30 days.")).toBeVisible();
+});
+
+test("a visitor out of older tracks is told what the limit is", async ({ page }) => {
+  await page.route(/\/v1\/vessels\/\d+\/track\?/, (route) =>
+    route.fulfill({ status: 429, headers: { "access-control-allow-origin": "*" }, body: "history limit: 100 different vessels in 30 days" }),
+  );
+  const { mmsi, name } = await namedVessel();
+  await page.goto(`/ais${vesselPath(mmsi, name)}`);
+  await expect(page.getByText("tracks older than 48 hours for 100 vessels in 30 days")).toBeVisible();
+  await expect(page.getByRole("link", { name: "compare plans" })).toHaveAttribute("href", "https://openwaters.io/ais/pricing/");
+});

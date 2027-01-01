@@ -236,7 +236,7 @@ func TestTrackTierCap(t *testing.T) {
 	}
 }
 
-func TestTrackHistoryIsOpenToEveryTier(t *testing.T) {
+func TestTrackHistoryPast48Hours(t *testing.T) {
 	p, ch := trackPipeline(t)
 	old := time.Now().Add(-3 * 24 * time.Hour).Truncate(time.Second)
 	v := newVessel()

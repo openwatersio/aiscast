@@ -140,7 +140,7 @@ groups:
           description: More than 1.4 times the average from 24 to 48 hours ago, which usually means a new heavy poller. VesselsLatencyHigh and the CPU alerts cover slow growth. Rate-limit refusals (429) are left out, since a refused poller that retries without backing off costs little and would otherwise hold this alert open; the dashboard shows refusals by limit. Check latency, 5xxs, CPU, and the Caddy log before taking action. A customer belongs on a stream; an abuser gets revoked.
 
       - alert: RateLimitedHigh
-        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track|history|history_busy|history_reads"}[5m])) > 5
+        expr: sum(rate(aiscast_limit_refusals_total{limit!~"area|track|track_vessels|history|history_busy|history_reads"}[5m])) > 5
         for: 10m
         labels: {severity: warning}
         annotations:
@@ -216,8 +216,10 @@ groups:
           summary: aiscast refused its entitlement feed settings
           description: ACCOUNT_ISSUER_PUBKEY, ENTITLEMENTS_URL or ENTITLEMENTS_TOKEN in /etc/aiscast.env is set but invalid, so no feed is polled, paid plans and accounts do not apply, and subscription tokens are refused. journalctl -u aiscast | grep -E 'ACCOUNT_ISSUER_PUBKEY|entitlements' shows the refusal. The issuer key must be valid and distinct from the other issuers, the URL HTTPS with a host and no user, and the token set.
 
+      # Without AISHub, 14,500 to 17,200 vessels are heard in any half hour (2026-12-24 to 30), and 7,800 to 10,500
+      # without the volunteer stations too. AISHubSilent and UpstreamSilent cover a single feed that stops.
       - alert: VesselsCachedLow
-        expr: aiscast_vessels < 30000
+        expr: aiscast_vessels < 12000
         for: 10m
         labels: {severity: warning}
         annotations:
