@@ -248,11 +248,20 @@ func TestTrackUsageMinutesAndMCP(t *testing.T) {
 	}
 	get(t, p, "/v1/vessels/257000001/track?interval=1m&limit=1&from="+from+"&key="+tok)
 	post(httptest.NewRecorder(), "["+call(257000001)+","+call(999999999)+"]")
-	post(httptest.NewRecorder(), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_coverage","arguments":{}}}`)
+	const coverage = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_coverage","arguments":{}}}`
+	post(httptest.NewRecorder(), coverage)
 	post(cutTrackWrite{httptest.NewRecorder()}, call(257000001))
+	invalid := strings.Replace(call(257000002), `"limit":1`, `"limit":"bad"`, 1)
+	mixed := httptest.NewRecorder()
+	post(mixed, "["+invalid+","+call(999999999)+","+call(257000001)+"]")
+	if mixed.Code != 200 || strings.Count(mixed.Body.String(), `"isError":true`) != 2 {
+		t.Fatalf("mixed batch: %d %s", mixed.Code, mixed.Body)
+	}
 
+	post(httptest.NewRecorder(), invalid)
+	post(httptest.NewRecorder(), "["+invalid+","+coverage+"]")
 	lines, raw := readAccess(t, p, dir)
-	if len(lines) != 6 || lines[0].MCPTracks != nil || lines[0].TrackOwner != "" || strings.Contains(raw, "59.9") {
+	if len(lines) != 9 || lines[0].MCPTracks != nil || lines[0].TrackOwner != "" || strings.Contains(raw, "59.9") {
 		t.Fatalf("%d lines: %s", len(lines), raw)
 	}
 	owner := usageID("owner", ownerA)
@@ -279,6 +288,18 @@ func TestTrackUsageMinutesAndMCP(t *testing.T) {
 	}
 	if cut := lines[5].MCPTracks; len(cut) != 1 || !cut[0].Incomplete {
 		t.Fatalf("cut short: %+v", cut)
+	}
+	calls := lines[6].MCPTracks
+	if len(calls) != 3 || lines[6].TrackOwner != owner {
+		t.Fatalf("mixed batch: %+v", lines[6])
+	}
+	if delivered := slices.DeleteFunc(calls, func(u *trackUsage) bool { return u == nil }); len(delivered) != 1 || delivered[0].Vessel != mcp.MCPTracks[0].Vessel {
+		t.Fatalf("delivered: %+v", delivered)
+	}
+	for _, rejected := range lines[7:] {
+		if rejected.Status != 200 || rejected.TrackOwner != owner || len(rejected.MCPTracks) != 1 || rejected.MCPTracks[0] != nil {
+			t.Fatalf("schema rejection: %+v", rejected)
+		}
 	}
 }
 

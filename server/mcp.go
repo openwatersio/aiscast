@@ -118,6 +118,26 @@ func (p *Pipeline) mcpCharge(ctx context.Context, cl *Claims, pick func(*Claims)
 
 func mcpPtr[T any](v T) *T { return &v }
 
+type mcpTrackKey struct{}
+
+// The SDK can reject arguments before the typed handler runs. Give each call
+// its own measurement, even when several calls share one HTTP request.
+func (p *Pipeline) measureMCPTrack(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		call, ok := req.(*mcp.CallToolRequest)
+		if !p.trackUsage || !ok || call.Params == nil || call.Params.Name != "get_vessel_track" {
+			return next(ctx, method, req)
+		}
+		var usage *trackUsage
+		result, err := next(context.WithValue(ctx, mcpTrackKey{}, &usage), method, req)
+		if reply, ok := result.(*mcp.CallToolResult); err != nil || !ok || reply == nil || reply.IsError {
+			usage = nil
+		}
+		p.noteMCPTrack(ctx, usage)
+		return result, err
+	}
+}
+
 func newMCPService(p *Pipeline) *mcpService {
 	// These tools only read network data; explicit hints let clients run them without per-call confirmation.
 	ro := func(title string) *mcp.ToolAnnotations {
@@ -148,6 +168,7 @@ func newMCPService(p *Pipeline) *mcpService {
 	mcp.AddTool(s, &mcp.Tool{Name: "get_coverage", Title: "Coverage and sources", Annotations: ro("Coverage and sources"),
 		Description: "Where Open Waters AIS is hearing AIS right now: sources with their current delay, stations, freshness, and vessel counts. A bounding box adds the stations whose coverage overlaps that area and a count of vessels in it. A station ID adds statistics for that station. Vessel counts cover the last 30 minutes; max_age widens them, to 7d for the last week or all for every vessel the network has heard. An area without reports may have gaps in coverage."},
 		p.mcpGetCoverage)
+	s.AddReceivingMiddleware(p.measureMCPTrack)
 	return &mcpService{srv: s, http: mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{
 		Stateless:           true, // no session state, and the mode the 2026-07-28 protocol revision requires
 		JSONResponse:        true, // nothing here streams, and plain JSON suits curl, proxies, and logs

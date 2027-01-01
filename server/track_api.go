@@ -650,8 +650,6 @@ type mcpTrack struct {
 }
 
 func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest, in mcpTrackIn) (*mcp.CallToolResult, mcpTrack, error) {
-	var usage *trackUsage // stays nil through every error return
-	defer func() { p.noteMCPTrack(ctx, usage) }()
 	now := time.Now()
 	from, to, _, msg := parseTrackRange(in.From, in.To, now)
 	pick := trackLimitFor
@@ -750,9 +748,9 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	for _, src := range pointSources(s.points) {
 		noteAttribution(out.Attribution, src)
 	}
-	if p.trackUsage {
+	if usage, ok := ctx.Value(mcpTrackKey{}).(**trackUsage); ok {
 		q.interval = interval
-		usage = measureTrack(q, s, now)
+		*usage = measureTrack(q, s, now)
 	}
 	return nil, out, nil
 }

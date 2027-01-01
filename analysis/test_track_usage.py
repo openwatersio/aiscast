@@ -73,6 +73,13 @@ class TrackReport(unittest.TestCase):
                                     older_vessels=1, unique_searched=3, unique_populated=2).items():
             self.assertEqual(row[field], str(expected), field)
 
+    def test_rejected_mcp_call(self):
+        self.write(1, route="/mcp", method="POST", track_owner="a", mcp_tracks=[None])
+        row = self.report()["a"]
+        for field, expected in dict(attempts=1, mcp_attempts=1, mcp_errors=1, completed=0,
+                                    mcp_completed=0, mcp_covered_minutes=0, mcp_returned_minutes=0).items():
+            self.assertEqual(row[field], str(expected), field)
+
     def test_minute_across_the_line(self):
         # A minute that starts before the line is older, though its one position is recent.
         self.write(1, track_owner="a", track=self.base | dict(
