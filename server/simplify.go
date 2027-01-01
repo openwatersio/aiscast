@@ -23,10 +23,11 @@ const shapeTolerance = 15.0
 // shape is a track as answered.
 type shape struct {
 	points     []trackPoint
-	more       bool    // positions were left out to fit the limit
-	simplified bool    // reduced by shape, not by interval
-	breaks     []int   // with simplified, indexes into points that start a segment after a silence
-	tolerance  float64 // with simplified, meters: shapeTolerance, or more when the limit forced it
+	more       bool        // positions were left out to fit the limit
+	simplified bool        // reduced by shape, not by interval
+	breaks     []int       // with simplified, indexes into points that start a segment after a silence
+	tolerance  float64     // with simplified, meters: shapeTolerance, or more when the limit forced it
+	cover      *trackCover // what the range holds, counted while track usage is on (track_usage.go)
 }
 
 // simplify reduces points, oldest first, to at most limit, keeping every position more than shapeTolerance off

@@ -21,12 +21,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // accessLine is one request. Stream routes log when the stream closes, so ms is how long it stayed open; each
 // subscription a stream accepts is a line of its own, with subscribeSuffix on its route.
 type accessLine struct {
+	TrackOwner string        `json:"track_owner,omitempty"`
+	Track      *trackUsage   `json:"track,omitempty"`
+	MCPTracks  []*trackUsage `json:"mcp_tracks,omitempty"` // one per get_vessel_track call, null for a call that answered an error
+
 	T         string  `json:"t"`            // when the response finished or the subscription started, UTC
 	ID        string  `json:"id,omitempty"` // Caddy's request id, also in its access log
 	Method    string  `json:"method"`
@@ -54,8 +59,13 @@ type accessLine struct {
 
 // accessNote collects what the handler learns about a request's caller, for its access line.
 type accessNote struct {
-	sub, role string
-	distinct  int
+	trackOwner string
+	track      *trackUsage
+	sub, role  string
+	distinct   int
+
+	mu        sync.Mutex // an MCP batch runs its calls at once
+	mcpTracks []*trackUsage
 }
 
 type accessNoteKey struct{}
@@ -101,7 +111,13 @@ func accessLineFor(r *http.Request, n *accessNote, route string, query url.Value
 		T: end.UTC().Format(time.RFC3339Nano), Method: r.Method, Route: route, Path: r.URL.Path, Query: vals.Encode(),
 		Status: status, Ms: float64(end.Sub(start).Microseconds()) / 1000, Bytes: bytes, Sub: n.sub, Role: n.role,
 		UA: r.Header.Get("User-Agent"), Origin: r.Header.Get("Origin"), Referer: stripQuery(r.Header.Get("Referer")),
-		Distinct: n.distinct,
+		Distinct: n.distinct, Track: n.track, TrackOwner: n.trackOwner,
+	}
+	n.mu.Lock()
+	l.MCPTracks = slices.Clone(n.mcpTracks)
+	n.mu.Unlock()
+	if route == "/mcp" && len(l.MCPTracks) == 0 {
+		l.TrackOwner = ""
 	}
 	l.Path, l.Z = canonicalPath(r, route)
 	for _, s := range []*string{&l.Path, &l.Query, &l.UA, &l.Origin, &l.Referer} {
@@ -260,11 +276,22 @@ func accessStoreFromEnv() *s3Client {
 // accessPrefix: its keys look like raw hours, so replay and the replay sync skip it by name.
 const accessPrefix = "access"
 
-// accessRetention: the bucket enforces it with a lifecycle rule, the sweep on disk without one.
+// accessRetention: the bucket enforces it with a lifecycle rule, the sweep enforces it on disk even during a bucket outage.
 const accessRetention = 90 * 24 * time.Hour
 
 // newAccessArchive is the archive writer configured for the access log: one file per hour, a line per request.
 func newAccessArchive(dir string, s3 *s3Client) *archive {
+	if dir != "" {
+		// Restrict the dedicated subtree, including hours staged before this upgrade.
+		root := filepath.Join(dir, accessPrefix)
+		ioFatal(os.MkdirAll(root, 0700))
+		info, err := os.Lstat(root)
+		ioFatal(err)
+		if !info.IsDir() {
+			log.Fatal("access log subtree must be a directory, not a symlink")
+		}
+		ioFatal(os.Chmod(root, 0700))
+	}
 	a := newArchive(dir, s3)
 	a.bare, a.keepFor, a.keepUnder = true, accessRetention, accessPrefix
 	a.keyFn = func(_ string, hour time.Time) string { return accessKey(hour) }

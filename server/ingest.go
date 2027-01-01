@@ -180,7 +180,7 @@ func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (l
 	return lines, receiver, true
 }
 
-// stationSalt keys the UDP station ids and the access log's client hashes. main replaces this random one with
+// stationSalt keys the UDP station ids and the access log’s client, track owner and vessel hashes. main replaces this random one with
 // STATION_SALT, or with the salt kept in a file, so the ids stay the same across restarts.
 var stationSalt = func() []byte {
 	b := make([]byte, 16)

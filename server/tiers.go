@@ -52,13 +52,19 @@ func personalClaims(kid, sub string, now time.Time) Claims {
 // which is never less than the token would have without an account. Claims effective already resolved are
 // returned as they are.
 func (p *Pipeline) effective(c *Claims, ip string) *Claims {
+	resolved, _ := p.effectiveWithOwner(c, ip)
+	return resolved
+}
+
+// Resolve the owner and allowances from one snapshot. A key can change hands during a history read.
+func (p *Pipeline) effectiveWithOwner(c *Claims, ip string) (*Claims, string) {
 	if c == nil || c.options != nil {
-		return c
+		return c, ""
 	}
 	own := p.ownTier(c, ip)
-	shared := p.sharedAllowances(own, time.Now())
+	shared, owner := p.sharedAllowances(own, time.Now())
 	if len(shared) == 0 {
-		return own
+		return own, owner
 	}
 	if own == c {
 		cp := *c
@@ -68,7 +74,7 @@ func (p *Pipeline) effective(c *Claims, ip string) *Claims {
 	for _, o := range opts {
 		o.options = opts
 	}
-	return own
+	return own, owner
 }
 
 // ownTier applies the earned feeder tier to a connection from ip: feeder limits and the raw feed when the
@@ -104,13 +110,13 @@ func (p *Pipeline) ownTier(c *Claims, ip string) *Claims {
 // keep their role, and with it publishing, and a personal token keeps its bbox and its own request limit when it
 // carries them. Only personal tokens and paid acct: tokens draw on an account: a peer already has no limits, a
 // feeder token only publishes, and a hand-issued partner token keeps the limits it carries.
-func (p *Pipeline) sharedAllowances(own *Claims, now time.Time) []*Claims {
+func (p *Pipeline) sharedAllowances(own *Claims, now time.Time) ([]*Claims, string) {
 	if p.auth == nil || p.auth.entitlements == nil || !(own.Role == "personal" || p.auth.isAccountToken(own)) {
-		return nil
+		return nil, ""
 	}
 	a := p.auth.entitlements.account(own.Sub, now)
 	if a == nil {
-		return nil
+		return nil, ""
 	}
 	base := Claims{Kid: own.Kid, Sub: own.Sub, Role: own.Role, Exp: own.Exp, Iat: own.Iat, CIDR: own.CIDR, UDP: own.UDP, UDPIDs: own.UDPIDs, BBox: own.BBox, RPM: own.RPM, Owner: a.id}
 	var out []*Claims
@@ -125,12 +131,13 @@ func (p *Pipeline) sharedAllowances(own *Claims, now time.Time) []*Claims {
 		e.Conns, e.Rate, e.Area, e.MMSIs = feederConns, feederRate, 0, feederMMSIs
 		out = append(out, &e)
 	}
-	return out
+	return out, a.id
 }
 
 // stillShared is whether the shared allowance cl uses still exists for its token, with the same limits.
 func (p *Pipeline) stillShared(cl *Claims) bool {
-	for _, o := range p.sharedAllowances(cl.ownAllowance(), time.Now()) {
+	options, _ := p.sharedAllowances(cl.ownAllowance(), time.Now())
+	for _, o := range options {
 		if o.Allowance == cl.Allowance && o.Owner == cl.Owner && o.Conns == cl.Conns && o.Rate == cl.Rate && o.Area == cl.Area && o.MMSIs == cl.MMSIs {
 			return true
 		}

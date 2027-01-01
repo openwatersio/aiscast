@@ -201,8 +201,9 @@ func (m *requestMetrics) observe(route string, status int, d time.Duration) {
 // statusWriter: Unwrap keeps WebSocket hijacking and SSE flushing working.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
-	bytes  int64
+	status     int
+	bytes      int64
+	shortWrite bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -218,6 +219,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	}
 	n, err := w.ResponseWriter.Write(b)
 	w.bytes += int64(n)
+	if err != nil || n != len(b) {
+		w.shortWrite = true
+	}
 	return n, err
 }
 

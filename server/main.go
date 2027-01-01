@@ -68,6 +68,9 @@ func main() {
 	if err := archiveOffConflict(); err != nil {
 		log.Fatal(err)
 	}
+	if err := checkStaging(archiveDir(), accessDir()); err != nil {
+		log.Fatal(err)
+	}
 	portHost := os.Getenv("STATION_UDP_HOST")
 	portLo, portHi, err := stationPortRange(portHost, env("STATION_UDP_PORTS", defaultStationPorts))
 	if err != nil {
@@ -91,6 +94,7 @@ func main() {
 	p := newPipeline(arch)
 	p.auth.startEntitlements()
 	p.access = newAccessArchive(accessDir(), accessStoreFromEnv())
+	p.trackUsage = trackUsageEnabled(p.access.dir)
 	if _, err := os.Stat("access"); p.access.dir == "" && err == nil && os.Getenv("ACCESS_DIR") == "" {
 		log.Printf("keeping no access log, and ./access holds hours nothing will delete: set ACCESS_DIR=access to keep sweeping them, or remove the directory")
 	}

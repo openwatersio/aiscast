@@ -275,10 +275,14 @@ func (p *Pipeline) readTrack(ctx context.Context, cl *Claims, addr string, q tra
 		}
 		ctx = chFreeRead(ctx)
 	}
+	ctx, cover := p.coverTrack(ctx, q.from, now)
 	if q.shape {
-		return p.trackShape(ctx, q.mmsi, q.from, q.to, q.limit, now)
+		s, step, err := p.trackShape(ctx, q.mmsi, q.from, q.to, q.limit, now)
+		s.cover = cover
+		return s, step, err
 	}
 	s, err := p.trackPoints(ctx, q.mmsi, q.from, q.to, q.interval, q.limit, now)
+	s.cover = cover
 	return s, q.interval, err
 }
 
@@ -463,6 +467,11 @@ func (p *Pipeline) serveTrack(w http.ResponseWriter, r *http.Request) {
 		noteAttribution(attribution, src)
 	}
 	setContentLocation(w, location)
+	if p.trackUsage && r.Method == http.MethodGet {
+		if note, ok := r.Context().Value(accessNoteKey{}).(*accessNote); ok {
+			note.track = measureTrack(q, s, now)
+		}
+	}
 	if format == "gpx" {
 		w.Header().Set("Content-Type", "application/gpx+xml")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%d.gpx"`, q.mmsi))
@@ -738,6 +747,10 @@ func (p *Pipeline) mcpGetVesselTrack(ctx context.Context, _ *mcp.CallToolRequest
 	}
 	for _, src := range pointSources(s.points) {
 		noteAttribution(out.Attribution, src)
+	}
+	if usage, ok := ctx.Value(mcpTrackKey{}).(**trackUsage); ok {
+		q.interval = interval
+		*usage = measureTrack(q, s, now)
 	}
 	return nil, out, nil
 }

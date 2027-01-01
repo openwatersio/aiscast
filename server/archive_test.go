@@ -333,3 +333,87 @@ func TestMainRefusesArchiveOffBesideClickHouse(t *testing.T) {
 		t.Fatalf("main exited %v, want the refusal:\n%s", err, out)
 	}
 }
+func TestAccessStagingPermissions(t *testing.T) {
+	dir := t.TempDir()
+	hour := time.Now().UTC().Truncate(time.Hour)
+	path := filepath.Join(dir, accessKey(hour))
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	a := newAccessArchive(dir, nil)
+	a.offer(Reception{RecvTime: hour, Body: "{}"})
+	a.shutdown()
+	for _, file := range []string{path, filepath.Join(dir, accessPrefix)} {
+		st, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm()&0077 != 0 {
+			t.Errorf("%s has mode %o", file, st.Mode().Perm())
+		}
+	}
+}
+
+func TestPrivateHoursStayOutOfRawSweep(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "old", accessKey(time.Now()))
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	store := &s3Client{endpoint: srv.URL, bucket: "b", region: "auto", accessKey: "k", secretKey: "s"}
+	(&archive{dir: root, s3: store}).sweep()
+	stale := time.Now().Add(-accessRetention - time.Hour)
+	if err := os.Chtimes(file, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	a := newAccessArchive(filepath.Join(root, "old"), store)
+	defer a.shutdown()
+	a.sweep()
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("expired private hour retained with a bucket")
+	}
+}
+
+func TestStagingOverlap(t *testing.T) {
+
+	dir := t.TempDir()
+	raw := filepath.Join(dir, "raw")
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(raw, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStaging(raw, filepath.Join(dir, "private")); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{raw, raw}, {raw, filepath.Join(alias, "access")}, {filepath.Join(raw, "other"), raw}} {
+		if err := checkStaging(pair[0], pair[1]); err == nil {
+			t.Errorf("accepted %v", pair)
+		}
+	}
+}
+
+func TestSweepLeavesMissingStagingAlone(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ARCHIVE_DIR", filepath.Join(dir, "raw"))
+	t.Setenv("ACCESS_DIR", filepath.Join(dir, "private"))
+	t.Setenv("R2_BUCKET", "")
+	t.Setenv("ACCESS_BUCKET", "")
+	runSweep()
+	if _, err := os.Stat(filepath.Join(dir, "private", accessPrefix)); !os.IsNotExist(err) {
+		t.Error("sweep created converter marker")
+	}
+}

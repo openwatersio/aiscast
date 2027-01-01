@@ -87,6 +87,7 @@ type Pipeline struct {
 	arch *archive
 	// access log: a line per HTTP request (access.go); no-op unless configured
 	access        *archive
+	trackUsage    bool
 	accessDropped atomic.Int64 // lines dropped because the writer fell behind
 	accessCapped  atomic.Int64 // subscriptions past subscriptionLogLimit
 	codec         *ais.Codec

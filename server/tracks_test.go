@@ -64,8 +64,11 @@ func (m *memCH) view(mmsi uint32, from, to time.Time) []trackPoint {
 	return own
 }
 
-func (m *memCH) history(_ context.Context, mmsi uint32, from, to time.Time, step time.Duration, limit int, _ time.Time) ([]trackPoint, error) {
+func (m *memCH) history(ctx context.Context, mmsi uint32, from, to time.Time, step time.Duration, limit int, _ time.Time) ([]trackPoint, error) {
 	out := m.view(mmsi, from, to)
+	if c, ok := ctx.Value(trackCoverKey{}).(*trackCover); ok { // as chConn counts, before the step and the limit
+		c.covered, c.counted = countMinutes(out, c.cutoff), true
+	}
 	if ms := step.Milliseconds(); ms > 0 {
 		kept, last := out[:0], int64(-1)
 		for _, pt := range out {

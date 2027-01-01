@@ -17,6 +17,7 @@ import (
 	"log"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -166,6 +167,11 @@ func chCellOf(lat6, lon6 string) string {
 	return strings.NewReplacer("lat6", lat6, "lon6", lon6).Replace(chCell)
 }
 
+// chMinute names, over the positions view, the row of positions_1m a position falls in: the minute its window
+// starts on, above its place. A ship moving has a window of a minute and no place; one still, 30 minutes and chCell.
+const chMinute = `bitShiftLeft(toUInt64(if(moving, intDiv(toUnixTimestamp64Milli(ts), 60000), intDiv(toUnixTimestamp64Milli(ts), 1800000) * 30)), 32)
+	+ if(moving, 0, toUInt64(` + chCell + `) + 1)`
+
 // chUsable is the condition every history read puts on receptions: copies the fold judged an impossible jump,
 // or whose clock put them a day or more before they arrived, are kept but never served.
 const chUsable = "NOT implausible AND NOT clock_bad"
@@ -188,7 +194,7 @@ const chUsable = "NOT implausible AND NOT clock_bad"
 // do the day again.
 func chPositionsView(legacy bool) string {
 	return `CREATE OR REPLACE VIEW {db}.positions AS
-	SELECT mmsi, f.1 AS ts, f.2 AS lat6, f.3 AS lon6, f.4 AS sog10, f.5 AS cog10, f.6 AS heading, f.7 AS navstat, f.8 AS source
+	SELECT mmsi, f.1 AS ts, f.2 AS lat6, f.3 AS lon6, f.4 AS sog10, f.5 AS cog10, f.6 AS heading, f.7 AS navstat, f.8 AS source, f.9 AS moving
 	FROM (` + chFirstCopies(legacy, `mmsi = {mmsi:UInt32}
 		  AND ts >= {from:DateTime64(3, 'UTC')} - INTERVAL 5 MINUTE AND ts <= {to:DateTime64(3, 'UTC')} + INTERVAL 5 MINUTE`) + `)
 	WHERE sent >= toUnixTimestamp64Milli({from:DateTime64(3, 'UTC')}) AND sent <= toUnixTimestamp64Milli({to:DateTime64(3, 'UTC')})`
@@ -523,6 +529,19 @@ func (c *chConn) legacy(ctx context.Context) (bool, error) {
 // in the range before it thins; a longer range reads positions_1m instead.
 const chFineSpan = 31 * 24 * time.Hour
 
+// chCountErrors are the ClickHouse errors counting can add to a read: an expression it does not take, such as the
+// view without moving that an older build leaves, and its memory. Others, such as overload, would fail again.
+var chCountErrors = []int32{
+	43,  // ILLEGAL_TYPE_OF_ARGUMENT
+	46,  // UNKNOWN_FUNCTION
+	47,  // UNKNOWN_IDENTIFIER
+	48,  // NOT_IMPLEMENTED
+	62,  // SYNTAX_ERROR
+	63,  // UNKNOWN_AGGREGATE_FUNCTION
+	184, // ILLEGAL_AGGREGATION
+	241, // MEMORY_LIMIT_EXCEEDED
+}
+
 // chTable is the table that answers a step, and its window: every position, through the positions view, for a
 // step under a minute over a range positions can group, and otherwise positions_1m, a window a minute wide. A
 // step of whole minutes reads positions_1m's minutes grouped by the step, so a vessel underway gets the same
@@ -541,22 +560,57 @@ func chTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.000
 // history reads the newest limit+1 positions, oldest first, so the caller can tell the limit cut the range.
 // Positions are thinned in the query by the same epoch buckets the caller thins by, a rollup's windows grouped
 // into the step, so the limit counts what the answer keeps and a long range never comes back whole.
+//
+// With a trackCover in ctx, the same query also counts the range's one-minute positions for it (track_usage.go),
+// before the step and the limit. Measurement must not fail an answer, so a counted read that fails in a way the
+// count can cause (chCountErrors) is read again without it.
 func (c *chConn) history(ctx context.Context, mmsi uint32, from, to time.Time, step time.Duration, limit int, now time.Time) ([]trackPoint, error) {
-	const row = "(ts, lat6, lon6, sog10, cog10, heading, navstat, source)"
+	cover, _ := ctx.Value(trackCoverKey{}).(*trackCover)
+	if cover != nil {
+		points, err := c.readHistory(ctx, cover, mmsi, from, to, step, limit, now)
+		var refused *clickhouse.Exception
+		if err == nil || ctx.Err() != nil || !errors.As(err, &refused) || !slices.Contains(chCountErrors, refused.Code) {
+			return points, err
+		}
+		log.Printf("tracks: counting a range: ClickHouse code %d", refused.Code) // its message quotes the query, vessel and all
+	}
+	return c.readHistory(ctx, nil, mmsi, from, to, step, limit, now)
+}
+
+func (c *chConn) readHistory(ctx context.Context, cover *trackCover, mmsi uint32, from, to time.Time, step time.Duration, limit int, now time.Time) ([]trackPoint, error) {
+	const row = "ts, lat6, lon6, sog10, cog10, heading, navstat, source"
+	const f = "f.1, f.2, f.3, f.4, f.5, f.6, f.7, f.8"
 	if step < time.Millisecond { // the caller's buckets are milliseconds; under one, it keeps every position
 		step = 0
 	}
 	table, window := chTable(from, to, step, now)
 	view := c.db + ".positions(mmsi = ?, from = ?, to = ?)"
+	// A window of positions_1m is older when it starts before the cutoff, so each falls on one side. cut is the
+	// first minute, since 1970, that starts at or after it.
+	var cut string
+	if cover != nil {
+		var minute int64
+		if !cover.cutoff.IsZero() {
+			minute = cover.cutoff.Add(time.Minute-1).Unix() / 60
+		}
+		cut = strconv.FormatInt(minute, 10)
+	}
 	var q string
 	var args []any
 	switch {
 	case window > 0:
 		// FINAL keeps one row per window where parts have not merged yet. A heartbeat's window is 30 minutes, so
 		// the slot bound reaches back to the start of the one from falls in, and rows are bounded by their own times.
-		q = "SELECT f.1, f.2, f.3, f.4, f.5, f.6, f.7, f.8 FROM (SELECT argMin(" + row + ", ts) AS f FROM " + c.db + "." + table +
-			" FINAL WHERE mmsi = ? AND slot >= ? AND slot <= ? AND ts >= ? AND ts <= ? GROUP BY intDiv(toUnixTimestamp64Milli(ts), ?))" +
-			" ORDER BY f.1 DESC LIMIT ?"
+		src := " FROM " + c.db + "." + table + " FINAL WHERE mmsi = ? AND slot >= ? AND slot <= ? AND ts >= ? AND ts <= ? GROUP BY intDiv(toUnixTimestamp64Milli(ts), ?)"
+		if cover == nil {
+			q = "SELECT " + f + " FROM (SELECT argMin((" + row + "), ts) AS f" + src + ")"
+		} else {
+			// Each row of positions_1m is one of the positions counted, and cell 0 is a ship moving.
+			q = "SELECT " + f + ", toBool(f.9), recent, older FROM (SELECT f, sum(r) OVER () AS recent, sum(o) OVER () AS older" +
+				" FROM (SELECT argMin((" + row + ", cell = 0), ts) AS f, countIf(intDiv(toUnixTimestamp(slot), 60) >= " + cut + ") AS r," +
+				" countIf(intDiv(toUnixTimestamp(slot), 60) < " + cut + ") AS o" + src + "))"
+		}
+		q += " ORDER BY f.1 DESC LIMIT ?"
 		// Minutes group into the step only when they divide it; otherwise each minute comes back alone, and the
 		// caller's thinning puts it in the step bucket of its own time.
 		group := window
@@ -565,11 +619,25 @@ func (c *chConn) history(ctx context.Context, mmsi uint32, from, to time.Time, s
 		}
 		args = []any{mmsi, from.UTC().Truncate(30 * time.Minute), to, from, to, group.Milliseconds(), limit + 1}
 	case step > 0:
-		q = "SELECT f.1, f.2, f.3, f.4, f.5, f.6, f.7, f.8 FROM (SELECT argMin(" + row + ", ts) AS f FROM " + view +
-			" GROUP BY intDiv(toUnixTimestamp64Milli(ts), ?)) ORDER BY f.1 DESC LIMIT ?"
+		src := " FROM " + view + " GROUP BY intDiv(toUnixTimestamp64Milli(ts), ?)"
+		if cover == nil {
+			q = "SELECT " + f + " FROM (SELECT argMin((" + row + "), ts) AS f" + src + ")"
+		} else {
+			// One of positions_1m's windows can span buckets, so the buckets hand up their windows to count once.
+			q = "SELECT " + f + ", f.9, recent, older FROM (SELECT f," +
+				" uniqExactArray(arrayFilter(m -> bitShiftRight(m, 32) >= " + cut + ", ms)) OVER () AS recent," +
+				" uniqExactArray(arrayFilter(m -> bitShiftRight(m, 32) < " + cut + ", ms)) OVER () AS older" +
+				" FROM (SELECT argMin((" + row + ", moving), ts) AS f, groupUniqArray(" + chMinute + ") AS ms" + src + "))"
+		}
+		q += " ORDER BY f.1 DESC LIMIT ?"
 		args = []any{mmsi, chTime(from), chTime(to), step.Milliseconds(), limit + 1}
 	default:
-		q = "SELECT ts, lat6, lon6, sog10, cog10, heading, navstat, source FROM " + view + " ORDER BY ts DESC LIMIT ?"
+		cols := row
+		if cover != nil {
+			start := "bitShiftRight(" + chMinute + ", 32)"
+			cols += ", moving, uniqExactIf(" + chMinute + ", " + start + " >= " + cut + ") OVER (), uniqExactIf(" + chMinute + ", " + start + " < " + cut + ") OVER ()"
+		}
+		q = "SELECT " + cols + " FROM " + view + " ORDER BY ts DESC LIMIT ?"
 		args = []any{mmsi, chTime(from), chTime(to), limit + 1}
 	}
 	rows, err := c.conn.Query(ctx, q, args...)
@@ -578,15 +646,28 @@ func (c *chConn) history(ctx context.Context, mmsi uint32, from, to time.Time, s
 	}
 	defer rows.Close()
 	var points []trackPoint
+	var recent, older uint64
 	for rows.Next() {
 		pt := trackPoint{mmsi: mmsi}
-		if err := rows.Scan(&pt.ts, &pt.lat6, &pt.lon6, &pt.sog10, &pt.cog10, &pt.heading, &pt.navStatus, &pt.source); err != nil {
+		moving := true
+		dest := []any{&pt.ts, &pt.lat6, &pt.lon6, &pt.sog10, &pt.cog10, &pt.heading, &pt.navStatus, &pt.source}
+		if cover != nil {
+			dest = append(dest, &moving, &recent, &older)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		pt.still = !moving
 		points = append(points, pt)
 	}
 	slices.Reverse(points)
-	return points, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if cover != nil {
+		cover.covered, cover.counted = trackMinutes{int(recent), int(older)}, true
+	}
+	return points, nil
 }
 
 func (c *chConn) insert(ctx context.Context, token string, points []trackPoint) error {

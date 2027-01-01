@@ -83,6 +83,10 @@ GRAFANA_URL=https://<stack>.grafana.net GRAFANA_TOKEN=<token> ALERT_EMAIL=<addre
 
 ## Access logs
 
+**Before deploying, even with measurement off**, check the effective paths. The server and standalone sweep refuse equal or nested staging roots and a symlink at `ACCESS_DIR/access`. Keep raw and private staging in separate, non-overlapping directories with no shared mounts or aliases. Startup and `aiscast sweep` check the roots. Before upgrading or rolling back, check that no prior private hours remain anywhere under raw staging. Older binaries may upload them. Check the raw bucket for misplaced hours if directories ever overlapped. The service restricts the private access/ subtree to mode 0700 and writes hours with 0600, including reopened hours. Keep those restrictions through rollback. Read staged logs only as the service user or a trusted administrator.
+
+Local access hours expire after 90 days even during a bucket outage. R2 lifecycle rules run from object upload. After a delayed upload, apply the same per-day expiry adjustment described below for converted hours to preserve the original deadline.
+
 Two logs record every request, and the request id joins them.
 
 - aiscast's access log, in its own private R2 bucket (`ACCESS_BUCKET`, `ais-access`) under `access/v1/YYYY/MM/DD/HH.gz`, kept 90 days. It must never share a bucket with the archive, which is meant to become public. Lines are personal data, since the hash key can recover an address from its /24, and the bucket keeps them 90 days. The bucket and its rule were made with wrangler, logged in to the Open Waters account:
