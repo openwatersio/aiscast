@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -249,10 +250,17 @@ func trackLimitFor(c *Claims) *limiter {
 	return nil
 }
 
+// freeHistory is whether the free tiers' limits on track history apply to c: nothing its token draws on is above
+// them. It is by every allowance, not the one this request was given: a plan by MMSI only admits no box, so a
+// stray bbox would otherwise put a paying customer on the token's own.
+func freeHistory(c *Claims) bool {
+	return c == nil || !slices.ContainsFunc(c.choices(), func(o *Claims) bool { return !lowTier(o) })
+}
+
 // historyLimitFor is trackLimitFor for a track that reaches older history (olderHistory): one budget for every
 // free caller at an address, nil from the feeder tier up.
 func historyLimitFor(c *Claims) *limiter {
-	if lowTier(c) {
+	if freeHistory(c) {
 		return historyLimit
 	}
 	return nil

@@ -114,6 +114,7 @@ func main() {
 				log.Printf("stations: %v; station names will not survive a restart", err)
 			}
 			go runForgetPortCallers(st.db)
+			go runTrackVessels(st)
 			if portHost != "" {
 				if p.ports, err = newStationPorts(portHost, portLo, portHi, st.db); err != nil {
 					log.Printf("station ports: %v", err)

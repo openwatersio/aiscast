@@ -2,10 +2,11 @@ import { ChevronDown, ChevronLeft, ChevronRight, Pause, Play } from "lucide-reac
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { speedAt } from "../lib/ais";
 import { cn } from "../lib/cn";
-import { publicApiBase, storedToken, trackPath } from "../lib/api";
+import { publicApiBase, storedToken, trackPath, type TrackFailure } from "../lib/api";
+import { ACCOUNT_TOKENS, PRICING } from "../lib/links";
 import { useLive } from "../lib/live";
 import { earlier, later, rangeBounds, rangeLabel, timeTicks, TRACK_RANGES, utcMoment, type TrackRange, type TrackSpan } from "../lib/trackRange";
-import type { LoadedTrack, TrackFailure } from "../lib/useTrack";
+import type { LoadedTrack } from "../lib/useTrack";
 import { IconButton } from "./ui/IconButton";
 import { Menu, MenuRadioGroup, MenuRadioItem } from "./ui/Menu";
 import { Section } from "./ui/Section";
@@ -13,6 +14,30 @@ import { Section } from "./ui/Section";
 // Replay covers the whole track in about this many steps, one every PLAY_TICK_MS.
 const PLAY_STEPS = 240;
 const PLAY_TICK_MS = 90;
+
+/** Why there is no track. An account made in another tab, or a moment ago, is in effect only once asked again. */
+function Failure({ why, onRetry }: { why: TrackFailure; onRetry(): void }) {
+  if (why === "unavailable") return <>The track is unavailable right now.</>;
+  const retry = (
+    <button type="button" className="text-accent hover:underline" onClick={onRetry}>
+      try again
+    </button>
+  );
+  if (why === "account") {
+    return (
+      <>
+        Tracks older than 7 days need a free account. <a href={ACCOUNT_TOKENS}>Sign in and create an API token</a>, wait a minute, then {retry}.
+      </>
+    );
+  }
+  return (
+    <>
+      The free tiers show tracks older than 48 hours for 100 vessels in 30 days, and those are used up. Without an account you share them with
+      everyone on your network: <a href={ACCOUNT_TOKENS}>sign in and create an API token</a> for 100 of your own, wait a minute, then {retry}. Or{" "}
+      <a href={PRICING}>compare plans</a>.
+    </>
+  );
+}
 
 /** A moment on this track, dated when the track is not simply the last day. */
 const momentOn = (track: LoadedTrack, t: number) => utcMoment(t, !track.live || track.to - track.from > 24 * 3600e3);
@@ -28,6 +53,7 @@ export function VesselTrack({
   track,
   loading,
   failure,
+  onRetry,
   range,
   firstSeen,
   onRangeChange,
@@ -36,6 +62,8 @@ export function VesselTrack({
   track: LoadedTrack | undefined;
   loading: boolean;
   failure: TrackFailure | undefined;
+  /** Asks for the same range again. */
+  onRetry(): void;
   range: TrackRange;
   /** The earliest the network heard the vessel, before which there is nothing to page back to. */
   firstSeen: number | undefined;
@@ -167,8 +195,8 @@ export function VesselTrack({
             ? "Loading…"
             : track && points === 1
               ? `Heard once, at ${momentOn(track, track.times[0]!)} UTC.`
-              : failure === "unavailable"
-                ? "The track is unavailable right now."
+              : failure
+                ? <Failure why={failure} onRetry={onRetry} />
                 : range.end == null
                   ? `Not heard in the ${label.toLowerCase()}.`
                   : "Not heard in this period."}
@@ -179,7 +207,7 @@ export function VesselTrack({
         <span>Times in UTC</span>
         {/* Until a track loads, a range ending now has no fixed bounds, and computing them would
             differ between the server's render and the browser's. */}
-        <GpxLink mmsi={mmsi} range={track ?? (range.end != null ? rangeBounds(range) : undefined)} />
+        {failure !== "account" && failure !== "vessels" && <GpxLink mmsi={mmsi} range={track ?? (range.end != null ? rangeBounds(range) : undefined)} />}
       </div>
     </Section>
   );
