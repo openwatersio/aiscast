@@ -120,7 +120,7 @@ func TestCatcherFullJSONIsCapturedOrWaived(t *testing.T) {
 	}
 }
 
-// aisstream answers our subscription with a confirmation that carries no data; it is not an
+// The archive holds aisstream's subscription confirmations, which carry no data; they are not an
 // unhandled record type.
 func TestAisstreamSubscriptionConfirmationIsNotUnmapped(t *testing.T) {
 	p := testPipeline(t)

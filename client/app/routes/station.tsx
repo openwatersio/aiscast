@@ -38,7 +38,7 @@ import { browserAuth, getStation, getStationCoverage, orUnavailable, type ApiAut
 import { cn } from "../lib/cn";
 import { serverEnv } from "../lib/context";
 import { useLive } from "../lib/live";
-import { AISSTREAM_STATUS, AISSTREAM_VS, TOKEN } from "../lib/links";
+import { AISSTREAM_ALTERNATIVES, AISSTREAM_VS, TOKEN } from "../lib/links";
 import { pageMeta, SITE } from "../lib/meta";
 import { shareLink } from "../lib/share";
 import type { BBox } from "../lib/stream";
@@ -166,13 +166,13 @@ function StationPage({ loaderData }: Pick<Route.ComponentProps, "loaderData">) {
   const own = st?.mmsi != null && st.name_from === "vessel" && st.name ? st.name : undefined;
   const [showAll, setShowAll] = useState(false);
 
-  // People searching for aisstream.io land here, most of them developers using its API or checking
-  // whether it is down; both have a page on the website. Keyed on the address rather than the station
+  // People searching for aisstream.io land here, most of them developers who used its API and need
+  // another source; both the comparison and the alternatives have a page on the website. Keyed on the address rather than the station
   // record, so the links stay up after 30 days of silence, when the server stops listing the station.
   const aisstream = id === "aisstream" && (
     <Prompt icon={ArrowLeftRight} href={AISSTREAM_VS} action="Compare the APIs" className="mt-5">
       An aisstream.io client works with Open Waters AIS once you change the hostname and use an{" "}
-      <a href={TOKEN}>Open Waters AIS token</a> as its APIKey. Whether aisstream.io is delivering right now is on its <a href={AISSTREAM_STATUS}>status page</a>.
+      <a href={TOKEN}>Open Waters AIS token</a> as its APIKey. aisstream.io has closed; see <a href={AISSTREAM_ALTERNATIVES}>the alternatives</a>.
     </Prompt>
   );
 

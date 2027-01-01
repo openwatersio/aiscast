@@ -9,9 +9,9 @@ export const ABOUT = `${WEBSITE}/ais/`;
 export const DEVELOPERS = `${WEBSITE}/api/ais/`;
 /** How to connect a receiver and check that it is contributing. */
 export const CONTRIBUTE = `${WEBSITE}/ais/contribute/`;
-/** For someone who arrived on the aisstream.io feed's station: the API comparison, and its live status and outages. */
+/** For someone who arrived on the aisstream.io feed's station: the API comparison, and what to use since it closed. */
 export const AISSTREAM_VS = `${WEBSITE}/ais/vs/aisstream/`;
-export const AISSTREAM_STATUS = `${WEBSITE}/ais/alternatives/aisstream/`;
+export const AISSTREAM_ALTERNATIVES = `${WEBSITE}/ais/alternatives/aisstream/`;
 /** Where a free personal token is issued. */
 export const TOKEN = `${WEBSITE}/ais/token/`;
 /** Where someone signs in and makes the API token this app then reads with. */

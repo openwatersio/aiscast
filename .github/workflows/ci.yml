@@ -82,8 +82,8 @@ jobs:
       # apply.sh's /health check proves only that the new process answers: /health fails after two
       # minutes without an event, and a fresh process starts that clock at boot, so it passes with none.
       # This check fails a deploy that leaves ingest stalled or thin. The rate is sampled every 30 s, so
-      # the first reading lands about a minute after the restart. Without AISHub the other feeds run
-      # near 100/s, so an AISHub outage during a deploy fails this too.
+      # the first reading lands about a minute after the restart. The feeds and stations other than
+      # AISHub deliver several times the threshold, so the check passes without it.
       - name: check events are flowing
         run: |
           deadline=$((SECONDS + 120))

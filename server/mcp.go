@@ -36,7 +36,7 @@ const (
 
 const mcpInstructions = `Open Waters AIS (https://openwaters.io/ais/) is the open AIS network: live vessel positions from government feeds, partner aggregates, and volunteer receivers, deduplicated into one picture.
 
-- Live terrestrial coverage is strongest in the Nordics and wherever volunteer receivers are; elsewhere positions come from partner aggregates, mostly AISHub, which runs about a minute behind. get_coverage reports each source's current delay, also published at https://ais.openwaters.io/v1/stats. A region without reports may have gaps in coverage.
+- Live terrestrial coverage is strongest in the Nordics and wherever volunteer receivers are. get_coverage reports each source and its current delay, also published at https://ais.openwaters.io/v1/stats. A region without reports may have gaps in coverage.
 - A position is the last one heard. find_vessels_in_area and find_vessels_near return vessels whose position was heard in the last 30 minutes. get_vessels and search_vessels_by_name also find vessels heard earlier, with the last position the network heard from them. Each row's position_at and position_age_s give the time and age of its position. seen and age_s give those of the last message of any kind, which can be static data heard long after the position.
 - Destination, ETA, draught, dimensions, call sign, and IMO come from a vessel's static data, which it sends every six minutes, so a vessel heard for the first time may lack them. Flag comes from the MMSI's maritime identification digits and is present when those are known. The ETA gives the month and day of the next expected arrival, without a year.
 - Anonymous calls may cover 100 square degrees and look up 10 vessels by MMSI per call. A free personal token from ` + mcpTokenURL + `, sent as an Authorization: Bearer header, raises that to 400 square degrees and 50 vessels. A tool says so when a call exceeds its limit, with how long until the limit allows it. A caller that keeps calling past a limit is refused every request for a penalty that grows with each repeat, from one minute to a day; the refusal gives the time left.
@@ -1125,8 +1125,7 @@ var sourceDescriptions = map[string]string{
 	"kystverket":   "Norwegian Coastal Administration open feed: the Norwegian coast, raw NMEA",
 	"barentswatch": "BarentsWatch: the Norwegian coast, offshore, and Svalbard, including satellite receivers",
 	"digitraffic":  "Fintraffic Digitraffic: the Finnish coast and lakes",
-	"aisstream":    "aisstream.io: worldwide aggregate, best effort",
-	"aishub":       "AISHub: worldwide aggregate snapshot and the network's largest source; about a minute behind, see delay",
+	"aishub":       "AISHub: worldwide aggregate snapshot; about a minute behind, see delay",
 	"udp":          "volunteer receivers sending raw NMEA over UDP, unauthenticated",
 	"mmsi":         "volunteer receivers identified by their own vessel's MMSI, unauthenticated",
 	"station":      "volunteer receivers and peers feeding with a token, over MQTT, HTTP, /v1/stream, or a UDP port of their own",
