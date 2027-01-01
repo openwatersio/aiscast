@@ -812,7 +812,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Vessels cached",
-      "description": "Below 30,000 for 10 minutes alerts.",
+      "description": "Below 12,000 for 10 minutes alerts.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
