@@ -142,7 +142,7 @@ jobs:
         working-directory: signalk-plugin
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version-file: mise.toml
           cache: npm
@@ -160,7 +160,7 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version-file: mise.toml
           cache: npm
@@ -181,7 +181,7 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version-file: mise.toml
           cache: npm
