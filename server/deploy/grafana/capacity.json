@@ -422,7 +422,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Network",
-      "description": "Bytes per second on non-loopback interfaces, split by host because each server has its own allowance. Sent is a conservative upper bound on billable egress: Hetzner includes 20 TB a month, then charges \u20ac1/TB, but does not bill same-zone or private-network traffic. An archive backfill shows as paired sent and received spikes. EgressHigh warns at 7 MB/s (18.75 TB in a 31-day month); EgressCritical marks the accepted fully billable 36.43 TB/month, \u20ac16.43 overage budget at 13.6 MB/s. Both apply to each host's 24-hour mean; separate alerts cover server capacity and health.",
+      "description": "Bytes per second on non-loopback interfaces, split by host because each server has its own allowance. Sent is a conservative upper bound on billable egress: Hetzner includes 20 TB a month, then charges \u20ac1/TB, but does not bill same-zone or private-network traffic. An archive backfill shows as paired sent and received spikes. EgressHigh warns at 7 MB/s (18.75 TB in a 31-day month); EgressCritical marks the accepted \u20ac30 overage budget at 18.66 MB/s (49.98 TB in a 31-day month, \u20ac29.98 if fully billable). Both apply to each host's 24-hour mean; separate alerts cover server capacity and health.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -513,7 +513,7 @@
                     },
                     {
                       "color": "red",
-                      "value": 13600000.0
+                      "value": 18660000.0
                     }
                   ]
                 }
