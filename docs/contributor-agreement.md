@@ -4,7 +4,7 @@ This agreement is between you and Open Water Software, LLC ("us"/"we"). You oper
 
 ## Summary
 
-You dedicate the data you share to the public domain. We publish the aggregate under an open license and keep it open, even if the project is sold. You confirm that the data is your station's own reception, apart from marked test reports. You can stop sharing at any time. Changes to this agreement arrive as public pull requests.
+You dedicate the data you share to the public domain. We publish the aggregate under an open license and keep it open, even if the project is sold. You confirm that the data is your station's own reception, apart from your own vessel's reports and marked test reports. You can stop sharing at any time. Changes to this agreement arrive as public pull requests.
 
 ## Your dedication
 
@@ -25,8 +25,14 @@ The dedication is permanent for data already released. If you stop sharing, we r
 
 We ask little of you, deliberately:
 
-1. Send only data that your station received over the air. Do not send fabricated traffic. Do not send replayed data or third-party feeds as your own reception. The one exception is test reports, described below.
+1. Send only data that your station received over the air. Do not send fabricated traffic. Do not send replayed data or third-party feeds as your own reception. There are two exceptions, described below: your own vessel's reports and test reports.
 2. You have the right to send the data to us. Reception and sharing of broadcast AIS is lawful in the jurisdictions that matter for this network. If your local law is different, you must check it yourself.
+
+## Your own vessel
+
+You may send reports of your own vessel, even though your station did not receive them over the air. They can come from your AIS transponder. Software can also build them from your GPS position and your vessel's details. Use your vessel's own MMSI and its real position.
+
+This exception covers only a vessel that you operate. It does not cover reports of other vessels from another network or service.
 
 ## Test reports
 
