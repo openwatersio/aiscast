@@ -84,8 +84,8 @@ func replayReaders(p *Pipeline, readers []*rawReader, to time.Time, each func() 
 
 // dispatch feeds one archived reception to the adapter that consumed it live. An envelope takes its station from
 // the line, which live archived as received: the source built back from the archive key turns every '/' in a
-// name into ':', so a station named with its own '/' would come back renamed. Only /v1/receive
-// parses AIS-catcher envelopes, archiving under http: (before station ids) or station:; UDP (udp:,
+// name into ':', so a station named with its own '/' would come back renamed. /v1/receive archives AIS-catcher envelopes under
+// http: (before station ids) or station:. MQTT JSON becomes the same frame under station:. UDP (udp:,
 // and mmsi: for a UDP sender named by its own ship) and /v1 publish (v1: before station ids) only
 // ever take lines. A /v1 publish line under station: carries the published mark; an unmarked
 // station: record predates it and falls back to parsing.
@@ -117,7 +117,7 @@ func dispatch(p *Pipeline, source string, rx Reception) error {
 		}
 	case strings.HasPrefix(source, "station:") && strings.HasPrefix(strings.TrimSpace(rx.Body), "{") &&
 		p.ingestCatcher(rx.Station, []byte(rx.Body), rx.RecvTime):
-		// an envelope posted to /v1/receive; station: also covers /v1 publish, so a record that does
+		// an HTTP envelope or a minimized MQTT message; station: also covers /v1 publish, so a record that does
 		// not parse as one is a publisher's line
 	default:
 		// NMEA lines, as UDP and /v1 publish deliver them. A line that only looks like JSON (UDP

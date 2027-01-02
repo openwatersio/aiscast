@@ -18,7 +18,7 @@ import (
 	nmea "github.com/adrianmo/go-nmea"
 )
 
-// Reception is one thing received, exactly as received. Immutable; archived before any processing.
+// Reception is the immutable archive unit. MQTT JSON is minimized before storage (ingestMQTTCatcher).
 type Reception struct {
 	Source     string // kystverket, station:<sub>, udp:<hash>, mmsi:<n>
 	Station    string // refined by TAG s: when present
@@ -83,8 +83,9 @@ func (s *subscriber) opened(c *Claims) {
 }
 
 type Pipeline struct {
-	taps atomic.Int32 // subscribers in subs that are not clients
-	arch *archive
+	receivers receivers
+	taps      atomic.Int32 // subscribers in subs that are not clients
+	arch      *archive
 	// access log: a line per HTTP request (access.go); no-op unless configured
 	access        *archive
 	trackUsage    bool
@@ -317,6 +318,10 @@ func addFragment(have []fragment, f fragment) []fragment {
 // message, a backlog too old to emit, and a report that is read and then dropped, a corrupt base station report
 // included, are not that.
 func (p *Pipeline) ingestLine(rx Reception) (undecoded bool) {
+	return p.ingestMeasured(rx, nil)
+}
+
+func (p *Pipeline) ingestMeasured(rx Reception, message *catcherMessage) (undecoded bool) {
 	line := strings.TrimSpace(rx.Body)
 	if line == "" {
 		return true
@@ -381,6 +386,11 @@ func (p *Pipeline) ingestLine(rx Reception) (undecoded bool) {
 		return true
 	}
 
+	// A multipart message reaches here only once, but a second station that
+	// heard the same transmission still gets its measurement before deduplication.
+	if message != nil {
+		p.receivers.record(rx.Source, vdm.Channel, rx.RecvTime, message)
+	}
 	t := rx.RecvTime
 	// A buffered line's past TAG time is taken beyond maxSkew: the replayAge check above has already
 	// vetted it, and falling back to receive time would compress a flushed backlog's last minute of

@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	nmea "github.com/adrianmo/go-nmea"
 	"github.com/coder/websocket"
 )
 
@@ -20,7 +22,7 @@ import (
 // batches on an interval with a one-second floor, and UDP is unauthenticated, so this is the realtime path
 // that carries station credit. The token travels as the CONNECT password (username ignored), or in the
 // request as on any /v1/stream socket; the token's `sub` is the station. Each PUBLISH payload is
-// newline-separated NMEA; topics are ignored. SUBSCRIBE is refused: a subscription would be a data-out path
+// newline-separated NMEA or AIS-catcher JSON; topics are ignored. SUBSCRIBE is refused: a subscription would be a data-out path
 // around every tier limit, and the JSON frames on this URL exist for reading. Hand-rolled rather than an
 // embedded broker, because the receive-only subset is a fixed header, a varint length, and five packet types.
 
@@ -317,6 +319,7 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 			}
 			now := time.Now()
 			fed := false
+		lines:
 			for _, line := range bytes.Split(f.b, []byte{'\n'}) {
 				if qos == 2 && redelivered {
 					break
@@ -327,6 +330,25 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 				if !publishLimit.allow(cl.Sub) {
 					p.refuse("publish", tierOf(cl))
 					break
+				}
+				if bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")) {
+					packet, valid := mqttCatcher(line)
+					if !valid {
+						p.stats.parseErr.Add(1)
+						continue
+					}
+					if packet != nil {
+						// The first sentence was charged above. Do not feed half a multipart report.
+						for range len(packet.NMEA) - 1 {
+							if !publishLimit.allow(cl.Sub) {
+								p.refuse("publish", tierOf(cl))
+								break lines
+							}
+						}
+						p.ingestMQTTCatcher(src, now, packet)
+						fed = true
+						continue
+					}
 				}
 				p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: string(line), Published: true})
 				fed = true
@@ -381,4 +403,65 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 			return
 		}
 	}
+}
+
+// AIS-catcher's JSON_NMEA and JSON_FULL are single messages. Take identity from
+// CONNECT and vessel data only from the checksummed sentences, never decoded keys.
+// Return nil,true for the old unsupported HTTP envelope: like other published
+// lines it has always been archived with a published mark and replayed as a line.
+func mqttCatcher(line []byte) (*catcherMessage, bool) {
+	var data struct {
+		catcherMessage
+		Class  string          `json:"class"`
+		Device string          `json:"device"`
+		Unix   json.RawMessage `json:"rxuxtime"`
+		Batch  json.RawMessage `json:"msgs"`
+	}
+	if json.Unmarshal(line, &data) != nil {
+		return nil, false
+	}
+	if len(data.Batch) > 0 && data.NMEA == nil {
+		return nil, true
+	}
+	if data.Class != "AIS" || data.Device != "AIS-catcher" || len(data.Batch) != 0 || len(data.NMEA) < 1 || len(data.NMEA) > 9 {
+		return nil, false
+	}
+	var first nmea.VDMVDO
+	for i, line := range data.NMEA {
+		if !strings.HasPrefix(line, "!") || strings.ContainsAny(line, "\r\n\t") {
+			return nil, false
+		}
+		s, err := nmea.Parse(line)
+		vdm, ok := s.(nmea.VDMVDO)
+		if err != nil || !ok || int(vdm.NumFragments) != len(data.NMEA) || int(vdm.FragmentNumber) != i+1 {
+			return nil, false
+		}
+		if i == 0 {
+			first = vdm
+		} else if first.Channel != vdm.Channel || first.Type != vdm.Type || first.MessageID != vdm.MessageID || first.TalkerID() != vdm.TalkerID() {
+			return nil, false
+		}
+	}
+	// JSON_NMEA has only Unix seconds. Reuse the HTTP timestamp representation
+	// so replay applies the same skew rules without changing old archive records.
+	if data.RxTime == "" && len(data.Unix) > 0 {
+		var secs float64
+		if json.Unmarshal(data.Unix, &secs) == nil && secs > 0 && secs < 253402300800 {
+			data.RxTime = time.Unix(int64(secs), int64((secs-float64(int64(secs)))*1e9)).UTC().Format("20060102150405.999999999")
+		}
+	}
+	if _, err := time.Parse("20060102150405", data.RxTime); err != nil {
+		data.RxTime = ""
+	}
+	return &data.catcherMessage, true
+}
+
+func (p *Pipeline) ingestMQTTCatcher(src string, now time.Time, msg *catcherMessage) {
+	// Store a minimal one-message HTTP batch for the existing replay adapter.
+	// Identification fields, including free-form USB product names, stay out of
+	// long-term MQTT storage. Live ingest alone sees the receiver's readings.
+	env := jsonaiscatcher{Msgs: []catcherMessage{{NMEA: msg.NMEA, RxTime: msg.RxTime}}}
+	body, _ := json.Marshal(env) // only strings and unpopulated RawMessage fields
+	env.Msgs[0] = *msg
+	p.ingestCatcherBatch(src, body, now, env)
 }
