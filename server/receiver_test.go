@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +29,13 @@ func TestReceiverMQTTReplay(t *testing.T) {
 	m.send(mqttConnect, 0, connectPacket("x", "anything"))
 	m.expect(mqttConnack)
 	ts := time.Now().Add(-3 * time.Second).Unix()
+	m.send(mqttPublish, 0, publishPacket("ais/data", 0, `{
+ "hardware":"serial",
+ "msgs":[]
+}`))
+	m.send(mqttPublish, 0, publishPacket("ais/data", 0, `[{"hardware":"serial"}]`))
+	m.send(mqttPublish, 0, publishPacket("ais/data", 0, `{"msgs":[],"uuid":"secret"}`))
+	m.send(mqttPublish, 0, publishPacket("ais/data", 0, "[\n"+fmt.Sprintf(radioJSON, ts)+"\n]"))
 	m.send(mqttPublish, 4, publishPacket("ais/data", 1, fmt.Sprintf(radioJSON, ts)+"\r\n"))
 	m.expect(mqttPubrec)
 	m.send(mqttPublish, 12, publishPacket("ais/data", 1, fmt.Sprintf(radioJSON, ts)))
@@ -79,10 +88,22 @@ func TestReceiverMQTTReplay(t *testing.T) {
 	}
 }
 
+func TestReceiverClockStep(t *testing.T) {
+	var r receivers
+	now := time.Now().UTC().Truncate(time.Hour)
+	for _, ts := range []time.Time{now, now.Add(time.Hour), now} {
+		r.record("station:a", "A", ts, &catcherObservation{})
+	}
+	rows := r.bySource["station:a"].Hours
+	if len(rows) != 1 || rows[0].Messages != 2 || !rows[0].From.Equal(now) {
+		t.Fatalf("out-of-order hours: %+v", rows)
+	}
+}
+
 func TestReceiverInvalidMessages(t *testing.T) {
 	single := fmt.Sprintf(radioJSON, 1)
 	for _, bad := range []string{
-		"{", `{"class":"AIS","device":"AIS-catcher","nmea":[]}`,
+		"{", `{"msgs":null}`, `{"msgs":[],"uuid":"secret"}`, `{"msgs":1}`, `{"class":"AIS","device":"AIS-catcher","nmea":[]}`,
 		strings.Replace(single, "AIS-catcher", "other", 1),
 		strings.Replace(single, `"AIS"`, `"TPV"`, 1),
 		strings.Replace(single, "*23", "*00", 1),
@@ -115,7 +136,7 @@ func TestReceiverReport(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	if w := get(token("one", "personal")); w.Code != 200 || w.Body.String() != `{"hours":[]}` {
+	if w := get(token("one", "personal")); w.Code != 200 || w.Body.String() != `{"mqtt_json":true,"hours":[]}` {
 		t.Fatalf("report before first publish: %d %s", w.Code, w.Body)
 	}
 	probe := httptest.NewRequest("OPTIONS", "/v1/receiver", nil)
@@ -148,7 +169,7 @@ func TestReceiverReport(t *testing.T) {
 			t.Fatalf("unauthorized: %d %s", w.Code, w.Body)
 		}
 	}
-	if w := get(token("other", "personal")); w.Code != 200 || w.Body.String() != `{"hours":[]}` {
+	if w := get(token("other", "personal")); w.Code != 200 || w.Body.String() != `{"mqtt_json":true,"hours":[]}` {
 		t.Errorf("another station: %d %s", w.Code, w.Body)
 	}
 	p.receivers.prune(now.Truncate(time.Hour).Add(24 * time.Hour))
@@ -173,5 +194,216 @@ func TestReceiverMultipartLimit(t *testing.T) {
 	m.expect(mqttPuback)
 	if len(p.pending) != 0 || p.stats.events.Load() != 0 || len(p.receivers.bySource) > 0 {
 		t.Fatal("a partial over-budget message reached the pipeline")
+	}
+}
+
+func TestReceiverJSONIsolation(t *testing.T) {
+	const source = "station:."
+	now := time.Now().UTC()
+	m, ok := mqttCatcher([]byte(multipartJSON))
+	if !ok {
+		t.Fatal("bad fixture")
+	}
+	want := testPipeline(t)
+	sub := want.subscribe()
+	want.ingestMQTTCatcher(source, now, m)
+	first := <-sub.ch
+	p := testPipeline(t)
+	p.arch = newArchive(t.TempDir(), nil)
+	old := Reception{Source: source, Station: source, RecvTime: now, Body: "!AIVDM,2,1,9,B,53GQrVH2HFaLD4Hv221@4h5HE86222222222220l1P;4840Ht0000000,0*17", Published: true}
+	p.Ingest(old)
+	if len(p.pending) != 1 {
+		t.Fatal("expected unfinished message")
+	}
+	http := testPipeline(t)
+	http.Ingest(old)
+	httpEvents := http.subscribe()
+	batch := jsonaiscatcher{Msgs: []catcherMessage{{NMEA: []string{m.NMEA[0] + "\r\n", m.NMEA[1] + "\r\n"}}}}
+	raw, _ := json.Marshal(batch)
+	if !http.ingestCatcher(source, raw, now.Add(time.Millisecond)) {
+		t.Fatal("bad HTTP fixture")
+	}
+	live := p.subscribe()
+	p.ingestMQTTCatcher(source, now.Add(time.Millisecond), m)
+	p.closeArchives()
+	rp := testPipeline(t)
+	rp.receivers = nil
+	replayed := rp.subscribe()
+	for _, r := range allReaders(t, p.arch.dir) {
+		for r.next() {
+			if err := dispatch(rp, r.source, r.cur); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, sub := range []*subscriber{live, replayed, httpEvents} {
+		select {
+		case ev := <-sub.ch:
+			if ev.ID != first.ID || ev.MMSI != first.MMSI || ev.Station != source || len(ev.Sentences) != 2 || ev.Sentences[0] != m.NMEA[0] || ev.Sentences[1] != m.NMEA[1] {
+				t.Fatalf("bad assembly: %+v", ev)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing event")
+		}
+	}
+}
+
+func TestReceiverModerationAndTime(t *testing.T) {
+	now := time.Now().UTC()
+	for _, blocked := range []bool{false, true} {
+		p := testPipeline(t)
+		p.blocked = map[string]bool{"station:s": blocked}
+		sub := p.subscribe()
+		s := strings.Replace(fmt.Sprintf(radioJSON, now.Unix()), sentence, "!AIVDM,1,1,,2,13HOI:0P0000VOHLCnHQKwvL05Ip,0*50", 1)
+		s = strings.Replace(s, `"rxuxtime":`, `"rxtime":"16000101000000","rxuxtime":`, 1)
+		m, ok := mqttCatcher([]byte(s))
+		if !ok {
+			t.Fatal("bad fixture")
+		}
+		p.ingestMQTTCatcher("station:s", now, m)
+		if blocked {
+			if len(p.receivers.bySource) != 0 || p.stats.blocked.Load() != 1 {
+				t.Error("blocked station retained")
+			}
+		} else {
+			ev := <-sub.ch
+			if !ev.Time.Equal(now) || ev.Channel != 'B' || p.receivers.bySource["station:s"].Hours[0].Channel != "B" {
+				t.Fatalf("bad event: %+v", ev)
+			}
+		}
+		m, ok = mqttCatcher([]byte(strings.Replace(s, `"16000101000000"`, "123", 1)))
+		if !ok || m.RxTime != now.Format("20060102150405") {
+			t.Fatalf("non-string timestamp fallback: %+v", m)
+		}
+		m, ok = mqttCatcher([]byte(strings.Replace(s, "16000101000000", "invalid", 1)))
+		if !ok || m.RxTime != now.Format("20060102150405") {
+			t.Fatalf("invalid timestamp fallback: %+v", m)
+		}
+	}
+}
+
+func TestReceiverMetadataPerMessage(t *testing.T) {
+	p := testPipeline(t)
+	m := catcherMessage{Signal: json.RawMessage(`"` + strings.Repeat("x", 512<<10) + `"`), PPM: json.RawMessage("1.5")}
+	o := m.observation(p)
+	if o.signal != nil || o.ppm == nil || *o.ppm != 1.5 {
+		t.Fatalf("bad readings: %+v", o)
+	}
+	m.PPM = json.RawMessage("5")
+	for range 100 {
+		p.receivers.record("station:s", "B", time.Now(), o)
+	}
+	if *p.receivers.bySource["station:s"].Hours[0].PPM != 1.5 {
+		t.Fatal("metadata re-read")
+	}
+}
+
+func TestReceiverArchiveSubjects(t *testing.T) {
+	if dispatch(testPipeline(t), "", Reception{Station: "udp:other"}) == nil {
+		t.Fatal("unidentified source accepted")
+	}
+	for _, subject := range []string{".", "..", "../other", "a/b", "a:.", "/"} {
+		for _, legacy := range []bool{false, true} {
+			p := testPipeline(t)
+			now := time.Now().UTC()
+			source := stationSource(subject)
+			p.arch = newArchive(t.TempDir(), nil)
+			if legacy {
+				p.arch.keyFn = func(src string, t time.Time) string {
+					return filepath.Join(licenseOf(src), strings.ReplaceAll(src, ":", "/"), t.Format("2006/01/02/15")+".gz")
+				}
+			} else if !strings.HasPrefix(p.arch.key(source, now), "CC0-1.0/station/~") {
+				t.Errorf("unescaped %q", subject)
+			}
+			m, ok := mqttCatcher([]byte(multipartJSON))
+			if !ok {
+				t.Fatal("bad fixture")
+			}
+			p.ingestMQTTCatcher(source, now, m)
+			p.closeArchives()
+			rp := testPipeline(t)
+			sub := rp.subscribe()
+			for _, r := range allReaders(t, p.arch.dir) {
+				for r.next() {
+					if err := dispatch(rp, r.source, r.cur); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			select {
+			case ev := <-sub.ch:
+				if ev.Source != source || ev.Station != source {
+					t.Errorf("bad station on replay: %+v", ev)
+				}
+			default:
+				t.Fatalf("missing replay for %s legacy=%v", subject, legacy)
+			}
+		}
+	}
+}
+
+func TestReceiverArchiveHourCollision(t *testing.T) {
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	short, long := "station:harbour", "station:harbour:2027:01:02:12.gz"
+	for _, order := range [][]string{{short, long}, {long, short}} {
+		for _, legacy := range []bool{false, true} {
+			p := testPipeline(t)
+			p.arch = newArchive(t.TempDir(), nil)
+			if legacy {
+				if err := os.MkdirAll(filepath.Join(p.arch.dir, p.arch.key(short, now)), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, src := range order {
+				p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: sentence, Published: true})
+			}
+			p.closeArchives()
+			readers := allReaders(t, p.arch.dir)
+			if len(readers) != 2 {
+				t.Fatalf("got %d readers", len(readers))
+			}
+			for _, r := range readers {
+				if !r.next() {
+					t.Fatal("empty hour")
+				}
+			}
+		}
+	}
+}
+
+func TestReceiverTaggedHTTPIsolation(t *testing.T) {
+	now := time.Now().UTC()
+	const source = "station:test"
+	const tag = "\\c:123*69\\"
+	p := testPipeline(t)
+	p.arch = newArchive(t.TempDir(), nil)
+	p.Ingest(Reception{Source: source, Station: source, RecvTime: now, Body: "!AIVDM,2,1,9,B,53GQrVH2HFaLD4Hv221@4h5HE86222222222220l1P;4840Ht0000000,0*17", Published: true})
+	m, ok := mqttCatcher([]byte(multipartJSON))
+	if !ok {
+		t.Fatal("fixture")
+	}
+	lines := []string{tag + m.NMEA[0], tag + m.NMEA[1]}
+	body, _ := json.Marshal(jsonaiscatcher{Msgs: []catcherMessage{{NMEA: lines}}})
+	live := p.subscribe()
+	p.ingestCatcher(source, body, now.Add(time.Millisecond))
+	p.closeArchives()
+	rp := testPipeline(t)
+	replay := rp.subscribe()
+	for _, r := range allReaders(t, p.arch.dir) {
+		for r.next() {
+			if err := dispatch(rp, r.source, r.cur); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, s := range []*subscriber{live, replay} {
+		select {
+		case ev := <-s.ch:
+			if ev.MMSI != 371580000 || len(ev.Sentences) != 2 || ev.Sentences[0] != lines[0] || ev.Sentences[1] != lines[1] {
+				t.Fatalf("mixed event: %+v", ev)
+			}
+		default:
+			t.Fatal("no event")
+		}
 	}
 }

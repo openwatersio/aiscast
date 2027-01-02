@@ -83,7 +83,7 @@ func (s *subscriber) opened(c *Claims) {
 }
 
 type Pipeline struct {
-	receivers receivers
+	receivers *receivers   // live diagnostics only
 	taps      atomic.Int32 // subscribers in subs that are not clients
 	arch      *archive
 	// access log: a line per HTTP request (access.go); no-op unless configured
@@ -200,7 +200,8 @@ func newPipeline(arch *archive) *Pipeline {
 	c := ais.CodecNewFast(false, false, true) // reflection codec is ~4× slower
 	c.DropSpace = true
 	p := &Pipeline{
-		arch: arch, access: newArchive("", nil), codec: c, auth: verifierFromEnv(), stations: newStationStats(), names: newStationNames(),
+		receivers: &receivers{},
+		arch:      arch, access: newArchive("", nil), codec: c, auth: verifierFromEnv(), stations: newStationStats(), names: newStationNames(),
 		blocked: parseNodeSubs(os.Getenv("BLOCKED_STATIONS")), // read here so a replay drops what live dropped
 		encoder: aisnmea.NMEACodecNew(c),
 		codecs:  map[string]*aisnmea.NMEACodec{},
@@ -321,7 +322,7 @@ func (p *Pipeline) ingestLine(rx Reception) (undecoded bool) {
 	return p.ingestMeasured(rx, nil)
 }
 
-func (p *Pipeline) ingestMeasured(rx Reception, message *catcherMessage) (undecoded bool) {
+func (p *Pipeline) ingestMeasured(rx Reception, message *catcherObservation) (undecoded bool) {
 	line := strings.TrimSpace(rx.Body)
 	if line == "" {
 		return true
@@ -352,7 +353,10 @@ func (p *Pipeline) ingestMeasured(rx Reception, message *catcherMessage) (undeco
 
 	p.mu.Lock()
 	nc := p.codecs[station]
-	if nc == nil {
+	isolated := message != nil && message.assembly != nil
+	if isolated {
+		nc = message.assembly
+	} else if nc == nil {
 		nc = aisnmea.NMEACodecNew(p.codec)
 		p.codecs[station] = nc
 	}
@@ -360,12 +364,14 @@ func (p *Pipeline) ingestMeasured(rx Reception, message *catcherMessage) (undeco
 	// By type too, as the assembler keeps them: a station may send one message with its token as VDO and to its port,
 	// where it becomes VDM. By length too: the end of a longer message whose start was lost is not part of this one.
 	pk := fmt.Sprintf("%s\x00%s\x00%d\x00%d\x00%s", station, vdm.Type, vdm.NumFragments, vdm.MessageID, vdm.Channel)
-	if vdm.NumFragments > 1 {
+	if !isolated && vdm.NumFragments > 1 {
 		p.pending[pk] = addFragment(p.pending[pk], fragment{vdm.FragmentNumber, line})
 	}
 	pkt, err := nc.ParseVDMVDO(&vdm)
 	if pkt != nil {
-		if vdm.NumFragments > 1 {
+		if isolated {
+			sentences = message.sentences
+		} else if vdm.NumFragments > 1 {
 			for _, f := range p.pending[pk] {
 				sentences = append(sentences, f.line)
 			}
@@ -386,11 +392,6 @@ func (p *Pipeline) ingestMeasured(rx Reception, message *catcherMessage) (undeco
 		return true
 	}
 
-	// A multipart message reaches here only once, but a second station that
-	// heard the same transmission still gets its measurement before deduplication.
-	if message != nil {
-		p.receivers.record(rx.Source, vdm.Channel, rx.RecvTime, message)
-	}
 	t := rx.RecvTime
 	// A buffered line's past TAG time is taken beyond maxSkew: the replayAge check above has already
 	// vetted it, and falling back to receive time would compress a flushed backlog's last minute of
@@ -450,7 +451,7 @@ func (p *Pipeline) ingestMeasured(rx Reception, message *catcherMessage) (undeco
 	}
 	// TAG s:self on an own-ship sentence is signalk-aiscast building reports from GPS on a boat with no
 	// transponder: not a VHF reception. VDO-only, so the tag cannot mislabel received traffic as synthesized.
-	p.emit(&Event{Time: t, RecvTime: rx.RecvTime, Source: source, Station: station, Channel: ch, Payload: pkt.Payload, Packet: pkt.Packet, Sentences: sentences, Synthesized: rx.Synthesized || vdm.Type == "VDO" && vdm.TagBlock.Source == "self", rebuilt: rx.Synthesized, Own: vdm.Type == "VDO", Sender: sender})
+	p.emitMeasured(&Event{Time: t, RecvTime: rx.RecvTime, Source: source, Station: station, Channel: ch, Payload: pkt.Payload, Packet: pkt.Packet, Sentences: sentences, Synthesized: rx.Synthesized || vdm.Type == "VDO" && vdm.TagBlock.Source == "self", rebuilt: rx.Synthesized, Own: vdm.Type == "VDO", Sender: sender}, message, vdm.Channel)
 	return false
 }
 
@@ -522,6 +523,10 @@ func (p *Pipeline) longRangeYields(ev *Event) bool {
 
 // emit is the common tail: dedupe on (payload, channel) within the window, then id, vessel cache, fan-out.
 func (p *Pipeline) emit(ev *Event) {
+	p.emitMeasured(ev, nil, "")
+}
+
+func (p *Pipeline) emitMeasured(ev *Event, message *catcherObservation, channel string) {
 	// Kept out of the cache, the record, history, the stream, and the delay stats, as is a corrupt base station
 	// report; the raw archive already holds the reception.
 	if !validMMSI(ev.Packet.GetHeader().UserID) {
@@ -539,6 +544,14 @@ func (p *Pipeline) emit(ev *Event) {
 	if ev.Packet.GetHeader().UserID == testMMSI {
 		p.echoTest(ev)
 		return
+	}
+	// Count a completed reception once per publisher before network deduplication.
+	// The codec normalizes aliases but guesses when the channel is missing.
+	if message != nil && p.receivers != nil && ev.Source == ev.Station {
+		switch channel {
+		case "1", "2", "a", "b", "A", "B", "+", "-", "H", "h", "L", "l":
+			p.receivers.record(ev.Source, string(ev.Channel), ev.RecvTime, message)
+		}
 	}
 	if p.longRangeYields(ev) {
 		p.stats.longRangeYielded.Add(1) // likewise
@@ -744,10 +757,7 @@ func eventID(key string) string {
 }
 
 func absDur(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
-	}
-	return d
+	return d.Abs()
 }
 
 // tagTime interprets a TAG block c: value; the unit is unspecified in practice (s, ms, µs all seen).

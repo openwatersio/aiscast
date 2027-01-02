@@ -6,9 +6,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/BertoldVdb/go-ais/aisnmea"
 )
 
-// Keep optional metadata opaque until a sentence actually decodes. A different
+// Keep optional metadata opaque until the HTTP batch has been accepted. A different
 // type here must never reject an otherwise usable HTTP batch, including on replay.
 type catcherMessage struct {
 	NMEA     []string        `json:"nmea"`
@@ -18,6 +20,37 @@ type catcherMessage struct {
 	Hardware json.RawMessage `json:"hardware,omitempty"`
 	Driver   json.RawMessage `json:"driver,omitempty"`
 	Version  json.RawMessage `json:"version,omitempty"`
+}
+
+// Decode optional metadata once per message, even if an HTTP sender batches
+// thousands of sentences under one reading.
+type catcherObservation struct {
+	hardware        string
+	version, driver *int
+	signal, ppm     *float64
+	assembly        *aisnmea.NMEACodec
+	sentences       []string
+}
+
+func (m *catcherMessage) observation(p *Pipeline) *catcherObservation {
+	o := &catcherObservation{}
+	if p.receivers != nil {
+		o.hardware, o.driver, o.version = hardwareFamily(m.Hardware), receiverCode(m.Driver), receiverCode(m.Version)
+		o.signal, o.ppm = reading(m.Signal), reading(m.PPM)
+	}
+	// A complete array must not share a sequence slot with an unfinished
+	// NMEA line from a different transmission, live or on replay.
+	if len(m.NMEA) > 1 && len(m.NMEA) <= 9 {
+		lines := make([]string, len(m.NMEA))
+		for i, line := range m.NMEA {
+			lines[i] = stripTrailingFields(strings.TrimSpace(line))
+		}
+		if validFragments(lines, true) {
+			o.assembly = aisnmea.NMEACodecNew(p.codec)
+			o.sentences = lines
+		}
+	}
+	return o
 }
 
 type receiverHour struct {
@@ -46,7 +79,7 @@ type receivers struct {
 }
 
 func (r *receivers) prune(hour time.Time) {
-	if hour.Before(r.nextSweep) {
+	if hour.Add(time.Hour).Equal(r.nextSweep) {
 		return
 	}
 	r.nextSweep = hour.Add(time.Hour)
@@ -54,6 +87,14 @@ func (r *receivers) prune(hour time.Time) {
 	for id, report := range r.bySource {
 		for len(report.Hours) > 0 && report.Hours[0].From.Before(cutoff) {
 			report.Hours = report.Hours[1:]
+		}
+		if n := len(report.Hours); n > 0 && report.Hours[n-1].From.After(hour) {
+			// The clock moved backwards. The latest device may be from
+			// the future too, so discard its label along with those rows.
+			report.Hardware, report.Version, report.Driver = "", nil, nil
+			for len(report.Hours) > 0 && report.Hours[len(report.Hours)-1].From.After(hour) {
+				report.Hours = report.Hours[:len(report.Hours)-1]
+			}
 		}
 		if len(report.Hours) == 0 {
 			delete(r.bySource, id)
@@ -80,25 +121,33 @@ func hardwareFamily(raw json.RawMessage) string {
 
 func receiverCode(raw json.RawMessage) *int {
 	var n int
-	if len(raw) == 0 || raw[0] < '0' || raw[0] > '9' || json.Unmarshal(raw, &n) != nil || n > 65535 {
+	if len(raw) == 0 || len(raw) > 5 || raw[0] < '0' || raw[0] > '9' || json.Unmarshal(raw, &n) != nil || n > 65535 {
 		return nil
 	}
 	return &n
 }
 
-func addSample(mean **float64, count *int, raw json.RawMessage) {
-	var value float32 // the decoder reports single-precision values
-	if len(raw) == 0 || string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
+func reading(raw json.RawMessage) *float64 {
+	var f float32
+	if len(raw) == 0 || len(raw) > 64 || string(raw) == "null" || json.Unmarshal(raw, &f) != nil {
+		return nil
+	}
+	v := float64(f)
+	return &v
+}
+
+func addSample(mean **float64, count *int, value *float64) {
+	if value == nil {
 		return
 	}
 	if *mean == nil {
 		*mean = new(float64)
 	}
 	(*count)++
-	**mean += (float64(value) - **mean) / float64(*count)
+	**mean += (*value - **mean) / float64(*count)
 }
 
-func (r *receivers) record(source, channel string, now time.Time, msg *catcherMessage) {
+func (r *receivers) record(source, channel string, now time.Time, msg *catcherObservation) {
 	if channel != "A" && channel != "B" {
 		return
 	}
@@ -114,10 +163,9 @@ func (r *receivers) record(source, channel string, now time.Time, msg *catcherMe
 		rep = &receiverReport{}
 		r.bySource[source] = rep
 	}
-	rep.Hardware = hardwareFamily(msg.Hardware)
-	rep.Driver = receiverCode(msg.Driver)
-	rep.Version = receiverCode(msg.Version)
-	// The pipeline admits arrivals in order. At most two rows belong to this hour.
+	rep.Hardware = msg.hardware
+	rep.Driver = msg.driver
+	rep.Version = msg.version
 	i := len(rep.Hours) - 1
 	for i >= 0 && rep.Hours[i].From.Equal(hour) && rep.Hours[i].Channel != channel {
 		i--
@@ -128,8 +176,8 @@ func (r *receivers) record(source, channel string, now time.Time, msg *catcherMe
 	}
 	h := &rep.Hours[i]
 	h.Messages++
-	addSample(&h.Signal, &h.SignalSamples, msg.Signal)
-	addSample(&h.PPM, &h.PPMSamples, msg.PPM)
+	addSample(&h.Signal, &h.SignalSamples, msg.signal)
+	addSample(&h.PPM, &h.PPMSamples, msg.ppm)
 }
 
 func (r *receivers) snapshot(source string) ([]byte, error) {
@@ -141,7 +189,10 @@ func (r *receivers) snapshot(source string) ([]byte, error) {
 	if report == nil {
 		report = &receiverReport{Hours: []receiverHour{}}
 	}
-	return json.Marshal(report)
+	return json.Marshal(struct {
+		MQTTJSON bool `json:"mqtt_json"`
+		*receiverReport
+	}{true, report})
 }
 
 func (p *Pipeline) serveReceiver(w http.ResponseWriter, r *http.Request) {

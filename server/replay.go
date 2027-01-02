@@ -90,6 +90,17 @@ func replayReaders(p *Pipeline, readers []*rawReader, to time.Time, each func() 
 // ever take lines. A /v1 publish line under station: carries the published mark; an unmarked
 // station: record predates it and falls back to parsing.
 func dispatch(p *Pipeline, source string, rx Reception) error {
+	// The station column predates escaped archive keys. A subject such as
+	// ".." could even erase the entire station prefix from a legacy path.
+	if strings.HasPrefix(rx.Station, "station:") && source != rx.Station {
+		legacy := filepath.Clean(strings.ReplaceAll(rx.Station, ":", "/"))
+		if strings.HasPrefix(source, "station:~") || legacy == strings.ReplaceAll(source, ":", "/") || source == "" && legacy == "." {
+			source, rx.Source = rx.Station, rx.Station
+		}
+	}
+	if source == "" {
+		return fmt.Errorf("missing raw source for %q", rx.Station)
+	}
 	switch {
 	case rx.Published:
 		// a /v1 publish line, even one whose body would parse as a catcher envelope: live fed it to
@@ -153,7 +164,7 @@ func collectReaders(dir string, start, end time.Time) ([]*rawReader, error) {
 		}
 		// A raw hour replay cannot place is history it would leave out, so an unexpected path fails.
 		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) < 6 { // license, source..., Y, M, D, HH.gz
+		if len(parts) < 6 && !(len(parts) == 5 && parts[0] == licenses["station"]) { // license, source..., Y, M, D, HH.gz
 			return fmt.Errorf("%s: not a raw hour path (<license>/<source>/YYYY/MM/DD/HH.gz)", rel)
 		}
 		hour, err := time.ParseInLocation("2006/01/02/15.gz", strings.Join(parts[len(parts)-4:], "/"), time.UTC)

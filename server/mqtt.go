@@ -319,36 +319,50 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 			}
 			now := time.Now()
 			fed := false
+			// An array is one unsupported payload, even if its members
+			// each happen to occupy a separate line.
+			array := bytes.HasPrefix(bytes.TrimSpace(f.b), []byte("["))
 		lines:
 			for _, line := range bytes.Split(f.b, []byte{'\n'}) {
 				if qos == 2 && redelivered {
 					break
 				}
-				if len(bytes.TrimSpace(line)) == 0 {
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) == 0 {
 					continue
 				}
 				if !publishLimit.allow(cl.Sub) {
 					p.refuse("publish", tierOf(cl))
 					break
 				}
-				if bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")) {
+				if array {
+					p.stats.parseErr.Add(1)
+					break
+				}
+				if trimmed[0] == '{' {
 					packet, valid := mqttCatcher(line)
 					if !valid {
 						p.stats.parseErr.Add(1)
 						continue
 					}
-					if packet != nil {
-						// The first sentence was charged above. Do not feed half a multipart report.
-						for range len(packet.NMEA) - 1 {
-							if !publishLimit.allow(cl.Sub) {
-								p.refuse("publish", tierOf(cl))
-								break lines
-							}
+					// The first sentence was charged above. Do not feed half a multipart report.
+					for range len(packet.NMEA) - 1 {
+						if !publishLimit.allow(cl.Sub) {
+							p.refuse("publish", tierOf(cl))
+							break lines
 						}
-						p.ingestMQTTCatcher(src, now, packet)
-						fed = true
-						continue
 					}
+					p.ingestMQTTCatcher(src, now, packet)
+					fed = true
+					continue
+				}
+				// A rejected JSON array or multi-line object is not a set of
+				// plain publications. Never archive continuation lines.
+				switch trimmed[0] {
+				case '!', '$', '\\':
+				default:
+					p.stats.parseErr.Add(1)
+					continue
 				}
 				p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: string(line), Published: true})
 				fed = true
@@ -407,53 +421,57 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 
 // AIS-catcher's JSON_NMEA and JSON_FULL are single messages. Take identity from
 // CONNECT and vessel data only from the checksummed sentences, never decoded keys.
-// Return nil,true for the old unsupported HTTP envelope: like other published
-// lines it has always been archived with a published mark and replayed as a line.
 func mqttCatcher(line []byte) (*catcherMessage, bool) {
 	var data struct {
 		catcherMessage
 		Class  string          `json:"class"`
 		Device string          `json:"device"`
+		Time   json.RawMessage `json:"rxtime"`
 		Unix   json.RawMessage `json:"rxuxtime"`
 		Batch  json.RawMessage `json:"msgs"`
 	}
 	if json.Unmarshal(line, &data) != nil {
 		return nil, false
 	}
-	if len(data.Batch) > 0 && data.NMEA == nil {
-		return nil, true
-	}
-	if data.Class != "AIS" || data.Device != "AIS-catcher" || len(data.Batch) != 0 || len(data.NMEA) < 1 || len(data.NMEA) > 9 {
+	if data.Class != "AIS" || data.Device != "AIS-catcher" || len(data.Batch) != 0 || !validFragments(data.NMEA, false) {
 		return nil, false
-	}
-	var first nmea.VDMVDO
-	for i, line := range data.NMEA {
-		if !strings.HasPrefix(line, "!") || strings.ContainsAny(line, "\r\n\t") {
-			return nil, false
-		}
-		s, err := nmea.Parse(line)
-		vdm, ok := s.(nmea.VDMVDO)
-		if err != nil || !ok || int(vdm.NumFragments) != len(data.NMEA) || int(vdm.FragmentNumber) != i+1 {
-			return nil, false
-		}
-		if i == 0 {
-			first = vdm
-		} else if first.Channel != vdm.Channel || first.Type != vdm.Type || first.MessageID != vdm.MessageID || first.TalkerID() != vdm.TalkerID() {
-			return nil, false
-		}
 	}
 	// JSON_NMEA has only Unix seconds. Reuse the HTTP timestamp representation
 	// so replay applies the same skew rules without changing old archive records.
+	_ = json.Unmarshal(data.Time, &data.RxTime)
+	if _, err := time.Parse("20060102150405", data.RxTime); err != nil {
+		data.RxTime = ""
+	}
 	if data.RxTime == "" && len(data.Unix) > 0 {
 		var secs float64
 		if json.Unmarshal(data.Unix, &secs) == nil && secs > 0 && secs < 253402300800 {
 			data.RxTime = time.Unix(int64(secs), int64((secs-float64(int64(secs)))*1e9)).UTC().Format("20060102150405.999999999")
 		}
 	}
-	if _, err := time.Parse("20060102150405", data.RxTime); err != nil {
-		data.RxTime = ""
-	}
 	return &data.catcherMessage, true
+}
+
+func validFragments(lines []string, allowTags bool) bool {
+	if len(lines) < 1 || len(lines) > 9 {
+		return false
+	}
+	var first nmea.VDMVDO
+	for i, line := range lines {
+		if !(strings.HasPrefix(line, "!") || allowTags && strings.HasPrefix(line, "\\")) || strings.ContainsAny(line, "\r\n\t") {
+			return false
+		}
+		s, err := nmea.Parse(line)
+		vdm, ok := s.(nmea.VDMVDO)
+		if err != nil || !ok || int(vdm.NumFragments) != len(lines) || int(vdm.FragmentNumber) != i+1 {
+			return false
+		}
+		if i == 0 {
+			first = vdm
+		} else if first.Channel != vdm.Channel || first.Type != vdm.Type || first.MessageID != vdm.MessageID || first.TalkerID() != vdm.TalkerID() || first.TagBlock.Source != vdm.TagBlock.Source {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Pipeline) ingestMQTTCatcher(src string, now time.Time, msg *catcherMessage) {

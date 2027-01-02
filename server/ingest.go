@@ -171,8 +171,9 @@ func (p *Pipeline) ingestCatcherBatch(src string, body []byte, now time.Time, en
 	p.arch.write(Reception{Source: src, Station: src, RecvTime: now, Body: string(body)}) // HTTP verbatim, MQTT minimized
 	for _, m := range env.Msgs {
 		st, _ := time.Parse("20060102150405", m.RxTime)
+		observation := m.observation(p)
 		for _, line := range m.NMEA {
-			p.ingestMeasured(Reception{Source: src, Station: src, RecvTime: now, SourceTime: st, Body: line}, &m)
+			p.ingestMeasured(Reception{Source: src, Station: src, RecvTime: now, SourceTime: st, Body: line}, observation)
 			if strings.TrimSpace(line) != "" {
 				lines++
 			}

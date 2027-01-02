@@ -29,7 +29,7 @@ var waivers = map[string][]string{
 		// AIS-catcher's full JSON decodes each message beside its sentence (lat, speed, shipname, and
 		// dozens more per message type). All of it is derivable from the nmea the adapter captures,
 		// and the set varies by message type, so the rest of each message is waived as a whole. That
-		// includes rxuxtime: HTTP uses rxtime. Receiver measurements are private hourly
+		// includes rxuxtime: HTTP uses rxtime. MQTT normalizes rxuxtime before sampling. Receiver measurements are private hourly
 		// summaries, never fields of the vessel event.
 		"msgs.*",
 		// envelope-level receiver details, likewise kept only in raw; receiver.description also names
