@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { FullSignalK, type Delta, type Plugin } from "@signalk/server-api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mintMessage } from "../src/identity.js";
+import { tagged } from "../src/nmea.js";
 import createPlugin, { type Config, stationPageHelp } from "../src/index.js";
 import { endpoints, UdpOut } from "../src/udp.js";
 import { fakeApp, type FakeApp } from "./fake-app.js";
@@ -283,6 +284,93 @@ describe("uplink", () => {
   });
 });
 
+describe("recordings played back", () => {
+  const OLD_RMC = "$GPRMC,163318.00,A,5310.81307,N,00525.70385,E,0.198,286.50,180612,,,A*64";
+  const n2k = (timestamp: string) => ({
+    pgn: 129038,
+    timestamp,
+    fields: { userId: 227006760, longitude: 4.4, latitude: 52.1 },
+  });
+  const published = () => server.frames.filter((f) => f.type === "publish").flatMap((f) => f.nmea as string[]);
+
+  it("publishes NMEA 2000 and TAG-stamped traffic only while its time is current", async () => {
+    await start();
+    app.emit("N2KAnalyzerOut", n2k("2014-08-15T19:00:00.123Z"));
+    app.emit("nmea0183", tagged(VDM2, Date.now() - 3600_000));
+    app.emit("N2KAnalyzerOut", n2k(new Date().toISOString()));
+    await server.waitForFrame((f) => f.type === "publish");
+    await sleep(50);
+    expect(published()).toHaveLength(1);
+    expect(published()[0]).toContain("s:n2k");
+    await until(() => app.status.some((s) => s.includes("not sharing old data, dated ")), 8000);
+  });
+
+  it("publishes nothing beside an old GPS date", async () => {
+    await start();
+    app.emit("nmea0183", OLD_RMC);
+    app.emit("nmea0183", VDM);
+    app.emit("nmea0183", tagged(VDM2, Date.now())); // carries its own time, so it goes
+    await server.waitForFrame((f) => f.type === "publish");
+    await sleep(50);
+    expect(published().map((s) => s.replace(/^\\[^\\]*\\/, ""))).toEqual([VDM2]);
+  });
+
+  it("remembers an old GPS date when the settings are saved", async () => {
+    await start();
+    app.emit("nmea0183", OLD_RMC);
+    await plugin.stop();
+    await until(() => server.clients.length === 0);
+    plugin.start({ advanced: { server: server.url } }, () => {});
+    await until(() => server.clients.length > 0);
+    await sleep(100); // until it listens to the inputs
+    app.emit("nmea0183", VDM);
+    app.emit("nmea0183", tagged(VDM2, Date.now()));
+    await until(() => published().length > 0);
+    await sleep(50);
+    expect(published().map((s) => s.replace(/^\\[^\\]*\\/, ""))).toEqual([VDM2]);
+  });
+
+  it("shares nothing while the server plays its sample data, the position included", async () => {
+    Object.assign(app, { config: { settings: { pipedProviders: [{ id: "n2k-sample-data", enabled: true }] } } });
+    await start({ share: { position: true } });
+    app.emit("nmea0183", VDM);
+    app.emit("N2KAnalyzerOut", n2k(new Date().toISOString()));
+    await until(() => app.status.some((s) => s.includes("playing sample data or a log")), 8000);
+    expect(published()).toEqual([]);
+  });
+
+  it("stops sharing when a log is turned on while running, until the server restarts", async () => {
+    const log = { id: "play", enabled: false, pipeElements: [{ type: "providers/multiplexedlog" }] };
+    Object.assign(app, { config: { settings: { pipedProviders: [log] } } });
+    await start();
+    app.emit("nmea0183", VDM);
+    await server.waitForFrame((f) => f.type === "publish");
+    log.enabled = true;
+    app.emit("nmea0183", VDM2);
+    // Signal K goes on delivering what it had read from a log after the connection is turned off.
+    log.enabled = false;
+    app.emit("nmea0183", VDM2);
+    await sleep(100);
+    expect(published()).toHaveLength(1);
+    await until(() => app.status.some((s) => s.includes("restart the server")), 8000);
+    // Saving the settings stops and starts the same plugin object, and the server goes on delivering the log.
+    await plugin.stop();
+    await until(() => server.clients.length === 0); // or start() sees the old socket and returns early
+    plugin.start({ advanced: { server: server.url } }, () => {});
+    await until(() => server.clients.length > 0);
+    app.emit("nmea0183", VDM2);
+    await sleep(100);
+    expect(published()).toHaveLength(1);
+    // A server restart loads the plugin afresh.
+    await plugin.stop();
+    await until(() => server.clients.length === 0);
+    await start();
+    app.emit("nmea0183", STATIC);
+    await until(() => published().length === 2);
+    expect(published()[1]).toContain(STATIC);
+  }, 30_000);
+});
+
 describe("other AIS networks over UDP", () => {
   const OWN = "!AIVDO,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*21"; // a transponder's own report, checksum intact
   const OWN_AS_VDM = "!AIVDM,1,1,,A,13HOI:0P0000VOHLCnHQKwvL05Ip,0*23";
@@ -302,11 +390,20 @@ describe("other AIS networks over UDP", () => {
 
   it("sends targets and own ship as plain received sentences, one per datagram", async () => {
     await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
-    app.emit("nmea0183", `\\c:1700000000*5F\\${VDM2}`);
+    app.emit("nmea0183", tagged(VDM2, Date.now()));
     app.emit("nmea0183", OWN);
     app.emit("nmea0183", "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A");
     await until(() => got.length === 2);
     expect(got).toEqual([`${VDM2}\r\n`, `${OWN_AS_VDM}\r\n`]);
+  });
+
+  it("sends no old data", async () => {
+    await start({ share: { udp: [{ host: "127.0.0.1", port }] } });
+    app.emit("nmea0183", tagged(VDM2, Date.now() - 3600_000));
+    app.emit("nmea0183", VDM);
+    await until(() => got.length > 0);
+    await sleep(50);
+    expect(got).toEqual([`${VDM}\r\n`]);
   });
 
   it("follows the Share switches, each for its own part", async () => {

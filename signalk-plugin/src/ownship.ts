@@ -2,6 +2,7 @@
 // Adapted from @signalk/aisreporter (Apache-2.0): https://github.com/SignalK/aisreporter
 import type { ServerAPI } from "@signalk/server-api";
 import ggencoder from "ggencoder";
+import { ReplayFilter } from "./replay.js";
 
 const { AisEncode } = ggencoder; // CommonJS without static named exports
 
@@ -37,6 +38,7 @@ export class OwnShip {
   constructor(
     private readonly app: ServerAPI,
     private readonly emit: (sentence: string, now: number) => void,
+    private readonly replay = new ReplayFilter(),
   ) {}
 
   start(): void {
@@ -60,6 +62,9 @@ export class OwnShip {
     if (!mmsi) return;
     const pos = ownPosition(this.app);
     if (!pos) return;
+    // An old position means the data describing this vessel is a recording, name and dimensions included.
+    const fix = this.app.getSelfPath("navigation.position") as { timestamp?: unknown } | undefined;
+    if (this.replay.holdsFix(fix?.timestamp, now)) return;
     // Positions are skipped while unchanged (stuck GPS, tree re-emitting the same value); static is due regardless.
     if (pos.latitude !== this.lastLat || pos.longitude !== this.lastLon) {
       const sentence = this.position(mmsi, pos);

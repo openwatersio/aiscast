@@ -16,6 +16,7 @@ import { Link } from "./link.js";
 import { n2kToReport } from "./n2k.js";
 import { isAis, isOwnShip } from "./nmea.js";
 import { OwnShip, SOURCE_TAG } from "./ownship.js";
+import { playingRecording, ReplayFilter } from "./replay.js";
 import { endpoints, UdpOut } from "./udp.js";
 import { Uplink } from "./uplink.js";
 
@@ -26,6 +27,7 @@ const STATUS_EVERY = 5_000;
 const TOKEN_CHECK_EVERY = 6 * 3600_000; // with a token: renew a few days before expiry
 const TOKEN_RETRY_MIN = 60_000; // without one (network not up yet at boot, server down): retry soon, backing off
 const TOKEN_RETRY_MAX = 30 * 60_000;
+const HELD_SHOWN_FOR = 60_000; // how long the status line mentions the last old data held back
 
 export interface Config {
   share?: {
@@ -43,6 +45,11 @@ export default function (app: ServerAPI): Plugin {
   let generation = 0; // bumped by stop(); a start() still in its awaits checks it and gives up
   let teardown: (() => Promise<void>) | null = null;
   let stationHelp: string | null = null; // the boat's station page, once a token names the station
+  // What is known about recordings outlives stop(): saving the settings stops and starts this same plugin object
+  // while the inputs play on. Signal K also goes on delivering what it had read from a log after its connection is
+  // turned off, so a played log is remembered until the server restarts.
+  let playedRecording = false;
+  const replay = new ReplayFilter(); // old data from the inputs is a recording being played back, and goes nowhere
 
   const plugin: Plugin = {
     id: PLUGIN_ID,
@@ -180,6 +187,7 @@ export default function (app: ServerAPI): Plugin {
 
     start(config: object) {
       const gen = ++generation;
+      replay.restart();
       startAsync(config as Config, gen).catch((err) => {
         app.setPluginError(`start failed: ${(err as Error).message}`);
       });
@@ -271,10 +279,17 @@ export default function (app: ServerAPI): Plugin {
     const up = new Uplink(l, dir, log);
     // Independent of the aiscast link and token: the other networks get the sentences straight from here.
     const udp = new UdpOut(endpoints(config.share?.udp, (msg) => app.error(msg)), log);
-    const own = new OwnShip(app, (s, now) => {
-      up.hear(s, now, SOURCE_TAG);
-      for (const sent of udp.send(s, true)) up.remember(sent, now);
-    });
+    // Asked each time, since a log can be turned on while the server runs.
+    const recording = () => (playedRecording ||= playingRecording(app));
+    const own = new OwnShip(
+      app,
+      (s, now) => {
+        if (recording()) return;
+        up.hear(s, now, SOURCE_TAG);
+        for (const sent of udp.send(s, true)) up.remember(sent, now);
+      },
+      replay,
+    );
     const down = new Downlink(
       app,
       l,
@@ -357,13 +372,14 @@ export default function (app: ServerAPI): Plugin {
     l.start();
     if (sharePosition) own.start();
 
-    const onSentence = (sentence: unknown, source?: string, notBroadcast = false) => {
+    const onSentence = (sentence: unknown, source?: string, notBroadcast = false, frameStamp?: unknown) => {
       if (typeof sentence !== "string" || !isAis(sentence)) return;
       const now = Date.now();
       const isOwn = isOwnShip(sentence);
       if (isOwn) own.heard(now);
       else down.localHeard(now);
-      if (!(isOwn ? shareOwn : shareTargets)) return;
+      if (!(isOwn ? shareOwn : shareTargets) || recording()) return;
+      if (source === "n2k" ? replay.holdsFrame(frameStamp, now) : replay.holds(sentence, now)) return;
       up.hear(sentence, now, source);
       // A payload aiscast sent is not this boat's reception, and the other networks take receptions only.
       if (up.isEcho(sentence, now)) return;
@@ -372,15 +388,18 @@ export default function (app: ServerAPI): Plugin {
       // would otherwise send it round forever.
       for (const sent of udp.send(sentence, notBroadcast)) up.remember(sent, now);
     };
-    const onNmea = (sentence: unknown) => onSentence(sentence);
+    const onNmea = (sentence: unknown) => {
+      if (typeof sentence === "string") replay.hear(sentence, Date.now());
+      onSentence(sentence);
+    };
     const onN2k = (msg: unknown) => {
       const m = msg as
-        | { pgn?: number; fields?: Record<string, unknown> }
+        | { pgn?: number; fields?: Record<string, unknown>; timestamp?: unknown }
         | undefined;
       if (!m || typeof m.pgn !== "number") return;
       try {
         const report = n2kToReport(app, m as { pgn: number; fields?: Record<string, unknown> });
-        if (report) onSentence(report.sentence, "n2k", report.notBroadcast);
+        if (report) onSentence(report.sentence, "n2k", report.notBroadcast, m.timestamp);
       } catch (err) {
         log(`N2K PGN ${m.pgn}: ${(err as Error).message}`);
       }
@@ -441,7 +460,14 @@ export default function (app: ServerAPI): Plugin {
             ? `refused: ${l.lastRefusal}`
             : "reconnecting";
         const udpText = udp.count > 0 ? `  UDP ×${udp.count}` : "";
-        app.setPluginStatus(`key ${key}…  ${upText}${udpText}  ${downText}${buddyText}  ${linkText}`);
+        const heldText = recording()
+          ? playingRecording(app)
+            ? "  not sharing: the server is playing sample data or a log"
+            : "  not sharing: a log was played, restart the server to share again"
+          : replay.held && now - replay.held.at < HELD_SHOWN_FOR
+            ? `  not sharing old data, dated ${new Date(replay.held.time).toISOString().slice(0, 10)}`
+            : "";
+        app.setPluginStatus(`key ${key}…  ${upText}${udpText}  ${downText}${buddyText}  ${linkText}${heldText}`);
       }, STATUS_EVERY),
     ];
 
