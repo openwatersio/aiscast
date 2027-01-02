@@ -424,29 +424,18 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 func mqttCatcher(line []byte) (*catcherMessage, bool) {
 	var data struct {
 		catcherMessage
-		Class  string          `json:"class"`
-		Device string          `json:"device"`
-		Time   json.RawMessage `json:"rxtime"`
-		Unix   json.RawMessage `json:"rxuxtime"`
-		Batch  json.RawMessage `json:"msgs"`
+		Class  string `json:"class"`
+		Device string `json:"device"`
+		// Shadow the HTTP field even when malformed. Neither rxtime nor
+		// rxuxtime should shift MQTT copies outside the dedupe window.
+		IgnoredTime json.RawMessage `json:"rxtime"`
+		Batch       json.RawMessage `json:"msgs"`
 	}
 	if json.Unmarshal(line, &data) != nil {
 		return nil, false
 	}
 	if data.Class != "AIS" || data.Device != "AIS-catcher" || len(data.Batch) != 0 || !validFragments(data.NMEA, false) {
 		return nil, false
-	}
-	// JSON_NMEA has only Unix seconds. Reuse the HTTP timestamp representation
-	// so replay applies the same skew rules without changing old archive records.
-	_ = json.Unmarshal(data.Time, &data.RxTime)
-	if _, err := time.Parse("20060102150405", data.RxTime); err != nil {
-		data.RxTime = ""
-	}
-	if data.RxTime == "" && len(data.Unix) > 0 {
-		var secs float64
-		if json.Unmarshal(data.Unix, &secs) == nil && secs > 0 && secs < 253402300800 {
-			data.RxTime = time.Unix(int64(secs), int64((secs-float64(int64(secs)))*1e9)).UTC().Format("20060102150405.999999999")
-		}
 	}
 	return &data.catcherMessage, true
 }
@@ -465,6 +454,11 @@ func validFragments(lines []string, allowTags bool) bool {
 		if err != nil || !ok || int(vdm.NumFragments) != len(lines) || int(vdm.FragmentNumber) != i+1 {
 			return false
 		}
+		// go-nmea strips a TAG block even after a prefix. MQTT JSON
+		// requires a bare sentence so no embedded clock can override arrival.
+		if !allowTags && vdm.Raw != strings.TrimSpace(line) {
+			return false
+		}
 		if i == 0 {
 			first = vdm
 		} else if first.Channel != vdm.Channel || first.Type != vdm.Type || first.MessageID != vdm.MessageID || first.TalkerID() != vdm.TalkerID() || first.TagBlock.Source != vdm.TagBlock.Source {
@@ -478,7 +472,9 @@ func (p *Pipeline) ingestMQTTCatcher(src string, now time.Time, msg *catcherMess
 	// Store a minimal one-message HTTP batch for the existing replay adapter.
 	// Identification fields, including free-form USB product names, stay out of
 	// long-term MQTT storage. Live ingest alone sees the receiver's readings.
-	env := jsonaiscatcher{Msgs: []catcherMessage{{NMEA: msg.NMEA, RxTime: msg.RxTime}}}
+	// The archive frame already carries server arrival time, just like
+	// untagged NMEA. Do not supply an HTTP source time on replay.
+	env := jsonaiscatcher{Msgs: []catcherMessage{{NMEA: msg.NMEA}}}
 	body, _ := json.Marshal(env) // only strings and unpopulated RawMessage fields
 	env.Msgs[0] = *msg
 	p.ingestCatcherBatch(src, body, now, env)

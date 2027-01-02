@@ -36,7 +36,8 @@ func TestReceiverMQTTReplay(t *testing.T) {
 	m.send(mqttPublish, 0, publishPacket("ais/data", 0, `[{"hardware":"serial"}]`))
 	m.send(mqttPublish, 0, publishPacket("ais/data", 0, `{"msgs":[],"uuid":"secret"}`))
 	m.send(mqttPublish, 0, publishPacket("ais/data", 0, "[\n"+fmt.Sprintf(radioJSON, ts)+"\n]"))
-	m.send(mqttPublish, 4, publishPacket("ais/data", 1, fmt.Sprintf(radioJSON, ts)+"\r\n"))
+	m.send(mqttPublish, 0, publishPacket("ais/data", 0, strings.Replace(fmt.Sprintf(radioJSON, ts), sentence, `!prefix\\c:1798891185*52\\`+sentence, 1)))
+	m.send(mqttPublish, 4, publishPacket("ais/data", 1, strings.Replace(fmt.Sprintf(radioJSON, ts), sentence, sentence+" ", 1)+"\r\n"))
 	m.expect(mqttPubrec)
 	m.send(mqttPublish, 12, publishPacket("ais/data", 1, fmt.Sprintf(radioJSON, ts)))
 	m.expect(mqttPubrec)
@@ -52,7 +53,7 @@ func TestReceiverMQTTReplay(t *testing.T) {
 			t.Fatalf("missing live event %d", i)
 		}
 	}
-	if events[0].MMSI != 227006760 || events[0].Channel != 'A' || events[0].Time.Unix() != ts || events[0].Station != "station:anon" || len(events[1].Sentences) != 2 {
+	if events[0].MMSI != 227006760 || events[0].Channel != 'A' || !events[0].Time.Equal(events[0].RecvTime) || events[0].Station != "station:anon" || len(events[1].Sentences) != 2 {
 		t.Fatalf("unexpected events %+v %+v", events[0], events[1])
 	}
 	rep := p.receivers.bySource["station:anon"]
@@ -66,7 +67,7 @@ func TestReceiverMQTTReplay(t *testing.T) {
 	for _, r := range raw {
 		for r.next() {
 			rx := r.cur
-			if rx.Published || strings.Contains(rx.Body, "hardware") || strings.Contains(rx.Body, "uuid") || strings.Contains(rx.Body, "signalpower") || strings.Contains(rx.Body, "ipv4") {
+			if rx.Published || strings.Contains(rx.Body, "rxuxtime") || strings.Contains(rx.Body, "rxtime") || strings.Contains(rx.Body, "hardware") || strings.Contains(rx.Body, "uuid") || strings.Contains(rx.Body, "signalpower") || strings.Contains(rx.Body, "ipv4") {
 				t.Fatalf("unexpected raw: %+v", rx)
 			}
 			if err := dispatch(rp, rx.Source, rx); err != nil {
@@ -102,11 +103,15 @@ func TestReceiverClockStep(t *testing.T) {
 
 func TestReceiverInvalidMessages(t *testing.T) {
 	single := fmt.Sprintf(radioJSON, 1)
+	if _, ok := mqttCatcher([]byte(strings.Replace(single, sentence, sentence+" ", 1))); !ok {
+		t.Fatal("a space after the checksum should be harmless")
+	}
 	for _, bad := range []string{
 		"{", `{"msgs":null}`, `{"msgs":[],"uuid":"secret"}`, `{"msgs":1}`, `{"class":"AIS","device":"AIS-catcher","nmea":[]}`,
 		strings.Replace(single, "AIS-catcher", "other", 1),
 		strings.Replace(single, `"AIS"`, `"TPV"`, 1),
 		strings.Replace(single, "*23", "*00", 1),
+		strings.Replace(single, sentence, `!prefix\\c:1798891185*52\\`+sentence, 1),
 		strings.Replace(single, "*23", `*23\n`+sentence, 1),
 		strings.Replace(multipartJSON, ",2,2,9,B", ",2,1,9,B", 1),
 		strings.Replace(single, sentence, sentence+`","`+sentence, 1),
@@ -272,12 +277,12 @@ func TestReceiverModerationAndTime(t *testing.T) {
 			}
 		}
 		m, ok = mqttCatcher([]byte(strings.Replace(s, `"16000101000000"`, "123", 1)))
-		if !ok || m.RxTime != now.Format("20060102150405") {
-			t.Fatalf("non-string timestamp fallback: %+v", m)
+		if !ok || m.RxTime != "" {
+			t.Fatalf("non-string timestamp not ignored: %+v", m)
 		}
 		m, ok = mqttCatcher([]byte(strings.Replace(s, "16000101000000", "invalid", 1)))
-		if !ok || m.RxTime != now.Format("20060102150405") {
-			t.Fatalf("invalid timestamp fallback: %+v", m)
+		if !ok || m.RxTime != "" {
+			t.Fatalf("invalid timestamp not ignored: %+v", m)
 		}
 	}
 }
