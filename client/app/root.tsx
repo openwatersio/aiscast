@@ -1,3 +1,4 @@
+import { entries, setFerries } from "./lib/ferries";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect } from "react";
 import { isRouteErrorResponse, Links, Meta, Scripts, ScrollRestoration, useRouteLoaderData } from "react-router";
@@ -28,19 +29,24 @@ export const links: Route.LinksFunction = () => [
  */
 export function loader({ context, request }: Route.LoaderArgs) {
   return {
+    ferries: entries,
     api: context.get(serverEnv).api,
     theme: themeFromCookie(request.headers.get("cookie")),
   };
 }
 
-// Nothing here changes after the first load, and revalidating it would send every
-// navigation back through the Worker.
+// Refresh identities on the next navigation after the Worker refresh interval.
+let rosterRead = Date.now();
 export function shouldRevalidate() {
-  return false;
+  return Date.now() - rosterRead >= 60_000;
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData<typeof loader>("root");
+  if (!import.meta.env.SSR && Array.isArray(data?.ferries) && entries !== data.ferries) {
+    setFerries(data.ferries);
+    rosterRead = Date.now();
+  }
   return (
     // The theme switcher writes data-theme directly, after hydration.
     <html lang="en" data-theme={data?.theme ?? "system"} suppressHydrationWarning>

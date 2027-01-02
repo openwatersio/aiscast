@@ -1,0 +1,38 @@
+{
+  "name": "SNAV Rigel",
+  "aishubAndAisstream": true,
+  "marker": {
+    "label": "Scoglio Rosso",
+    "note": "The ferry struck this rock. The last AIS report was still offshore.",
+    "report": "17:39:00",
+    "location": [
+      12.97274,
+      40.89756
+    ],
+    "source": "https://mapcarta.com/it/W146045211"
+  },
+  "id": 247132200,
+  "kind": "Hydrofoil",
+  "event": "rock strike",
+  "positions": [
+    ["17:02:56", 34.4, 14.154593333333333, 40.76710333333333],
+    ["17:06:26", 34.5, 14.11061, 40.76885333333333],
+    ["17:07:56", 34.5, 14.091746666666667, 40.770015],
+    ["17:13:26", 34.7, 14.023993333333333, 40.77966333333333],
+    ["17:17:56", 34.5, 13.970723333333334, 40.79254666666667],
+    ["17:23:26", 34.8, 13.903225, 40.803583333333336],
+    ["17:27:56", 34.9, 13.847168333333334, 40.81116],
+    ["17:31:26", 35, 13.80375, 40.819556666666664],
+    ["17:33:28", 34.9, 13.778715, 40.825023333333334],
+    ["17:35:32", 34.9, 13.753225, 40.83023333333333],
+    ["17:37:08", 35, 13.733735, 40.834915],
+    ["17:38:22", 34.9, 13.71873, 40.838515],
+    ["17:39:00", 34.9, 13.71091, 40.84011666666667]
+  ],
+  "place": "Ponza, Italy",
+  "date": "2026-12-16",
+  "story": "The hydrofoil struck Scoglio Rosso near the entrance to Ponza harbour.",
+  "gap": "The track ends at 17:39 UTC, about 56 minutes before the reported strike. The speed at impact is unknown.",
+  "source": "ANSA",
+  "url": "https://www.ansa.it/sito/notizie/cronaca/2026/12/17/aperta-uninchiesta-per-laliscafo-acquisita-la-scatola-nera_3df2c78f-e5ec-4d35-b7c1-0831cfe67d9e.html"
+}

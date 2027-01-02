@@ -1,3 +1,4 @@
+import { cases, slug } from "./incidents.server";
 import { isVolunteer, vesselPath, volunteerReceiver } from "./ais";
 import { ApiUnavailable, getSitemapPages, getSitemapVessels, getStations, type ApiAuth } from "./api";
 import { FLEETS, fleetPath } from "./fleets.server";
@@ -18,7 +19,7 @@ const PAGES_SITEMAP = "/ais/sitemap-pages.xml";
 const VESSELS_SITEMAP = /^\/ais\/sitemap-vessels-mmsi-([2-7]\d{2,8})\.xml$/;
 
 /** The app's own pages. They change with the network, not on a date worth stating. */
-const APP_PAGES = ["/vessels", "/stations", "/network", ...FLEETS.map((f) => fleetPath(f.id))];
+const appPages = () => ["/vessels", "/stations", "/network", "/incidents/", ...cases.map(c => "/incidents/" + slug(c) + "/"), ...FLEETS.map((f) => fleetPath(f.id))];
 
 /** A station unheard for this long is a page about a receiver that has gone quiet. */
 const STATION_MAX_AGE_S = 30 * 24 * 3600;
@@ -62,7 +63,7 @@ export async function sitemap(pathname: string, auth: ApiAuth): Promise<Response
       const stations = await getStations(auth);
       if (!stations) throw new ApiUnavailable("/v1/stations: no answer");
       return document("urlset", [
-        ...APP_PAGES.map((path) => entry("url", `${SITE}${path}`)),
+        ...appPages().map((path) => entry("url", `${SITE}${path}`)),
         // A volunteer's receiver is a person's own station, often on their boat or at home, so
         // the sitemap does not list it, nor one reaching us through a peer node, which is
         // always a volunteer's. Its page is as it was for anyone who follows a link.

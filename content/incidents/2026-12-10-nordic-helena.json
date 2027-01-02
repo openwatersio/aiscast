@@ -1,0 +1,23 @@
+{
+  "name": "Nordic Helena",
+  "marker": {
+    "label": "Grounding area",
+    "note": "The stationary report near Svolvær is the only position between two long gaps.",
+    "report": "19:17:23"
+  },
+  "barentsWatch": true,
+  "id": 255845000,
+  "kind": "Cargo ship",
+  "event": "grounding",
+  "positions": [
+    ["17:18:46", 2, 14.545841666666666, 68.23452666666667],
+    ["19:17:23", 0, 14.542916666666667, 68.22291666666666],
+    ["20:23:12", 1.9, 14.54536, 68.23029666666666]
+  ],
+  "place": "Svolvær, Norway",
+  "date": "2026-12-10",
+  "story": "The cargo ship grounded near Svolvær in the Lofoten Islands.",
+  "gap": "Only three positions appear in five hours. Nearly two hours separate the first moving report from the stationary one.",
+  "source": "Teknisk Ukeblad",
+  "url": "https://www.tu.no/maritim/lasteskip-grunnstotte-i-lofoten/7193691"
+}

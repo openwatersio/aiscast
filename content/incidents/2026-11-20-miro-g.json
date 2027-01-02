@@ -1,0 +1,23 @@
+{
+  "name": "Miro G",
+  "aishubAndAisstream": true,
+  "marker": {
+    "label": "Grounding area",
+    "note": "First report near the beach after the 88-minute gap.",
+    "report": "2026-11-20T00:44:31"
+  },
+  "id": 249019000,
+  "kind": "Cargo ship",
+  "event": "grounding",
+  "positions": [
+    ["2026-11-19T23:16:19", 0.6, -1.3677683333333333, 44.04568166666667],
+    ["2026-11-20T00:44:31", 0.1, -1.3456066666666666, 44.02870333333333],
+    ["2026-11-20T00:59:22", 0.4, -1.3456483333333333, 44.028708333333334]
+  ],
+  "place": "Lit-et-Mixe, France",
+  "date": "2026-11-20",
+  "story": "The cargo ship grounded on the coast of the Landes early on November 20 local time.",
+  "gap": "Reports jump from 23:16 UTC on November 19 to 00:44 UTC the next day, missing the grounding.",
+  "source": "Préfecture maritime",
+  "url": "https://www.premar-atlantique.gouv.fr/communiques-presse/assistance-a-navire-en-difficulte-poursuite-des-operations-a-la-suite-de-l-echouement-du-cargo-miro-g-dans-les-landes"
+}

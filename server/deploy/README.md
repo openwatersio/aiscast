@@ -25,7 +25,7 @@ Everything the box needs lives in this directory, and changing any of it is a pu
 
 ## Continuous deployment
 
-[`ci.yml`](../../.github/workflows/ci.yml): every push and PR runs gofmt/vet/test and builds the linux/amd64 binary. A push to `main` then runs `deploy.sh` with that tested artifact against the `production` environment (add approvals or branch rules there). Every merge re-converges the whole box, so config drift gets corrected on every deploy. The run fails if `/health` does not answer after the restart.
+[`ci.yml`](../../.github/workflows/ci.yml): every push and PR runs gofmt/vet/test and builds the linux/amd64 binary. A push to `main` with pending server changes then runs `deploy.sh` with that tested artifact against the `production` environment (add approvals or branch rules there). Each deployment re-converges the whole box, so config drift gets corrected on every deploy. The run fails if `/health` does not answer after the restart.
 
 Deploys ssh in as root: `apply.sh` writes to `/etc` and manages systemd, so a service-level account would not be meaningfully weaker — anyone who can push to `main` controls the files it installs. Repository secrets: `DEPLOY_HOST` (the box IP), `DEPLOY_KNOWN_HOSTS` (`ssh-keyscan -t ed25519 <ip>`), `DEPLOY_SSH_KEY` (the CI ssh key; its public half is in root's `authorized_keys`).
 

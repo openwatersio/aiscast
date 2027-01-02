@@ -18,7 +18,7 @@ export default [
   // Station ids contain slashes (`kystverket/2573010`).
   route("stations/*", "routes/station.tsx"),
   route("network", "routes/network.tsx"),
-  // A fleet or a group of fleets, by its path under app/fleets/; `/fleets` itself is the top group.
+  // A fleet or a group of fleets, by its path under ../content/fleets/; `/fleets` itself is the top group.
   route("fleets/*", "routes/fleet.tsx"),
   route("incidents/:slug?", "routes/incidents.tsx"),
   // Where fleets were first published.
