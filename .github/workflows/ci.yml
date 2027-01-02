@@ -11,6 +11,8 @@ concurrency:
 
 jobs:
   test:
+    outputs:
+      server: ${{ steps.changes.outputs.server }}
     # The box's release: the cgo build links the runner's glibc, which must not be newer than the box's.
     runs-on: ubuntu-24.04
     services:
@@ -30,6 +32,19 @@ jobs:
         working-directory: server
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - id: changes
+        working-directory: server
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Compare the entire push, including merge commits. A failed diff must fail CI.
+          changed=$(git diff --name-only "$BEFORE" HEAD -- .)
+          if [[ -n "$changed" ]]; then
+            echo "server=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: server/go.mod
@@ -60,7 +75,7 @@ jobs:
 
   deploy:
     needs: [test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.test.outputs.server == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:

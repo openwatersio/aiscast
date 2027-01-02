@@ -5,7 +5,7 @@
 // rerun refreshes them; YouTube's API terms ask that stored channel data be refreshed at least
 // every 30 days.
 //
-//   YOUTUBE_API_KEY=... node client/scripts/youtube-avatars.mjs client/app/fleets/youtube/*.yaml
+//   YOUTUBE_API_KEY=... node client/scripts/youtube-avatars.mjs content/fleets/youtube/*.yaml
 //
 // The key is a YouTube Data API v3 key from a Google Cloud project.
 

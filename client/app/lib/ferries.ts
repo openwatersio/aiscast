@@ -1,10 +1,5 @@
 import type { VesselParticulars } from "./api";
 import type { FleetVessel } from "./fleets.server";
-import bcFerries from "../fleets/ferries/bc-ferries.json" with { type: "json" };
-import blackBall from "../fleets/ferries/black-ball.json" with { type: "json" };
-import hyLine from "../fleets/ferries/hy-line.json" with { type: "json" };
-import wsf from "../fleets/ferries/wsf.json" with { type: "json" };
-
 export interface FerryIdentity {
   operator?: string;
   service?: string;
@@ -19,21 +14,19 @@ export interface FerryVessel {
   particulars?: Pick<VesselParticulars, "ship_type" | "service" | "operator">;
 }
 
-interface FerryRoster {
-  title: string;
-  source: Record<string, string>;
-  vessels: FleetVessel[];
-}
+export type FerryEntry = FleetVessel & FerryIdentity;
+export let entries: FerryEntry[] = [];
+const byMmsi = new Map<number, FerryEntry>();
+const byImo = new Map<number, FerryEntry>();
 
-// Shared with fleet pages; direct JSON imports work in both Vite and Node without a YAML parser.
-const rosters: FerryRoster[] = [bcFerries, blackBall, hyLine, wsf];
-const byMmsi = new Map<number, FleetVessel & FerryIdentity>();
-const byImo = new Map<number, FleetVessel & FerryIdentity>();
-for (const roster of rosters) {
-  for (const vessel of roster.vessels) {
-    const identity = { ...vessel, operator: roster.title, url: vessel.links?.["Official vessel"] ?? roster.source[roster.title] };
-    if (vessel.mmsi) byMmsi.set(vessel.mmsi, identity);
-    if (vessel.imo) byImo.set(vessel.imo, identity);
+export function setFerries(next: FerryEntry[]) {
+  if (entries === next) return;
+  entries = next;
+  byMmsi.clear();
+  byImo.clear();
+  for (const entry of entries) {
+    if (entry.mmsi) byMmsi.set(entry.mmsi, entry);
+    if (entry.imo) byImo.set(entry.imo, entry);
   }
 }
 

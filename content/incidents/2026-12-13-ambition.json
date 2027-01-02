@@ -1,0 +1,34 @@
+{
+  "name": "Ambition",
+  "marker": {
+    "label": "Grounding area",
+    "note": "First stationary report after the five-minute gap.",
+    "report": "03:41:57"
+  },
+  "breakBefore": "03:41:57",
+  "id": 636015607,
+  "kind": "Container ship",
+  "event": "grounding",
+  "positions": [
+    ["03:00:59", 10.2, 3.57914, 51.425201666666666],
+    ["03:03:38", 10, 3.590365, 51.42783],
+    ["03:06:29", 9.8, 3.60236, 51.430278333333334],
+    ["03:11:18", 9.7, 3.6220783333333335, 51.43472166666667],
+    ["03:16:39", 12.7, 3.6470233333333333, 51.43965333333333],
+    ["03:17:49", 13.4, 3.6539433333333333, 51.440041666666666],
+    ["03:18:58", 14, 3.6609233333333333, 51.440083333333334],
+    ["03:21:32", 13.8, 3.676301666666667, 51.437465],
+    ["03:26:45", 14.9, 3.7006616666666665, 51.42348833333333],
+    ["03:31:32", 13.5, 3.7094883333333333, 51.405656666666665],
+    ["03:32:50", 13.7, 3.710065, 51.40081],
+    ["03:34:53", 13, 3.71085, 51.39356333333333],
+    ["03:36:57", 11.1, 3.711385, 51.38624],
+    ["03:41:57", 0, 3.7118683333333333, 51.37704333333333]
+  ],
+  "place": "Western Scheldt, Netherlands",
+  "date": "2026-12-13",
+  "story": "The container ship grounded outside the shipping channel near Biervliet. Tugs freed it later that day.",
+  "gap": "The last moving report and the first stationary report are five minutes apart. AIS does not pinpoint when the ship touched bottom.",
+  "source": "Omroep ZVL",
+  "url": "https://www.omroepzvl.nl/nieuws/groot-containerschip-vast-op-westerschelde-bij-biervliet"
+}

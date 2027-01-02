@@ -1,3 +1,4 @@
+import { refreshContent } from "../app/lib/content.server";
 import { createRequestHandler, RouterContextProvider } from "react-router";
 import { serverEnv, serverWaitUntil } from "../app/lib/context";
 import { edgeCached, isSharedPage, notGetOrHead, pageCacheKey } from "../app/lib/edge.server";
@@ -54,6 +55,7 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/ais/")) return Response.redirect(new URL("/ais/vessels", url), 302);
     if (url.pathname === REPORT_PATH) return handleReport(request);
+    if (import.meta.env.PROD && !import.meta.env.VITE_LOCAL_CONTENT) await refreshContent();
     const auth = { api: env.AIS_API, token: env.AIS_TOKEN || undefined };
     const cache = (caches as unknown as { default: Cache }).default;
     const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p);

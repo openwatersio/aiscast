@@ -63,7 +63,7 @@ Refresh one operator from the repository root:
 
 ```bash
 npm run refresh:ferries -w client -- --operator bc-ferries --out /tmp/bc-ferries-draft.json
-git diff --no-index client/app/fleets/ferries/bc-ferries.json /tmp/bc-ferries-draft.json
+git diff --no-index content/fleets/ferries/bc-ferries.json /tmp/bc-ferries-draft.json
 ```
 
 Use `black-ball`, `hy-line` or `wsf` for the other sources. The command fetches the official roster and checks known identities against Open Waters AIS. BC Ferries' full selector supplies all vessels, including those beyond the first page of cards. Hy-Line's service descriptions distinguish ferries from fishing and sightseeing boats. Washington State Ferries comes from WSDOT's vessel feed, listed as a second `source`, since its fleet page names no vessels; the feed answered without an access code when checked in October 2026, though WSDOT's API documentation describes one. Hulls WSDOT does not own are left out, and the feed's status (in service, maintenance, out of service) does not affect membership. WSF radios broadcast `WSF` before the name, so each entry carries that `ais_name`. An unrecognized source format, malformed API response or API error other than a vessel’s 404 aborts the refresh. A 404 means the radio is unheard and leaves its identity unresolved in the draft. Output files must be new; the command never overwrites a maintained roster or an earlier draft.
@@ -77,7 +77,7 @@ Roster membership establishes the operator and ferry category. Optional service 
 [scripts/fleet-from-wikidata.mjs](../../scripts/fleet-from-wikidata.mjs) drafts a fleet's file from Wikidata: every current ship of an operator, owner, builder or type, grouped by class and checked against the network.
 
 ```bash
-node client/scripts/fleet-from-wikidata.mjs --operator Q929872 --title "Royal Caribbean" --out client/app/fleets/cruise-ships/royal-caribbean.yaml
+node client/scripts/fleet-from-wikidata.mjs --operator Q929872 --title "Royal Caribbean" --out content/fleets/cruise-ships/royal-caribbean.yaml
 ```
 
 It keeps every ship, heard or not. Each MMSI is checked against the network: one that reports another ship's IMO, or another name with no IMO to confirm it, is left out, and a ship without an MMSI gets one when the network hears a vessel with its IMO under its name. What needs a person is marked with a `# check:` comment above the ship, such as a ship heard under another name, which is most often a ship sold on that Wikidata still lists. Read the draft, settle each check, delete the comments, and add photos. The summary is written from Wikidata's facts about the operator, owner or builder, such as when it was founded, where it is based and what it is part of, and from the fleet's own ships: how many, and the oldest and newest. `--describe <file>` rewrites only the summary of an existing fleet from the ships it lists.
@@ -89,5 +89,5 @@ The script refuses to replace an existing file without `--force`, since fleets a
 [scripts/youtube-avatars.mjs](../../scripts/youtube-avatars.mjs) writes each channel's avatar into a fleet whose sections link to YouTube channels, from the YouTube Data API. It changes only the `avatar:` lines, so rerun it to refresh them; YouTube's API terms ask that stored channel data be refreshed at least every 30 days.
 
 ```bash
-YOUTUBE_API_KEY=... node client/scripts/youtube-avatars.mjs client/app/fleets/youtube/*.yaml
+YOUTUBE_API_KEY=... node client/scripts/youtube-avatars.mjs content/fleets/youtube/*.yaml
 ```

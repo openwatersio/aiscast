@@ -109,7 +109,7 @@ export async function refreshRoster(fleet, official, api) {
 async function main() {
   const { values: args } = parseArgs({ options: { operator: { type: "string" }, out: { type: "string" } } });
   if (!SOURCES[args.operator]) throw new Error(`usage: refresh-ferry-fleet.mjs --operator ${Object.keys(SOURCES).join("|")} [--out /tmp/draft.json]`);
-  const input = new URL(`../app/fleets/ferries/${args.operator}.json`, import.meta.url);
+  const input = new URL(`../../content/fleets/ferries/${args.operator}.json`, import.meta.url);
   const fleet = JSON.parse(readFileSync(input, "utf8"));
   const request = async (url) => {
     const response = await fetch(url, { signal: AbortSignal.timeout(30_000), headers: { "user-agent": "aiscast-ferry-rosters/1.0 (https://openwaters.io/ais/)" } });

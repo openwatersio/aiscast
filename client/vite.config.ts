@@ -15,6 +15,7 @@ const stationsConfig = e2e ? "./e2e/stations-worker/wrangler.jsonc" : undefined;
 
 export default defineConfig({
   cacheDir,
+  define: { "import.meta.env.VITE_LOCAL_CONTENT": JSON.stringify(e2e) },
   // Written under ais/ as well as requested from there. The assets binding serves a file at
   // its path in the build, so `base: "/ais/"` alone would link /ais/assets/ and write /assets/.
   build: { assetsDir: "ais/assets" },

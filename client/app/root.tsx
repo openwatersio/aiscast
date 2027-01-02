@@ -1,3 +1,4 @@
+import { entries, setFerries } from "./lib/ferries";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect } from "react";
 import { isRouteErrorResponse, Links, Meta, Scripts, ScrollRestoration, useRouteLoaderData } from "react-router";
@@ -28,6 +29,7 @@ export const links: Route.LinksFunction = () => [
  */
 export function loader({ context, request }: Route.LoaderArgs) {
   return {
+    ferries: entries,
     api: context.get(serverEnv).api,
     theme: themeFromCookie(request.headers.get("cookie")),
   };
@@ -64,6 +66,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function App({ loaderData }: Route.ComponentProps) {
+  if (!import.meta.env.SSR) setFerries(loaderData.ferries);
   setPublicApi(loaderData.api);
   return <Shell initialTheme={loaderData.theme} />;
 }

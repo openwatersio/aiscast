@@ -6,14 +6,14 @@
 //
 //   node client/scripts/fleet-from-wikidata.mjs --operator Q929872 --title "Royal Caribbean" \
 //     --summary "Every ship sailing for Royal Caribbean International, by class." \
-//     --out client/app/fleets/cruise-ships/royal-caribbean.yaml
+//     --out content/fleets/cruise-ships/royal-caribbean.yaml
 //
 // The summary is written from Wikidata's facts about the operator, owner or builder (when it was
 // founded, where it is based, what it is part of) and from the fleet itself (how many ships, the
 // oldest and newest). --describe <file> rewrites only that summary in an existing fleet, from the
 // ships it lists, leaving the rest of the hand-edited file alone:
 //
-//   node client/scripts/fleet-from-wikidata.mjs --operator Q929872 --describe client/app/fleets/cruise-ships/royal-caribbean.yaml
+//   node client/scripts/fleet-from-wikidata.mjs --operator Q929872 --describe content/fleets/cruise-ships/royal-caribbean.yaml
 //
 // --operator, --owner, --builder or --type takes a Wikidata QID. A type includes only ships with
 // an IMO or MMSI; --min-length <metres> keeps those at least that long by Wikidata's length. OPENWATERS_TOKEN, when set, is
