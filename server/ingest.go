@@ -59,11 +59,8 @@ func accessConflict() error {
 
 // jsonaiscatcher is AIS-catcher's -H envelope; only the fields we use.
 type jsonaiscatcher struct {
-	Msgs []struct {
-		NMEA   []string `json:"nmea"`
-		RxTime string   `json:"rxtime"` // YYYYMMDDHHMMSS UTC
-	} `json:"msgs"`
-	Receiver json.RawMessage `json:"receiver"` // read by receiverDescription, so its shape cannot refuse a post
+	Msgs     []catcherMessage `json:"msgs"`
+	Receiver json.RawMessage  `json:"receiver,omitempty"` // read by receiverDescription, so its shape cannot refuse a post
 }
 
 // receiverDescription is the description in an envelope's receiver block, the software and its version as
@@ -158,6 +155,10 @@ func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (l
 	if err := json.Unmarshal(body, &env); err != nil {
 		return 0, "", false
 	}
+	return p.ingestCatcherBatch(src, body, now, env)
+}
+
+func (p *Pipeline) ingestCatcherBatch(src string, body []byte, now time.Time, env jsonaiscatcher) (lines int, receiver string, ok bool) {
 	receiver = receiverDescription(env.Receiver)
 	now, ok = p.admit(now)
 	if !ok {
@@ -167,11 +168,12 @@ func (p *Pipeline) ingestCatcherLines(src string, body []byte, now time.Time) (l
 	if shadowSample("catcher") {
 		shadowCheck("catcher", body, catcherKnown) // recursive: per-message fields ride the msgs subtree
 	}
-	p.arch.write(Reception{Source: src, Station: src, RecvTime: now, Body: string(body)}) // whole envelope, source-native
+	p.arch.write(Reception{Source: src, Station: src, RecvTime: now, Body: string(body)}) // HTTP verbatim, MQTT minimized
 	for _, m := range env.Msgs {
 		st, _ := time.Parse("20060102150405", m.RxTime)
+		observation := m.observation(p)
 		for _, line := range m.NMEA {
-			p.ingestLine(Reception{Source: src, Station: src, RecvTime: now, SourceTime: st, Body: line})
+			p.ingestMeasured(Reception{Source: src, Station: src, RecvTime: now, SourceTime: st, Body: line}, observation)
 			if strings.TrimSpace(line) != "" {
 				lines++
 			}

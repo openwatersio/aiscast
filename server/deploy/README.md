@@ -31,6 +31,14 @@ Deploys ssh in as root: `apply.sh` writes to `/etc` and manages systemd, so a se
 
 Manual deploy: `server/deploy/deploy.sh root@2.29.0.215`. Logs: `ssh root@2.29.0.215 journalctl -u aiscast -f`. `systemctl stop aiscast` closes the open archive hours and writes the vessel record before exit. The hours upload when the server next starts, so on a box whose server will not start again, upload them by hand: `systemd-run --wait -p User=aiscast -p EnvironmentFile=/etc/aiscast.env -p WorkingDirectory=/var/lib/aiscast /opt/aiscast/aiscast sweep`.
 
+### AIS-catcher MQTT rollout and rollback
+
+Deploy JSON-capable ingest to every MQTT destination before enabling JSON configuration downloads. Use a test station to publish one AIS-catcher JSON_NMEA message to each destination, check that its vessel appears and `GET /v1/receiver` returns `"mqtt_json":true` with a reading, then verify plain NMEA still works. A successful probe on one host says nothing about another host.
+
+Keep a compatible replay binary for escaped station paths (`station/~…`). Older binaries misattribute published lines from those paths. Check existing staging and bucket paths for directories ending in `.gz` before rollout. Separate those legacy hours from conflicting file paths before fetching them into the same directory.
+
+Keep JSON ingest in place during rollback. Older servers treat MQTT JSON as a failed NMEA line and archive the entire payload, including any device identifiers. Disabling new downloads does not change existing configurations. If ingest must be downgraded, first stop offering JSON, switch all affected senders to `MSGFORMAT NMEA`, and confirm delivery, including after reconnect. If you cannot confirm every sender, keep a compatible MQTT endpoint running.
+
 ## Replacing the server
 
 `aiscast.db` holds the vessel record, station names, station UDP ports, signed-request state, and staff rename audit. Copy it when replacing the box. Without a copy, the map refills from live traffic, and station names, their audit history and station ports require a SQLite backup: without the ports, every receiver sending to one goes silent until its operator asks for another. R2 archives do not contain that state. UDP station ids are keyed by `STATION_SALT`, or by `station.salt` beside the node key when that is unset; a box that starts without the old key gives every UDP station a new id, which no longer matches its name or its history. Copy ClickHouse's `/var/lib/clickhouse` to preserve tracks and local metadata for its R2 parts. If the old box is gone, restore it from [the ClickHouse backup](#restoring-clickhouse).

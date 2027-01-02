@@ -753,6 +753,52 @@
         }
       }
     },
+    "/v1/receiver": {
+      "get": {
+        "operationId": "receiverReport",
+        "tags": ["Contributing"],
+        "summary": "Private receiver measurements for the station sending with this token",
+        "description": "Requires the station's publishing token in Authorization: Bearer. Covers AIS-catcher JSON receptions since startup within the current and previous 23 UTC hours. Empty hours means no measurements. Hardware and settings are self-reported and can change. Signal power is relative to this receiver. Averages exclude absent readings. No station selector. Cache-Control: private, no-store.",
+        "security": [{ "token": [] }],
+        "responses": {
+          "200": {
+            "description": "Completed receptions before network deduplication, grouped by hour and AIS channel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["mqtt_json", "hours"],
+                  "properties": {
+                    "mqtt_json": { "type": "boolean", "description": "True when this server accepts AIS-catcher JSON_NMEA and JSON_FULL over MQTT, even if this station has no readings." },
+                    "hardware": { "type": "string", "description": "Receiver family if recognized on the last decoded message." },
+                    "driver": { "type": "integer" },
+                    "version": { "type": "integer", "description": "AIS-catcher version code." },
+                    "hours": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["from", "channel", "messages"],
+                        "properties": {
+                          "from": { "type": "string", "format": "date-time" },
+                          "channel": { "type": "string", "enum": ["A", "B"] },
+                          "messages": { "type": "integer" },
+                          "signalpower": { "type": "number", "description": "Mean reported signal level in relative dB." },
+                          "signal_samples": { "type": "integer" },
+                          "ppm": { "type": "number", "description": "Mean reported frequency offset in parts per million." },
+                          "ppm_samples": { "type": "integer" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/RateLimited" }
+        }
+      }
+    },
     "/v1/udp-port": {
       "post": {
         "operationId": "udpPort",
@@ -863,7 +909,7 @@
       "token": {
         "type": "http",
         "scheme": "bearer",
-        "description": "An aiscast claim token (`ak1....`), created by `POST /v1/keys` or issued by the operator. Besides `Authorization: Bearer`, the token is accepted as an HTTP Basic password (`anything:<token>`, which is what AIS-catcher's USERPWD sends) or as `?key=<token>` on the URL. A token that is present but invalid, expired, revoked, used outside its `cidr`, or lacking the role for the action is refused; it never degrades to anonymous access."
+        "description": "An aiscast claim token (`ak1....`), created by `POST /v1/keys` or issued by the operator. The receiver report accepts only `Authorization: Bearer`. Elsewhere, besides `Authorization: Bearer`, the token is accepted as an HTTP Basic password (`anything:<token>`, which is what AIS-catcher's USERPWD sends) or as `?key=<token>` on the URL. A token that is present but invalid, expired, revoked, used outside its `cidr`, or lacking the role for the action is refused; it never degrades to anonymous access."
       },
       "stationRenameSignature": {
         "type": "apiKey",

@@ -46,6 +46,7 @@ test("a new token station goes from waiting to confirmed without a reload", asyn
   await page.goto(setupUrl);
   await expect(page.getByText("Waiting for a report from this station")).toBeVisible();
   await expect(page.getByText(/Enable the Open Waters output/)).toBeVisible();
+  await expect(page.getByText(/If unsure, choose NMEA/)).toBeVisible();
   received = true;
   await expect(page.getByText("Open Waters received a new report")).toBeVisible();
   await expect(page.getByText(/Last connection: MQTT/)).toBeVisible();

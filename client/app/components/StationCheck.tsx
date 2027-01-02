@@ -167,7 +167,7 @@ export function StationCheck({ id }: { id: string }) {
           <ol className="mt-2 list-decimal space-y-2 pl-5 text-subhead">
             <li>Look for new local AIS messages. In quiet waters you may need to wait for traffic.</li>
             <li>Enable the Open Waters output. {output === "MQTT"
-              ? "Set Advanced settings → Message Format to NMEA and copy the complete MQTT URL, including :443."
+              ? "Copy the complete MQTT URL, including :443. Keep the message format from your downloaded setup if you have one. If unsure, choose NMEA under Advanced settings → Message Format for a plain feed without measurements."
               : "Check the /v1/receive endpoint and copy the credentials from the HTTP example."} Save and apply.</li>
             <li>Compare the destination and station ID with your <a className="text-accent" href={TOKEN}>token page</a>. Check the logs for connection or authentication errors.</li>
           </ol>

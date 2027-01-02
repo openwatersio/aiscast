@@ -199,26 +199,14 @@ func TestMQTTPublish(t *testing.T) {
 	}
 }
 
-// A valid AIS-catcher envelope published over MQTT is a line, like one published over the JSON
-// protocol: live feeds it to the NMEA parser, and the raw record must carry the published mark so
-// replay keeps it a line instead of unpacking it into events.
+// An older server archived an HTTP envelope sent over MQTT as a published
+// line. Replay must not unpack that old record into events.
 func TestMQTTPublishedEnvelopeStaysALine(t *testing.T) {
 	rawDir := t.TempDir()
 	p := testPipeline(t)
 	p.arch = newArchive(rawDir, nil)
-	srv := httptest.NewServer(httpHandler(p))
-	defer srv.Close()
-	m := dialMQTT(t, srv, "")
-	m.send(mqttConnect, 0, connectPacket("x", "anything"))
-	if pk := m.expect(mqttConnack); pk.body[1] != mqttAccepted {
-		t.Fatalf("connack %v", pk.body)
-	}
 	envelope := `{"protocol":"jsonaiscatcher","msgs":[{"class":"AIS","channel":"A","rxtime":"20260901120039","nmea":["` + sentence + `"]}]}`
-	m.send(mqttPublish, 0x02, publishPacket("ais/data", 7, envelope)) // QoS 1: the ack confirms the ingest happened
-	m.expect(mqttPuback)
-	if p.stats.parseErr.Load() != 1 {
-		t.Fatalf("live parse errors = %d, want 1 (an MQTT publish goes through the NMEA parser)", p.stats.parseErr.Load())
-	}
+	p.Ingest(Reception{Source: "station:anon", Station: "station:anon", RecvTime: time.Now(), Body: envelope, Published: true})
 	p.closeArchives()
 
 	rs := allReaders(t, rawDir)

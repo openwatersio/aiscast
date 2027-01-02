@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	nmea "github.com/adrianmo/go-nmea"
 	"github.com/coder/websocket"
 )
 
@@ -20,7 +22,7 @@ import (
 // batches on an interval with a one-second floor, and UDP is unauthenticated, so this is the realtime path
 // that carries station credit. The token travels as the CONNECT password (username ignored), or in the
 // request as on any /v1/stream socket; the token's `sub` is the station. Each PUBLISH payload is
-// newline-separated NMEA; topics are ignored. SUBSCRIBE is refused: a subscription would be a data-out path
+// newline-separated NMEA or AIS-catcher JSON; topics are ignored. SUBSCRIBE is refused: a subscription would be a data-out path
 // around every tier limit, and the JSON frames on this URL exist for reading. Hand-rolled rather than an
 // embedded broker, because the receive-only subset is a fixed header, a varint length, and five packet types.
 
@@ -317,16 +319,50 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 			}
 			now := time.Now()
 			fed := false
+			// An array is one unsupported payload, even if its members
+			// each happen to occupy a separate line.
+			array := bytes.HasPrefix(bytes.TrimSpace(f.b), []byte("["))
+		lines:
 			for _, line := range bytes.Split(f.b, []byte{'\n'}) {
 				if qos == 2 && redelivered {
 					break
 				}
-				if len(bytes.TrimSpace(line)) == 0 {
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) == 0 {
 					continue
 				}
 				if !publishLimit.allow(cl.Sub) {
 					p.refuse("publish", tierOf(cl))
 					break
+				}
+				if array {
+					p.stats.parseErr.Add(1)
+					break
+				}
+				if trimmed[0] == '{' {
+					packet, valid := mqttCatcher(line)
+					if !valid {
+						p.stats.parseErr.Add(1)
+						continue
+					}
+					// The first sentence was charged above. Do not feed half a multipart report.
+					for range len(packet.NMEA) - 1 {
+						if !publishLimit.allow(cl.Sub) {
+							p.refuse("publish", tierOf(cl))
+							break lines
+						}
+					}
+					p.ingestMQTTCatcher(src, now, packet)
+					fed = true
+					continue
+				}
+				// A rejected JSON array or multi-line object is not a set of
+				// plain publications. Never archive continuation lines.
+				switch trimmed[0] {
+				case '!', '$', '\\':
+				default:
+					p.stats.parseErr.Add(1)
+					continue
 				}
 				p.Ingest(Reception{Source: src, Station: src, RecvTime: now, Body: string(line), Published: true})
 				fed = true
@@ -381,4 +417,65 @@ func (p *Pipeline) serveMQTT(ctx context.Context, c *websocket.Conn, r *http.Req
 			return
 		}
 	}
+}
+
+// AIS-catcher's JSON_NMEA and JSON_FULL are single messages. Take identity from
+// CONNECT and vessel data only from the checksummed sentences, never decoded keys.
+func mqttCatcher(line []byte) (*catcherMessage, bool) {
+	var data struct {
+		catcherMessage
+		Class  string `json:"class"`
+		Device string `json:"device"`
+		// Shadow the HTTP field even when malformed. Neither rxtime nor
+		// rxuxtime should shift MQTT copies outside the dedupe window.
+		IgnoredTime json.RawMessage `json:"rxtime"`
+		Batch       json.RawMessage `json:"msgs"`
+	}
+	if json.Unmarshal(line, &data) != nil {
+		return nil, false
+	}
+	if data.Class != "AIS" || data.Device != "AIS-catcher" || len(data.Batch) != 0 || !validFragments(data.NMEA, false) {
+		return nil, false
+	}
+	return &data.catcherMessage, true
+}
+
+func validFragments(lines []string, allowTags bool) bool {
+	if len(lines) < 1 || len(lines) > 9 {
+		return false
+	}
+	var first nmea.VDMVDO
+	for i, line := range lines {
+		if !(strings.HasPrefix(line, "!") || allowTags && strings.HasPrefix(line, "\\")) || strings.ContainsAny(line, "\r\n\t") {
+			return false
+		}
+		s, err := nmea.Parse(line)
+		vdm, ok := s.(nmea.VDMVDO)
+		if err != nil || !ok || int(vdm.NumFragments) != len(lines) || int(vdm.FragmentNumber) != i+1 {
+			return false
+		}
+		// go-nmea strips a TAG block even after a prefix. MQTT JSON
+		// requires a bare sentence so no embedded clock can override arrival.
+		if !allowTags && vdm.Raw != strings.TrimSpace(line) {
+			return false
+		}
+		if i == 0 {
+			first = vdm
+		} else if first.Channel != vdm.Channel || first.Type != vdm.Type || first.MessageID != vdm.MessageID || first.TalkerID() != vdm.TalkerID() || first.TagBlock.Source != vdm.TagBlock.Source {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *Pipeline) ingestMQTTCatcher(src string, now time.Time, msg *catcherMessage) {
+	// Store a minimal one-message HTTP batch for the existing replay adapter.
+	// Identification fields, including free-form USB product names, stay out of
+	// long-term MQTT storage. Live ingest alone sees the receiver's readings.
+	// The archive frame already carries server arrival time, just like
+	// untagged NMEA. Do not supply an HTTP source time on replay.
+	env := jsonaiscatcher{Msgs: []catcherMessage{{NMEA: msg.NMEA}}}
+	body, _ := json.Marshal(env) // only strings and unpopulated RawMessage fields
+	env.Msgs[0] = *msg
+	p.ingestCatcherBatch(src, body, now, env)
 }

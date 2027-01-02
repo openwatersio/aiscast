@@ -2,6 +2,7 @@ package main
 
 import (
 	"compress/gzip"
+	"encoding/base64"
 	"errors"
 	"io/fs"
 	"log"
@@ -380,11 +381,24 @@ func (a *archive) key(source string, hour time.Time) string {
 	if a.keyFn != nil {
 		return a.keyFn(source, hour)
 	}
-	return filepath.Join(licenseOf(source), strings.ReplaceAll(source, ":", "/"), hour.Format("2006/01/02/15")+".gz")
+	path := strings.ReplaceAll(source, ":", "/")
+	if sub, ok := strings.CutPrefix(source, "station:"); ok && (strings.Contains(sub, "/") || strings.Contains(strings.ToLower(sub), ".gz") || filepath.Clean(path) != path) {
+		// A slash collides with a colon. Dot and empty components also
+		// disappear in filepath.Join. Keep ordinary station paths stable.
+		path = "station/~" + base64.RawURLEncoding.EncodeToString([]byte(sub))
+	}
+	return filepath.Join(licenseOf(source), path, hour.Format("2006/01/02/15")+".gz")
 }
 
 func (a *archive) open(source string, hour time.Time) *hourFile {
 	path := filepath.Join(a.dir, a.key(source, hour))
+	if sub, ok := strings.CutPrefix(source, "station:"); ok && a.keyFn == nil {
+		// An older writer could stage a station directory at another
+		// station's hour path. Never disturb that directory or its files.
+		if st, err := os.Stat(path); err == nil && st.IsDir() {
+			path = filepath.Join(a.dir, licenseOf(source), "station", "~"+base64.RawURLEncoding.EncodeToString([]byte(sub)), hour.Format("2006/01/02/15")+".gz")
+		}
+	}
 	if rel, err := filepath.Rel(a.dir, path); err != nil || strings.HasPrefix(rel, "..") {
 		log.Printf("archive: refusing path outside archive dir for source %q", source)
 		return nil
