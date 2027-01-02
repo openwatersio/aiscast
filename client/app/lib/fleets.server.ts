@@ -80,8 +80,29 @@ export function buildFleets(files: Record<string, string>) {
     catalog.set(f, byId);
     if (!f.id) continue;
     const parent = byId.get(parentOf(f.id));
-    if (!parent) throw new Error(`fleets/${parentOf(f.id)}/index.yaml is missing`);
+    if (!parent || parent.sections) throw new Error(`fleets/${parentOf(f.id)}/index.yaml is missing`);
     parent.children.push(f.id);
+  }
+
+  for (const f of byId.values()) {
+    const vessels = fleetVessels(f);
+    for (const { photos } of [f, ...vessels]) {
+      if (photos !== undefined && (!Array.isArray(photos) || photos.some(name => typeof name !== "string"))) {
+        throw new Error("Expected a list of photos in " + f.id);
+      }
+    }
+    const radios = vessels.flatMap(v => v.mmsi ? [v.mmsi] : []);
+    if (!/^(?:[a-z0-9-]+(?:\/[a-z0-9-]+)*)?$/.test(f.id) ||
+        ![f.title, f.summary, ...vessels.map(v => v.name)].every(v => typeof v === "string" && v.trim()) ||
+        !(f.sections ? vessels.length : f.children.length) || new Set(radios).size !== radios.length ||
+        radios.some(id => !Number.isInteger(id) || id <= 0 || id > 999999999)) {
+      throw new Error("Invalid fleet " + f.id);
+    }
+    for (const links of [f.source, ...(f.sections ?? []).map(s => s.links), ...vessels.map(v => v.links)]) {
+      for (const url of Object.values(links ?? {})) {
+        if (new URL(url).protocol !== "https:") throw new Error("Invalid fleet link in " + f.id);
+      }
+    }
   }
 
   // Each group's fleets, the biggest first.

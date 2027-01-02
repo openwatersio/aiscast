@@ -1,5 +1,6 @@
 {
   "name": "SNAV Rigel",
+  "aishubAndAisstream": true,
   "marker": {
     "label": "Scoglio Rosso",
     "note": "The ferry struck this rock. The last AIS report was still offshore.",

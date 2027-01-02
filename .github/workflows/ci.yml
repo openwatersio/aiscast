@@ -11,6 +11,10 @@ concurrency:
 
 jobs:
   test:
+    permissions:
+      contents: read
+      deployments: read
+      actions: read
     outputs:
       server: ${{ steps.changes.outputs.server }}
     # The box's release: the cgo build links the runner's glibc, which must not be newer than the box's.
@@ -38,13 +42,23 @@ jobs:
         working-directory: server
         if: github.event_name == 'push'
         env:
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Compare the entire push, including merge commits. A failed diff must fail CI.
-          changed=$(git diff --name-only "$BEFORE" HEAD -- .)
-          if [[ -n "$changed" ]]; then
-            echo "server=true" >> "$GITHUB_OUTPUT"
-          fi
+          # The registry also uses production. Only the server job records the live revision.
+          deployments=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=production&ref=main&per_page=100" --jq '.[].id')
+          for id in $deployments; do
+            job=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" --jq '[.[].log_url | select(. != null and contains("/job/"))][0] // empty')
+            [[ "$job" =~ /job/([0-9]+)$ ]] || continue
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/${BASH_REMATCH[1]}" --jq 'select(.workflow_name == "ci" and .name == "deploy") | [.conclusion, .head_sha] | @tsv')
+            [[ -n "$result" ]] || continue
+            read -r state deployed <<<"$result"
+            if [[ "$state" == success ]] && git cat-file -e "$deployed^{commit}"; then
+              changed=$(git diff --name-only "$deployed" HEAD -- . ':(exclude,glob)**/*.md' ':(exclude,glob)*.md')
+              if [[ -z "$changed" ]]; then exit 0; fi
+            fi
+            break
+          done
+          echo "server=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: server/go.mod

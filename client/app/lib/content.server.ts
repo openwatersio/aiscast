@@ -3,6 +3,7 @@ import { parseIncidents, installIncidents } from "./incidents.server";
 
 export interface Snapshot {
   version: 1;
+  edition: number;
   fleets: Record<string, string>;
   incidents: Record<string, string>;
 }
@@ -15,6 +16,7 @@ export function installSnapshot(data: Snapshot) {
   installIncidents(incidents);
 }
 
+let edition = -1;
 let nextCheck = 0;
 let etag: string | null = null;
 
@@ -30,7 +32,10 @@ export async function refreshContent() {
     });
     if (response.status === 304) return;
     if (!response.ok) throw new Error("Content HTTP " + response.status);
-    installSnapshot(await response.json<Snapshot>());
+    const data = await response.json<Snapshot>();
+    if (!Number.isSafeInteger(data.edition) || data.edition < edition) return;
+    installSnapshot(data);
+    edition = data.edition;
     etag = response.headers.get("etag");
   } catch (error) {
     console.error("Keeping previous AIS content", error);

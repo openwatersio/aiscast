@@ -55,7 +55,7 @@ An MMSI follows the radio, not the hull, and changes when a vessel changes flag.
 
 ## Ferry operator rosters
 
-The JSON fleets in `ferries/` also identify ferries on vessel pages, in search descriptions and on share cards. Their `title` is the operator name, `source[title]` links to its official roster, and `reviewed` is the date a person last checked membership and identities. Keep these fleets flat, using `vessels`. Register a new operator's JSON in `lib/ferries.ts` and add its source adapter in `scripts/refresh-ferry-fleet.mjs`.
+The JSON fleets in `ferries/` also identify ferries on vessel pages, in search descriptions and on share cards. Their `title` is the operator name, `source[title]` links to its official roster, and `reviewed` is the date a person last checked membership and identities. Keep these fleets flat, using `vessels`. The catalog discovers operators automatically. Add a new operator's source adapter in `scripts/refresh-ferry-fleet.mjs`.
 
 Each vessel may have an `ais_name` for its observed radio spelling and a `service` describing its usual service. Both the roster name and the observed name are accepted, with an MMSI or IMO match. A conflicting reported IMO prevents an MMSI match. Use `Official vessel` in `links` for an individual official page; otherwise the operator's roster is linked. Record the MMSI check under `AIS identity`. Members without a confirmed MMSI remain listed on the fleet page. A name or an enrichment operator string alone does not identify a ferry.
 
@@ -74,7 +74,7 @@ Roster membership establishes the operator and ferry category. Optional service 
 
 ## Drafting a fleet from Wikidata
 
-[scripts/fleet-from-wikidata.mjs](../../scripts/fleet-from-wikidata.mjs) drafts a fleet's file from Wikidata: every current ship of an operator, owner, builder or type, grouped by class and checked against the network.
+[scripts/fleet-from-wikidata.mjs](../../client/scripts/fleet-from-wikidata.mjs) drafts a fleet's file from Wikidata: every current ship of an operator, owner, builder or type, grouped by class and checked against the network.
 
 ```bash
 node client/scripts/fleet-from-wikidata.mjs --operator Q929872 --title "Royal Caribbean" --out content/fleets/cruise-ships/royal-caribbean.yaml
@@ -86,7 +86,7 @@ The script refuses to replace an existing file without `--force`, since fleets a
 
 ## YouTube avatars
 
-[scripts/youtube-avatars.mjs](../../scripts/youtube-avatars.mjs) writes each channel's avatar into a fleet whose sections link to YouTube channels, from the YouTube Data API. It changes only the `avatar:` lines, so rerun it to refresh them; YouTube's API terms ask that stored channel data be refreshed at least every 30 days.
+[scripts/youtube-avatars.mjs](../../client/scripts/youtube-avatars.mjs) writes each channel's avatar into a fleet whose sections link to YouTube channels, from the YouTube Data API. It changes only the `avatar:` lines, so rerun it to refresh them; YouTube's API terms ask that stored channel data be refreshed at least every 30 days.
 
 ```bash
 YOUTUBE_API_KEY=... node client/scripts/youtube-avatars.mjs content/fleets/youtube/*.yaml

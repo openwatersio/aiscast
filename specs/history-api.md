@@ -23,7 +23,7 @@ The raw archive starts on 2026-08-20. The normalized writer stays off in product
 
 A track request spans three places, and the handler stitches them:
 
-1. **Hot**: the last 48 hours, on the box, in SQLite. The pipeline appends every accepted position report. It survives deploys, and a merge to `main` deploys, so an in-memory ring buffer would empty several times a week.
+1. **Hot**: the last 48 hours, on the box, in SQLite. The pipeline appends every accepted position report. It survives server deployments, which would empty an in-memory ring buffer.
 2. **Closed days**: `ais.positions` in R2 Data Catalog, read in process by DuckDB with its iceberg extension. Closed days never change once the fingerprint settles, so results cache on disk indefinitely.
 3. **Today before the hot window**: nothing, and that is fine once the hot window is 48 hours, because the packager closes yesterday at 01:30 UTC and the hot window reaches back past midnight of the day before.
 

@@ -6,6 +6,7 @@ Every change follows the org-wide [rigor rules](https://github.com/openwatersio/
 
 - [server/](server/): the server, one Go binary: ingest → reassemble → dedupe → decode → bbox fan-out, hourly raw archive to R2. [server/README.md](server/README.md) documents endpoints, environment, access tokens, and sources; [server/deploy/](server/deploy/) the production box.
 - [client/](client/): the web client for `openwaters.io/ais/`, React Router on a Cloudflare Worker (TypeScript, vitest). [client/README.md](client/README.md) has the routes, the dev loop, and the deploy.
+- [content/](content/): incident and fleet files published as `content-v1.json` on GitHub Pages.
 - [pages/](pages/): what GitHub Pages serves at `openwatersio.github.io/aiscast`, where the first viewer lived: pages that redirect its old links to `openwaters.io/ais/`.
 - [signalk-plugin/](signalk-plugin/): `signalk-aiscast`, the Signal K plugin (TypeScript, vitest). `npm install && npm test` runs it against a fake aiscast; `npm run build` emits `dist/`. Published to npm by `release.yml` on a `signalk-plugin-v*` tag.
 - [docs/](docs/): [architecture.md](docs/architecture.md) is how data flows and why; read it before proposing a change to that. [policy.md](docs/policy.md) covers per-source licensing, privacy, and funding; [limits.md](docs/limits.md) the access tiers.
@@ -43,7 +44,7 @@ The server, the web client and the rest of the repo are [AGPL-3.0](LICENSE). The
 
 ## Releases
 
-The server and web client have no release step; a merge to `main` deploys both.
+Server changes deploy from main after CI compares the server tree with production. The Worker builds on client changes.
 
 The MCP server's registry listing is `server.json`. After each deploy from `main` succeeds, `ci.yml` calls `mcp-registry.yml`, which looks the version up in registry.modelcontextprotocol.io and, if the registry does not have it yet, checks that the live server reports that version and publishes it, signing in with the `MCP_REGISTRY_KEY` secret; the matching public key is served by the openwaters.io repo at `/.well-known/mcp-registry-auth`. A change to `server.json` reaches the registry only with a new `version`, and `mcpVersion` in `server/mcp.go` moves with it (a test checks the two match). Server deploys need no publish: clients read the tool list live.
 

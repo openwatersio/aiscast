@@ -4,13 +4,21 @@ import { fleetVessels, fleetsWith, getFleet } from "./fleets.server";
 
 describe("operator ferry rosters", () => {
   it("shares the full BC Ferries roster with fleet pages", () => {
-    expect(fleetVessels(getFleet("ferries/bc-ferries")!)).toHaveLength(39);
+    const fleet = getFleet("ferries/bc-ferries")!;
+    for (const vessel of fleetVessels(fleet)) {
+      if (!vessel.mmsi) continue;
+      expect(ferryIdentity({ ...vessel, mmsi: vessel.mmsi })?.operator).toBe(fleet.title);
+    }
     expect(fleetsWith(316011409).map((f) => f.id)).toContain("ferries/bc-ferries");
     expect(ferryIdentity({ mmsi: 316011409, name: "COASTAL CELEBRATION", particulars: { service: "PASSENGER" } })).toMatchObject({ operator: "BC Ferries" });
   });
 
   it("shares the full Washington State Ferries roster with fleet pages", () => {
-    expect(fleetVessels(getFleet("ferries/wsf")!)).toHaveLength(21);
+    const fleet = getFleet("ferries/wsf")!;
+    for (const vessel of fleetVessels(fleet)) {
+      if (!vessel.mmsi) continue;
+      expect(ferryIdentity({ ...vessel, mmsi: vessel.mmsi })?.operator).toBe(fleet.title);
+    }
     expect(fleetsWith(366749710).map((f) => f.id)).toContain("ferries/wsf");
     // WSF radios carry a fleet prefix; the roster name is accepted too, but not another vessel's name.
     expect(ferryIdentity({ mmsi: 366749710, imo: 9137351, name: "WSF WENATCHEE", particulars: { service: "PASSENGER" } })).toMatchObject({ operator: "Washington State Ferries" });

@@ -410,7 +410,7 @@ describe("fleet cards", () => {
     expect(rc.title).toBe("Royal Caribbean");
     // The summary's first sentence: two would run past the card's two lines.
     expect(rc.subtitle).toBe("Royal Caribbean was founded in 1968, is based in Miami and is part of Royal Caribbean Group.");
-    expect(rc.stats).toEqual([{ value: "30", label: "vessels" }]);
+    expect(rc.stats).toEqual([{ value: String(vesselCount(getFleet("cruise-ships/royal-caribbean")!)), label: "vessels" }]);
     expect(fleetCardProps({ ...getFleet("tall-ships")!, sections: [{ vessels: [{ name: "Solo" }] }] } as never).stats).toEqual([{ value: "1", label: "vessel" }]);
     const cruise = getFleet("cruise-ships")!;
     expect(fleetCardProps(cruise).stats[0]).toEqual({ value: String(cruise.children.length), label: "fleets" });

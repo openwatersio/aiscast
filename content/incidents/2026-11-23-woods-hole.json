@@ -1,5 +1,6 @@
 {
   "name": "Woods Hole",
+  "aishubAndAisstream": true,
   "marker": {
     "label": "Buoy 6",
     "note": "The operator reported a strike on a mooring block near this buoy. The pin marks the charted buoy, not the point of contact.",

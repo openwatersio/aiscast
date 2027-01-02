@@ -15,6 +15,7 @@ export interface Incident {
   breakBefore?: string;
   barentsWatch?: boolean;
   volunteer?: boolean;
+  aishubAndAisstream?: boolean;
   marker: { label: string; note: string; report: string; location?: [number, number]; source?: string };
 }
 
@@ -32,9 +33,12 @@ export function parseIncidents(files: Record<string, string>): Incident[] {
     const c: Incident = JSON.parse(text);
     const m = c.marker;
     const invalid = () => new Error("Invalid incident data in " + path);
-    if (path !== "./" + slug(c) + ".json" ||
+    if (typeof c.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(c.date) ||
+        !Number.isFinite(Date.parse(c.date)) || new Date(c.date).toISOString().slice(0, 10) !== c.date ||
+        path !== "./" + slug(c) + ".json" ||
         !/^\d{4}-\d{2}-\d{2}-[a-z0-9-]+$/.test(slug(c)) ||
-        [c.volunteer, c.barentsWatch].some(flag => flag !== undefined && typeof flag !== "boolean") ||
+        [c.volunteer, c.barentsWatch, c.aishubAndAisstream].filter(Boolean).length !== 1 ||
+        [c.volunteer, c.barentsWatch, c.aishubAndAisstream].some(flag => flag !== undefined && flag !== true) ||
         !Number.isInteger(c.id) || c.id < 1 || c.id > 999999999 ||
         ![c.name, c.kind, c.event, c.place, c.story, c.gap, c.source, m?.label, m?.note].every(s => typeof s === "string" && s.trim()) ||
         new URL(c.url).protocol !== "https:" ||

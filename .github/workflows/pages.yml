@@ -3,7 +3,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: [content/**, pages/**, .github/workflows/pages.yml]
+    paths: [content/**, client/scripts/content.mjs, client/app/lib/*.server.ts, mise.toml, package-lock.json, pages/**, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +16,8 @@ concurrency:
 
 jobs:
   build:
+    # Retry with a fresh dispatch on main so older artifacts cannot replace a newer edition.
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -33,6 +35,7 @@ jobs:
           path: pages
 
   deploy:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
     needs: build
     runs-on: ubuntu-latest
     permissions:

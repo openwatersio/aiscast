@@ -1,5 +1,6 @@
 {
   "name": "Ambition",
+  "aishubAndAisstream": true,
   "marker": {
     "label": "Grounding area",
     "note": "First stationary report after the five-minute gap.",

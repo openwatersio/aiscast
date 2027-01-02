@@ -35,14 +35,18 @@ export function loader({ context, request }: Route.LoaderArgs) {
   };
 }
 
-// Nothing here changes after the first load, and revalidating it would send every
-// navigation back through the Worker.
+// Refresh identities on the next navigation after the Worker refresh interval.
+let rosterRead = Date.now();
 export function shouldRevalidate() {
-  return false;
+  return Date.now() - rosterRead >= 60_000;
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData<typeof loader>("root");
+  if (!import.meta.env.SSR && Array.isArray(data?.ferries) && entries !== data.ferries) {
+    setFerries(data.ferries);
+    rosterRead = Date.now();
+  }
   return (
     // The theme switcher writes data-theme directly, after hydration.
     <html lang="en" data-theme={data?.theme ?? "system"} suppressHydrationWarning>
@@ -66,7 +70,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function App({ loaderData }: Route.ComponentProps) {
-  if (!import.meta.env.SSR) setFerries(loaderData.ferries);
   setPublicApi(loaderData.api);
   return <Shell initialTheme={loaderData.theme} />;
 }

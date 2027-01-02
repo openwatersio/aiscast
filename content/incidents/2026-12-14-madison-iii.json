@@ -1,5 +1,6 @@
 {
   "name": "Madison III",
+  "aishubAndAisstream": true,
   "marker": {
     "label": "Grounding area",
     "note": "First stopped report after the data gap. The exact grounding point is unknown.",
